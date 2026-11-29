@@ -252,6 +252,10 @@ unless `--force`. Needs only `studio:read`. After it, the code is the person's.
 { "out": "/work/repo", "folders": ["order-desk"], "files": ["order-desk/agent.py", "order-desk/tests/test_agent.py"] }
 ```
 
+Run the tests from the project folder with `python -m pytest` (`cd order-desk && python -m
+pytest`). The project keeps `agent.py` and `tools.py` at its root; plain `pytest` does not put
+that folder on the import path and fails with `No module named 'tools'`.
+
 ## promote
 
 ```command

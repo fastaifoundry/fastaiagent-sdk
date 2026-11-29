@@ -7,6 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.106.0] - 2026-11-29 — A resumed chain carries on where the run was
+
+Four follow-ups from 1.105.0. Testing the loop count across a resume turned up a wider defect:
+a chain resume picked its restart point by graph order, not by where the run was.
+
+### Changed (behaviour)
+
+- **A chain resume or fork carries on where the run was.** It used to restart at "the node
+  after the last checkpoint" in graph order, which is the run's real position only when the
+  chain is a straight line. A run that had routed to one branch and failed there resumed into
+  the *other* branch (in the new example, a question ticket resumed into the refund branch); a
+  sibling branch waiting behind an approval was never run; a loop that failed at the start of a
+  pass restarted the whole chain with a fresh count. Each was reported `completed`. Now `resume`
+  and `fork` walk the chain from the top following the run's record. Each finished step's saved
+  result and state stand in for running it, and its routing is made again from them. The walk
+  goes live where the record ends. Linear chains behave as before.
+  - The run's first checkpoint saves the chain's input in `node_input["chain_input"]`, and a
+    fork's origin row names its source run and step. `node_input` is an existing field, so
+    nothing new crosses the wire.
+  - A chain whose nodes or edges changed since the run raises `ChainResumeError` rather than
+    guessing.
+  - A run recorded by an older SDK, or one restored from the platform as only its latest row,
+    has no saved input and resumes the old way.
+  - `fork(..., modified_state=/input=)` changes are the state *at* the fork point, so the routing
+    out of it sees them and the branch can diverge there.
+  - `result.node_results` of a resume or fork still holds only the nodes it ran.
+- **A loop drawn with ordinary edges is refused when the chain runs.** `execute`, `aexecute`,
+  `resume` and `fork` raise `ChainError` (`Nodes [...] form a loop through ordinary edges`)
+  before any node runs. Only `validate()` said so in 1.105.0; the run skipped the edge and
+  reported `completed`. The message names only the nodes on the loop now, not the ones after it.
+- **A resumed or forked loop keeps its pass count**, so a loop that pauses for approval on every
+  pass stops at `max_iterations` instead of asking forever. This follows from the record walk.
+
+### Fixed
+
+- **`SQLiteCheckpointer.list()` sorts by time.** It sorted by `node_index`, the node's position
+  in the graph, which a loop pass repeats: the second pass's rows came before the first pass's,
+  and a run that failed inside a loop resumed from the wrong step. Postgres and `get_last`
+  already sorted by time; the protocol test calls it chronological.
+- **The CLI prints text it did not write as it is.** Error messages, paths, names, prompt text,
+  trace inputs and learned facts were printed as Rich markup: `[draft]`, `[system]`, `list[str]`
+  and `learn`'s `[user/u1]` label were swallowed, and a `[/x]` crashed the command with
+  `MarkupError` in place of the message. Covers `auth`, `connect`, `eval`, `kb`, `migrate`,
+  `prompts`, `push`, `replay`, `list-pending`, `inspect`, `runner`, `traces`, `ui` and `learn`.
+- **`runner --connect` with a malformed address** (a stray `[` in the host) died with a
+  `ValueError` traceback; it now says the address is not valid and exits 2.
+- **`studio export` names a test command that works.** It printed "run its tests", and plain
+  `pytest` fails on an exported project (`No module named 'tools'`: its modules sit at the project
+  root). It prints `cd <project> && python -m pytest`. The exported `pyproject.toml` itself
+  comes from the platform.
+
+### Added
+
+- [`examples/118_chain_resume_where_it_was.py`](examples/118_chain_resume_where_it_was.py):
+  both resume cases, offline. On 1.105.0 it fails: the question ticket resumes into the refund
+  branch.
+
+### Docs and skills
+
+- `docs/chains/checkpointing.md` gains "Where a resume carries on"; the durability concepts,
+  API reference, chain spec and cyclic-workflows pages say where a resume and a fork continue,
+  and that an unmarked loop is refused. The Agent Studio page and the `fastaiagent-studio` skill
+  say `python -m pytest`.
+- `fastaiagent-sdk` skill: `teams.md` (an unmarked loop raises; the cap holds across resumes;
+  where a resume carries on; fork changes apply at the fork point) and `changed.md` (three rows).
+
+### Tests
+
+- `tests/integration/test_chain_resume_contract_sweep.py` and
+  `test_chain_loop_contract_sweep.py`: resume and fork over SQLite and Postgres, across branch,
+  fan-out, approval, two resumes in a row, fork-of-fork, a changed chain and an old record. 22
+  of their 38 cases fail on 1.105.0. Both run in the `durability-backends` CI job, which fails
+  if Postgres is skipped.
+- `tests/test_cli_bracketed_text.py`: thirteen commands driven with `[draft] [/x]` in their
+  data; every case fails on 1.105.0.
+
 ## [1.105.0] - 2026-11-22 — A chain loop stops where its edge says
 
 We ran the skills through fourteen more blind assistant runs (Agent Studio for the first time,

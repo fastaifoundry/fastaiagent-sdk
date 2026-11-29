@@ -157,14 +157,16 @@ def _list_pending_command(
     table.add_column("agent_path", style="magenta", overflow="fold")
     table.add_column("created_at", style="dim")
 
+    from rich.markup import escape
+
     for r in rows:
         table.add_row(
-            r.execution_id,
-            r.chain_name,
-            r.node_id,
-            r.reason,
-            r.agent_path or "",
-            r.created_at,
+            escape(r.execution_id),
+            escape(r.chain_name),
+            escape(r.node_id),
+            escape(r.reason),
+            escape(r.agent_path or ""),
+            escape(r.created_at),
         )
 
     Console().print(table)
@@ -210,16 +212,18 @@ def _inspect_command(
     table.add_column("agent_path", style="magenta", overflow="fold")
     table.add_column("created_at", style="dim")
 
+    from rich.markup import escape
+
     for i, cp in enumerate(rows, 1):
         status_color = (
             "yellow" if cp.status == "interrupted" else "red" if cp.status == "failed" else "green"
         )
         table.add_row(
             str(i),
-            cp.node_id,
-            f"[{status_color}]{cp.status}[/{status_color}]",
-            cp.agent_path or "",
-            cp.created_at,
+            escape(cp.node_id),
+            f"[{status_color}]{escape(cp.status)}[/{status_color}]",
+            escape(cp.agent_path or ""),
+            escape(cp.created_at),
         )
 
     Console().print(table)

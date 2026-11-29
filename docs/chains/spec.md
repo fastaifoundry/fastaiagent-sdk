@@ -91,7 +91,9 @@ When a node inside a cycle calls `interrupt()`:
    caller — the cycle's iteration counter is **not** reset.
 2. On `Chain.resume(execution_id, resume_value=Resume(...))`, the
    interrupted node re-executes with the resume value in scope. Cycle
-   accounting continues from where it paused.
+   accounting continues from where it paused: the resume walks the run's
+   record, pass by pass, so the counter it reaches is the one the run had
+   (until 1.106.0 it started again at zero on every resume).
 3. If the resumed node interrupts again, the cycle pauses again — the
    re-resume cycle is supported.
 
@@ -108,8 +110,16 @@ deliberate: nested cycles are evaluated outside-in.
 | `"interrupted"` | Yes | Re-execute the interrupted node with `_resume_value` in scope. |
 | `"interrupted"` | No | Raise `ChainResumeError` — interrupted runs need a `Resume(...)`. |
 | any (no pending interrupt) | Yes | Raise `AlreadyResumed` — either the chain was never interrupted, or a prior resume already claimed the row. UI/CLI translate this to HTTP 409. |
-| `"failed"` | No | Re-execute starting at the node *after* the failed one, optionally with `modified_state` patched in. |
+| `"failed"` | No | Re-execute starting at the node that failed (or whatever the run would have run next), optionally with `modified_state` patched in. |
 | Unknown execution_id | (either) | Raise `ChainCheckpointError`. |
+| Record does not match the chain | (either) | Raise `ChainResumeError` — the chain's nodes or edges changed since the run. |
+
+Where the run re-enters (1.106.0): the resume walks the chain from the top,
+taking each finished step's saved result and state in place of running it and
+routing from them as the run did, and goes live where the record ends. A run
+recorded before 1.106.0, or restored from the platform as only its latest row,
+re-enters at the node after its last checkpoint in graph order. See
+[Where a resume carries on](checkpointing.md#where-a-resume-carries-on).
 
 `ChainResumeError` subclasses `ChainCheckpointError` for backward
 compatibility — existing `except ChainCheckpointError:` handlers in

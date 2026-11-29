@@ -6,6 +6,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 console = Console()
@@ -58,7 +59,7 @@ def migrate_command(
     if report.nothing_to_do():
         if report.notes:
             for note in report.notes:
-                console.print(f"[dim]{note}[/dim]")
+                console.print(f"[dim]{escape(note)}[/dim]")
         else:
             console.print("[dim]Nothing to migrate — no legacy files detected.[/dim]")
         return
@@ -67,15 +68,17 @@ def migrate_command(
     table.add_column("Source", style="cyan")
     table.add_column("Count", justify="right")
     if report.legacy_trace_db:
-        table.add_row(f"spans from {report.legacy_trace_db}", str(report.spans_migrated))
+        table.add_row(
+            f"spans from {escape(str(report.legacy_trace_db))}", str(report.spans_migrated)
+        )
     if report.legacy_checkpoint_db:
         table.add_row(
-            f"checkpoints from {report.legacy_checkpoint_db}",
+            f"checkpoints from {escape(str(report.legacy_checkpoint_db))}",
             str(report.checkpoints_migrated),
         )
     if report.legacy_prompt_dir:
         table.add_row(
-            f"prompts from {report.legacy_prompt_dir}",
+            f"prompts from {escape(str(report.legacy_prompt_dir))}",
             str(report.prompts_migrated),
         )
         table.add_row(

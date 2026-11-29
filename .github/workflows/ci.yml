@@ -173,6 +173,8 @@ jobs:
           pytest tests/integration/test_postgres_checkpointer.py \
                  tests/integration/test_postgres_concurrent_resume.py \
                  tests/integration/test_faststore_conformance.py \
+                 tests/integration/test_chain_loop_contract_sweep.py \
+                 tests/integration/test_chain_resume_contract_sweep.py \
                  -v --tb=short -p no:randomly -rs | tee pytest-durability.log
           exit "${PIPESTATUS[0]}"
       # A DSN typo would turn this job green by skipping — the same trap one

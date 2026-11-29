@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from fastaiagent import Agent, AgentMiddleware, Chain
-from fastaiagent._internal.errors import ChainCycleError
+from fastaiagent._internal.errors import ChainCycleError, ChainError
 from fastaiagent.testing import FunctionModel
 
 PASS = "{{node_results.review.output}} startswith PASS"
@@ -255,3 +255,94 @@ def test_validate_reports_a_loop_drawn_with_ordinary_edges() -> None:
 
 def test_validate_accepts_a_marked_loop() -> None:
     assert _loop(Calls(), pass_on=1, cap=3).validate() == []
+
+
+# ── a run refuses a loop that is not marked as one (1.106.0) ─────────────────
+
+
+def _counted(calls: dict[str, int], name: str) -> Agent:
+    def fn(messages: Any) -> str:
+        calls[name] = calls.get(name, 0) + 1
+        return name
+
+    return Agent(name=name, llm=FunctionModel(fn))
+
+
+def _chain(edges: list[tuple[str, str]], names: str = "abcd") -> tuple[Chain, dict[str, int]]:
+    calls: dict[str, int] = {}
+    chain = Chain("unmarked", checkpoint_enabled=False)
+    used = {n for edge in edges for n in edge} or set(names)
+    for name in sorted(used):
+        chain.add_node(name, agent=_counted(calls, name))
+    for source, target in edges:
+        chain.connect(source, target)
+    return chain, calls
+
+
+@pytest.mark.parametrize(
+    ("edges", "on_loop"),
+    [
+        # entry, then a loop: b and c used to run once each and the run "completed"
+        ([("a", "b"), ("b", "c"), ("c", "b")], ["b", "c"]),
+        # every node on the loop: nothing ran at all, and the run still "completed"
+        ([("a", "b"), ("b", "a")], ["a", "b"]),
+        # a node wired to itself
+        ([("a", "b"), ("b", "b")], ["b"]),
+        # a node after the loop is blocked by it but is not on it, so it is not named
+        ([("a", "b"), ("b", "c"), ("c", "b"), ("c", "d")], ["b", "c"]),
+    ],
+)
+def test_a_run_refuses_a_loop_drawn_with_ordinary_edges(
+    isolated_local_db: Path, edges: list[tuple[str, str]], on_loop: list[str]
+) -> None:
+    chain, calls = _chain(edges)
+    with pytest.raises(ChainError, match=r"cannot run") as err:
+        chain.execute({"input": "x"}, trace=False)
+    assert f"Nodes {on_loop} form a loop through ordinary edges" in str(err.value)
+    assert "max_iterations" in str(err.value)
+    assert calls == {}  # refused before any node ran, so no model was paid for
+    assert chain.validate() == [str(err.value).split("cannot run: ", 1)[1]]
+
+
+def test_the_async_run_refuses_it_too(isolated_local_db: Path) -> None:
+    import asyncio
+
+    chain, calls = _chain([("a", "b"), ("b", "a")])
+    with pytest.raises(ChainError, match="form a loop through ordinary edges"):
+        asyncio.run(chain.aexecute({"input": "x"}, trace=False))
+    assert calls == {}
+
+
+def test_a_chain_loaded_from_a_dict_is_refused_the_same_way(isolated_local_db: Path) -> None:
+    """A plane- or Studio-authored chain arrives as a dict; it gets the same check."""
+    chain, _ = _chain([("a", "b"), ("b", "c"), ("c", "b")])
+    loaded = Chain.from_dict(chain.to_dict())
+    for node in loaded.nodes:
+        node.agent = _counted({}, node.id)
+    with pytest.raises(ChainError, match=r"\['b', 'c'\] form a loop"):
+        loaded.execute({"input": "x"}, trace=False)
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        [("a", "b"), ("b", "c")],  # a line
+        [("a", "b"), ("a", "c"), ("b", "d"), ("c", "d")],  # a diamond joins, it does not loop
+    ],
+)
+def test_a_graph_without_a_loop_still_runs(
+    isolated_local_db: Path, edges: list[tuple[str, str]]
+) -> None:
+    chain, calls = _chain(edges)
+    assert chain.validate() == []
+    assert chain.execute({"input": "x"}, trace=False).status == "completed"
+    assert set(calls) == {n for edge in edges for n in edge}
+
+
+def test_marking_the_back_edge_makes_the_same_graph_run(isolated_local_db: Path) -> None:
+    """The fix the error names, applied to the first case above."""
+    chain, calls = _chain([("a", "b"), ("b", "c")])
+    chain.connect("c", "b", max_iterations=2)
+    with pytest.raises(ChainCycleError, match=r"max_iterations \(2\)"):
+        chain.execute({"input": "x"}, trace=False)
+    assert calls == {"a": 1, "b": 2, "c": 2}

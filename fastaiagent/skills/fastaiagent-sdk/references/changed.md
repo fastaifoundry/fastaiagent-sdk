@@ -1,11 +1,14 @@
 # What older answers get wrong
 
-Read this when your memory of the SDK predates 1.102.0, or when code or advice you recall fails: each row is something that was removed, renamed or changed in meaning between 1.40 and 1.102.0. Purely additive features are left out.
+Read this when your memory of the SDK predates 1.106.0, or when code or advice you recall fails: each row is something that was removed, renamed or changed in meaning between 1.40 and 1.106.0. Purely additive features are left out.
 
 Rule of thumb: if an answer from memory imports a framework adapter, calls `connect()` with only a key, or waits for an approval inside `arun()`, it is out of date.
 
 | Old (what you may remember) | Now | Since |
 |---|---|---|
+| A chain edge that goes back without `max_iterations` / `exit_condition` is skipped and the run "completes" | The run raises `ChainError` (`form a loop through ordinary edges`) before any node runs. Mark the back edge with `max_iterations=N`. | 1.106.0 |
+| `chain.resume()` restarts at the node after the last checkpoint in graph order; a resumed loop's count starts at zero | It carries on where the run was: the same branch, a sibling that was still waiting, the same loop pass and count. A chain whose nodes or edges changed since the run raises `ChainResumeError`. `fork` changes apply at the fork point, so they can change its branch. | 1.106.0 |
+| A chain loop's `max_iterations` above 1 is a soft limit you back up with your own counter | It is enforced (a loop that never exits stops at the cap with `ChainCycleError`); don't add a counter. | 1.105.0 |
 | An output guardrail such as `allowed_topics` on a `Swarm` member stops the swarm at its first handoff ("Off topic") | The handoff turn is not judged; the member that answers is. Its `stop_reason` is `"handoff"` | 1.102.0 |
 | `PlatformAPI` has only `get` and `post` and returns a dict; `PlatformRateLimitError` has only a message | `patch`, `delete`, `post_multipart`, `download` (and async twins); the body is any JSON; `PlatformRateLimitError.retry_after` | 1.102.0 |
 | `fa.connect(api_key=...)` with no target, defaulting to `app.fastaiagent.net` | `target=` is required, else `FASTAIAGENT_TARGET`, else `ValueError`. The old host is dead; never write an address you were not given. `PlatformAPI(base_url=...)` is required too. | 1.100.0 |

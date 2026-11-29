@@ -9,8 +9,10 @@ from rich.console import Console
 from rich.table import Table
 
 kb_app = typer.Typer()
-console = Console()
-err_console = Console(stderr=True)
+# Nothing here is styled, and every line carries a name or a path the user chose, so
+# markup is off: a ``[draft]`` in a file name was read as a tag and dropped (1.106.0).
+console = Console(markup=False)
+err_console = Console(stderr=True, markup=False)
 
 _KB_ROOT = ".fastaiagent/kb/"
 

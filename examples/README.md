@@ -179,6 +179,7 @@ Numbered scripts grouped by topic. Each one is ~50–150 lines and demonstrates 
 
 ### Durability, HITL, idempotency
 - [`42_durability_hitl.py`](42_durability_hitl.py) — `interrupt()` + `Resume` + `@idempotent` (also see `customer-support-agent/`)
+- [`118_chain_resume_where_it_was.py`](118_chain_resume_where_it_was.py) — a resumed chain stays on the branch the run took and runs the sibling that was waiting behind an approval (1.106.0); offline, no key
 - [`71_job_scope.py`](71_job_scope.py) — `job_scope()` request-scopes connection / tools / project per concurrent job
 
 ### Evaluation

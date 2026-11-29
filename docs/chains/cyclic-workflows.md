@@ -142,8 +142,24 @@ Nodes ['check', 'draft'] form a loop through ordinary edges, which is never foll
 Mark the edge that goes back with connect(..., max_iterations=N) (and exit_condition= to leave early).
 ```
 
-An edge that goes back without `max_iterations` or `exit_condition` is not a loop: the executor
-does not follow it. Call `validate()` before running.
+An edge that goes back without `max_iterations` or `exit_condition` is not a loop, and the executor
+would not follow it. So a run refuses such a chain: `execute`, `aexecute`, `resume` and `fork`
+raise `ChainError` with the same message before any node runs, and no model is called. Only the
+nodes on the loop are named, not the ones after it. A chain loaded with `Chain.from_dict` (one the
+platform or Agent Studio wrote) gets the same check.
+
+## A loop across a pause, a failure or a fork
+
+The cap counts every pass of the run, however the run is continued:
+
+- A loop that asks a person to approve on every pass still stops at `max_iterations`: each
+  `resume` carries on the count instead of starting it again.
+- A run that failed inside a loop and is resumed carries on at the pass where it failed. The
+  passes before it are not run again.
+- A fork from a step inside a loop has the passes before that step behind it.
+
+`resume` and `fork` do this by walking the run's record: see
+[Checkpointing](checkpointing.md#where-a-resume-carries-on).
 
 ## Error handling
 
@@ -170,7 +186,16 @@ Four things in this page were not true before 1.105.0, in every earlier version:
   nodes that ran before the loop.
 - **An `exit_condition` without `max_iterations` was dropped**, and the edge was not a loop.
 
-A resumed run starts its loop count again from zero.
+## Changed in 1.106.0
+
+- **A loop drawn with ordinary edges is refused when the chain runs.** Before, only `validate()`
+  said so: the run skipped the edge, ran each node at most once (or none, when every node sat on
+  the loop) and reported `completed`. If a chain of yours now raises
+  `ChainError: ... form a loop through ordinary edges`, mark the edge that goes back with
+  `max_iterations=N`.
+- **A resumed or forked loop keeps its count.** Before, each `resume` started the count at zero,
+  so a loop that paused on every pass never reached its cap, and a run that failed at the start of
+  a pass restarted the whole chain with a fresh count.
 
 ---
 

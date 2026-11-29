@@ -15,6 +15,7 @@ from typing import Any
 from fastaiagent._internal.errors import (
     ChainCycleError,
     ChainError,
+    ChainResumeError,
     ChainRoutingError,
 )
 from fastaiagent.agent.run_control import check_stopped
@@ -31,9 +32,85 @@ from fastaiagent.chain.interrupt import (
 )
 from fastaiagent.chain.node import Edge, NodeConfig, NodeType
 from fastaiagent.chain.state import ChainState
+from fastaiagent.chain.validator import unmarked_loop_error
 from fastaiagent.checkpointers.protocol import Checkpointer, PendingInterrupt
 
 logger = logging.getLogger(__name__)
+
+
+class RunRecord:
+    """The steps a run already took, for a resume or a fork to walk again (1.106.0).
+
+    A resume used to restart at "the node after the last checkpoint" in graph order. That
+    is the node the run took only when the chain is a straight line: a run that had routed
+    to one branch resumed into another, a sibling still waiting after an approval never
+    ran, and a loop that failed at the start of a pass restarted with a fresh count, each
+    reported ``completed``.
+
+    Now the executor walks the chain from the top as it did the first time. For each step
+    in the record it takes the saved result and state in place of running the node, and
+    routes from them exactly as the run did: same branch, same fan-out, same loop count.
+    Where the record ends the walk goes live, and the chain carries on from where the run
+    really was.
+
+    ``steps`` are the run's completed top-level node checkpoints, oldest first. The walk
+    and the record must agree step by step; when they do not (the chain's nodes or edges
+    changed since the run) it raises ``ChainResumeError`` rather than guess.
+    """
+
+    def __init__(
+        self,
+        steps: list[Checkpoint],
+        *,
+        resume_value: Resume | None = None,
+        patch: dict[str, Any] | None = None,
+        expect_live: str | None = None,
+        on_live: Callable[[], None] | None = None,
+    ) -> None:
+        self.steps = list(steps)
+        self._next = 0
+        self.resume_value = resume_value  # for the first node that runs live
+        self.patch = patch  # ``modified_state`` / fork changes, applied when going live
+        self.expect_live = expect_live  # the node that paused, which must run first
+        self.on_live = on_live  # a fork writes its origin row here, before any live step
+        self.switched = False
+        self.live: list[str] = []  # nodes this walk ran for real, in order
+
+    def take(self, node_id: str) -> Checkpoint | None:
+        """The recorded step for ``node_id``, or ``None`` once the record is used up."""
+        if self._next >= len(self.steps):
+            return None
+        step = self.steps[self._next]
+        if step.node_id != node_id:
+            raise ChainResumeError(
+                f"Cannot continue execution '{step.execution_id}': its record says step "
+                f"{self._next + 1} ran node '{step.node_id}', but the chain now runs "
+                f"'{node_id}' there. The chain's nodes or edges changed since the run, so "
+                "its record cannot be followed. Fork it from an earlier step "
+                "(chain.fork(execution_id, checkpoint_id=...)) or start a new run."
+            )
+        self._next += 1
+        return step
+
+    def go_live(self, node_id: str, state: ChainState) -> Resume | None:
+        """Called before the first node that runs for real. Returns its resume value."""
+        self.switched = True
+        if self.expect_live is not None and node_id != self.expect_live:
+            raise ChainResumeError(
+                f"Cannot resume: the run paused at node '{self.expect_live}', but walking "
+                f"its record reaches '{node_id}' first. The chain's nodes or edges changed "
+                "since the run paused."
+            )
+        if self.patch:
+            state.update(self.patch)
+        if self.on_live is not None:
+            self.on_live()
+        return self.resume_value
+
+
+def _recorded_result(step: Checkpoint) -> Any:
+    """A step's saved result, as ``node_results`` holds it after a resume (1.95.0)."""
+    return dict(step.node_output)
 
 
 def _render_template(template: str, context: dict[str, Any]) -> str:
@@ -206,18 +283,27 @@ async def execute_chain(
     middleware: list[Any] | None = None,
     initial_node_results: dict[str, Any] | None = None,
     iteration_counters: dict[str, int] | None = None,
+    record: RunRecord | None = None,
     _cycle_mw_ctx: Any = None,
 ) -> dict[str, Any]:
     """Execute a chain as a state machine.
+
+    ``record`` (1.106.0): the steps of the run being resumed or forked. The walk takes
+    each recorded step's saved result in place of running it and goes live where the
+    record ends; see :class:`RunRecord`. The first live node gets the record's resume
+    value. Without a record the chain runs as it always has.
 
     ``iteration_counters`` (1.105.0): how many times each cyclic edge has been
     taken so far. A cycle re-enters this function, and each call used to start
     its own empty counters, so a cyclic edge's ``max_iterations`` above 1 was
     never reached: a loop whose exit condition never came true ran until
     Python's recursion limit (about 980 passes). The cycle now passes the same
-    dict down. A resume still starts its counters at zero (the checkpoint
-    records them, nothing reads them back yet), so a resumed loop gets a fresh
-    ``max_iterations`` budget per resume.
+    dict down. Since 1.106.0 a resume or fork walks the run's record from the top
+    (``record``), so the counters are rebuilt pass by pass: a loop that pauses on
+    every pass still stops at its cap instead of getting a fresh budget per resume.
+
+    A chain whose ordinary (unmarked) edges form a loop raises ``ChainError``
+    before any node runs (1.106.0): such an edge is never followed.
 
     ``initial_node_results`` (1.95.0): the results of nodes that already ran,
     for a resume or a fork, so a node templating ``{{node_results.<id>...}}``
@@ -273,6 +359,12 @@ async def execute_chain(
         )
 
     try:
+        # A loop drawn with ordinary edges is never followed, so the run would be a
+        # different graph from the one drawn, reported as "completed" (1.106.0).
+        loop_error = unmarked_loop_error(nodes, edges)
+        if loop_error:
+            raise ChainError(f"Chain '{chain_name or 'unnamed'}' cannot run: {loop_error}")
+
         # Validate state against schema if provided
         if state_schema:
             state.validate(state_schema)
@@ -345,168 +437,204 @@ async def execute_chain(
                     f"  3. Split the chain into smaller sub-chains"
                 )
 
-            # Build context for this node
-            context = {
-                "input": initial_state,
-                "state": state.data,
-                "node_results": node_results,
-            }
+            # A step the run being resumed already took: its saved result and state
+            # stand in for running the node, and the routing below re-makes the
+            # decision the run made from them (1.106.0, ``RunRecord``).
+            recorded = record.take(node_id) if record is not None else None
+            if recorded is not None:
+                result = _recorded_result(recorded)
+                state = ChainState(recorded.state_snapshot)
+                node_results[node_id] = result
+                executed.append(node_id)
+            else:
+                # The first node a resume runs for real gets the resume value (and a
+                # fork's or resume's state changes). Its input is the restored state,
+                # as a resume has always given it.
+                live_resume: Resume | None = None
+                if record is not None and not record.switched:
+                    live_resume = record.go_live(node_id, state)
+                    initial_state = state.snapshot()
+                elif record is None and idx == start_idx:
+                    live_resume = resume_value
 
-            # Execute the node, catching ``InterruptSignal`` from interrupt().
-            # The first node of a resume sees ``_resume_value`` set; clear it
-            # afterwards so a subsequent interrupt() call further down the
-            # chain can suspend again.
-            resume_token = None
-            if idx == start_idx and resume_value is not None:
-                resume_token = _resume_value.set(resume_value)
-            try:
-                result = await _execute_node(
-                    node,
-                    context,
-                    state,
-                    hitl_handler,
-                    run_context=run_context,
-                    middleware=middleware,
-                    mw_ctx=mw_ctx,
-                )
-            except InterruptSignal as sig:
-                if checkpointer is None:
-                    # Nowhere to save the pause (``checkpoint_enabled=False``), so
-                    # reporting ``paused`` would promise a resume that can never
-                    # happen (audit M9). Let it rise to whatever encloses this chain
-                    # and can hold it — the same rule an Agent without a
-                    # checkpointer follows; at the top level the caller sees it.
-                    raise
-                # Persist the suspension and bubble paused status up.
-                ap = _agent_path.get()
-                interrupt_ckpt = Checkpoint(
-                    checkpoint_id=str(uuid.uuid4()),
-                    chain_name=chain_name,
-                    execution_id=execution_id,
-                    node_id=node_id,
-                    node_index=idx,
-                    step_type="hitl_pause",
-                    status="interrupted",
-                    state_snapshot=state.snapshot(),
-                    iteration_counters=iteration_counters,
-                    interrupt_reason=sig.reason,
-                    interrupt_context=sig.context,
-                    agent_path=ap,
-                )
-                pending = PendingInterrupt(
-                    execution_id=execution_id,
-                    chain_name=chain_name,
-                    node_id=node_id,
-                    reason=sig.reason,
-                    context=sig.context,
-                    agent_path=ap,
-                )
-                checkpointer.record_interrupt(interrupt_ckpt, pending)
-                # Best-effort: report the pause to a connected plane (no-op
-                # when not connected; never blocks/raises into the hot path).
+                # Build context for this node
+                context = {
+                    "input": initial_state,
+                    "state": state.data,
+                    "node_results": node_results,
+                }
+
+                # Execute the node, catching ``InterruptSignal`` from interrupt().
+                # The first node of a resume sees ``_resume_value`` set; clear it
+                # afterwards so a subsequent interrupt() call further down the
+                # chain can suspend again.
+                resume_token = None
+                if live_resume is not None:
+                    resume_token = _resume_value.set(live_resume)
                 try:
-                    from fastaiagent.governance import hitl_kind
-                    from fastaiagent.trace.hitl_export import record_pause_event
-
-                    # ``interrupt`` for an interrupt() in user code; a managed
-                    # policy pause of an agent inside this chain is ``approval``.
-                    record_pause_event(
-                        run_id=execution_id,
-                        node=node_id,
-                        reason=sig.reason,
-                        chain_id=chain_name,
-                        kind=hitl_kind(sig.reason),
+                    result = await _execute_node(
+                        node,
+                        context,
+                        state,
+                        hitl_handler,
+                        run_context=run_context,
+                        middleware=middleware,
+                        mw_ctx=mw_ctx,
                     )
-                except Exception:
-                    logger.debug("HITL pause emit failed", exc_info=True)
-                return {
-                    "output": None,
-                    "final_state": state.snapshot(),
-                    "execution_id": execution_id,
-                    "node_results": node_results,
-                    "status": "paused",
-                    "pending_interrupt": {
-                        "reason": sig.reason,
-                        "context": sig.context,
-                        "node_id": node_id,
-                        "agent_path": ap,
-                    },
-                }
-            finally:
-                if resume_token is not None:
-                    _resume_value.reset(resume_token)
-
-            node_results[node_id] = result
-
-            # An approval gate that said no stops the chain here: nothing after it
-            # runs (1.77.0, audit M9). Before, it recorded ``approved=False`` and
-            # the chain carried on — the rejected work happened anyway unless the
-            # author had wired a condition node to catch it. ``rejected`` is a
-            # ChainResult status only; the run-end checkpoint still says the run
-            # ended (``completed``), so nothing new crosses the wire.
-            if (
-                node.type == NodeType.hitl
-                and isinstance(result, dict)
-                and not result.get("approved")
-            ):
-                return {
-                    "output": None,
-                    "final_state": state.snapshot(),
-                    "execution_id": execution_id,
-                    "node_results": node_results,
-                    "status": "rejected",
-                    "pending_interrupt": None,
-                }
-
-            # 2.4b (additive): the node's real output value is what an
-            # output_schema validates and an output_key stores — unwrap the
-            # ``{"output": ...}`` envelope tool/agent nodes return.
-            out_value = result.get("output", result) if isinstance(result, dict) else result
-            output_schema = node.config.get("output_schema")
-            if output_schema:
-                from fastaiagent.tool.schema import validate_schema
-
-                violations = validate_schema(output_schema, out_value)
-                if violations:
-                    raise ChainError(
-                        f"Node '{node_id}' output failed output_schema: "
-                        + "; ".join(v.message for v in violations)
-                    )
-
-            # Update state with result. An explicit output_key stores the node's
-            # output under that key; otherwise the legacy dict-merge /
-            # ``_<node_id>_output`` auto-wrap is preserved unchanged.
-            output_key = node.config.get("output_key")
-            if output_key:
-                state.set(output_key, out_value)
-            elif isinstance(result, dict):
-                state.update(result)
-            elif result is not None:
-                state.set(f"_{node_id}_output", result)
-
-            # Validate state after update
-            if state_schema:
-                state.validate(state_schema)
-            executed.append(node_id)
-
-            # Checkpoint
-            if checkpointer is not None:
-                checkpointer.put(
-                    Checkpoint(
+                except InterruptSignal as sig:
+                    if checkpointer is None:
+                        # Nowhere to save the pause (``checkpoint_enabled=False``), so
+                        # reporting ``paused`` would promise a resume that can never
+                        # happen (audit M9). Let it rise to whatever encloses this chain
+                        # and can hold it — the same rule an Agent without a
+                        # checkpointer follows; at the top level the caller sees it.
+                        raise
+                    # Persist the suspension and bubble paused status up.
+                    ap = _agent_path.get()
+                    interrupt_ckpt = Checkpoint(
                         checkpoint_id=str(uuid.uuid4()),
                         chain_name=chain_name,
                         execution_id=execution_id,
                         node_id=node_id,
                         node_index=idx,
-                        step_type="node",
-                        status="completed",
+                        step_type="hitl_pause",
+                        status="interrupted",
                         state_snapshot=state.snapshot(),
-                        node_output=(
-                            {"output": result} if not isinstance(result, dict) else result
+                        # The run's input, when this pause is its first checkpoint.
+                        node_input=(
+                            {"chain_input": ChainState(initial_state).snapshot()}
+                            if record is None and resume_from_node is None and not executed
+                            else {}
                         ),
                         iteration_counters=iteration_counters,
+                        interrupt_reason=sig.reason,
+                        interrupt_context=sig.context,
+                        agent_path=ap,
                     )
-                )
+                    pending = PendingInterrupt(
+                        execution_id=execution_id,
+                        chain_name=chain_name,
+                        node_id=node_id,
+                        reason=sig.reason,
+                        context=sig.context,
+                        agent_path=ap,
+                    )
+                    checkpointer.record_interrupt(interrupt_ckpt, pending)
+                    # Best-effort: report the pause to a connected plane (no-op
+                    # when not connected; never blocks/raises into the hot path).
+                    try:
+                        from fastaiagent.governance import hitl_kind
+                        from fastaiagent.trace.hitl_export import record_pause_event
+
+                        # ``interrupt`` for an interrupt() in user code; a managed
+                        # policy pause of an agent inside this chain is ``approval``.
+                        record_pause_event(
+                            run_id=execution_id,
+                            node=node_id,
+                            reason=sig.reason,
+                            chain_id=chain_name,
+                            kind=hitl_kind(sig.reason),
+                        )
+                    except Exception:
+                        logger.debug("HITL pause emit failed", exc_info=True)
+                    return {
+                        "output": None,
+                        "final_state": state.snapshot(),
+                        "execution_id": execution_id,
+                        "node_results": node_results,
+                        "status": "paused",
+                        "pending_interrupt": {
+                            "reason": sig.reason,
+                            "context": sig.context,
+                            "node_id": node_id,
+                            "agent_path": ap,
+                        },
+                    }
+                finally:
+                    if resume_token is not None:
+                        _resume_value.reset(resume_token)
+
+                node_results[node_id] = result
+                if record is not None:
+                    record.live.append(node_id)
+
+                # An approval gate that said no stops the chain here: nothing after it
+                # runs (1.77.0, audit M9). Before, it recorded ``approved=False`` and
+                # the chain carried on — the rejected work happened anyway unless the
+                # author had wired a condition node to catch it. ``rejected`` is a
+                # ChainResult status only; the run-end checkpoint still says the run
+                # ended (``completed``), so nothing new crosses the wire.
+                if (
+                    node.type == NodeType.hitl
+                    and isinstance(result, dict)
+                    and not result.get("approved")
+                ):
+                    return {
+                        "output": None,
+                        "final_state": state.snapshot(),
+                        "execution_id": execution_id,
+                        "node_results": node_results,
+                        "status": "rejected",
+                        "pending_interrupt": None,
+                    }
+
+                # 2.4b (additive): the node's real output value is what an
+                # output_schema validates and an output_key stores — unwrap the
+                # ``{"output": ...}`` envelope tool/agent nodes return.
+                out_value = result.get("output", result) if isinstance(result, dict) else result
+                output_schema = node.config.get("output_schema")
+                if output_schema:
+                    from fastaiagent.tool.schema import validate_schema
+
+                    violations = validate_schema(output_schema, out_value)
+                    if violations:
+                        raise ChainError(
+                            f"Node '{node_id}' output failed output_schema: "
+                            + "; ".join(v.message for v in violations)
+                        )
+
+                # Update state with result. An explicit output_key stores the node's
+                # output under that key; otherwise the legacy dict-merge /
+                # ``_<node_id>_output`` auto-wrap is preserved unchanged.
+                output_key = node.config.get("output_key")
+                if output_key:
+                    state.set(output_key, out_value)
+                elif isinstance(result, dict):
+                    state.update(result)
+                elif result is not None:
+                    state.set(f"_{node_id}_output", result)
+
+                # Validate state after update
+                if state_schema:
+                    state.validate(state_schema)
+                # The chain's input, on the run's first step: a resume walks the
+                # record from the top and must route with the input the run had.
+                first_step = record is None and resume_from_node is None and not executed
+                executed.append(node_id)
+
+                # Checkpoint
+                if checkpointer is not None:
+                    checkpointer.put(
+                        Checkpoint(
+                            checkpoint_id=str(uuid.uuid4()),
+                            chain_name=chain_name,
+                            execution_id=execution_id,
+                            node_id=node_id,
+                            node_index=idx,
+                            step_type="node",
+                            status="completed",
+                            state_snapshot=state.snapshot(),
+                            node_input=(
+                                {"chain_input": ChainState(initial_state).snapshot()}
+                                if first_step
+                                else {}
+                            ),
+                            node_output=(
+                                {"output": result} if not isinstance(result, dict) else result
+                            ),
+                            iteration_counters=iteration_counters,
+                        )
+                    )
 
             # Activate the targets of every non-cyclic edge the routing
             # rules picked. Edges with no match are silently skipped so
@@ -584,6 +712,8 @@ async def execute_chain(
                     strict_routing=strict_routing,
                     # The same dict, so the edge's cap counts the whole loop.
                     iteration_counters=iteration_counters,
+                    # A resume's walk carries on through the pass.
+                    record=record,
                     # The chain's middleware applies to every pass, with the
                     # state this run already opened (not a fresh one per pass).
                     middleware=middleware,

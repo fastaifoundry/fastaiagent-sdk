@@ -309,8 +309,9 @@ Checks for:
 - Orphaned nodes (no incoming or outgoing edges)
 - Loop edges whose `max_iterations` is below 1
 - A loop drawn with ordinary edges (no `max_iterations` or `exit_condition` on the edge that goes
-  back): the executor never follows it, so this is reported instead of silently skipped (1.105.0).
-  See [Cyclic Workflows](cyclic-workflows.md).
+  back): the executor never follows it, so this is reported instead of silently skipped (1.105.0),
+  and since 1.106.0 a run refuses the chain with the same message before any node runs. See
+  [Cyclic Workflows](cyclic-workflows.md).
 - Routing ambiguity (more than one default edge; an unlabeled condition handle)
 - **Nodes with nothing to run** — an agent node with no agent, a tool node with
   no tool, a transformer with no template, a parallel node with no children, a

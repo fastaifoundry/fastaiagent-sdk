@@ -39,8 +39,13 @@ fastaiagent studio show "Order desk"              # the blueprint; --files for t
 fastaiagent studio try "Order desk" "What is the status of order 1003?"
 fastaiagent studio eval "Order desk"              # exit 0 only when no case failed
 fastaiagent studio spec get "Order desk" --out spec.json   # to change it: edit, validate, push again
-fastaiagent studio export "Order desk" --out .    # unpacks the project; run its tests
+fastaiagent studio export "Order desk" --out .    # unpacks the project into ./order-desk/
+cd order-desk && python -m pytest                 # its tests run offline
 ```
+
+Run the exported tests with `python -m pytest`, not plain `pytest`. The project keeps `agent.py` and
+`tools.py` at its root, and only `python -m` puts that folder on the import path; plain `pytest` fails
+with `No module named 'tools'`. `studio export` prints the same command when it finishes.
 
 `<draft>` is a draft's id or its name. Every command takes `--json`: one JSON document on stdout, notes
 and errors on stderr. Exit 0 means it happened; exit 1 means it did not (a refusal, a spec with

@@ -179,6 +179,17 @@ class TestProtocolConformance:
         rows = store.list("exec-C")
         assert [r.node_id for r in rows] == ["n0", "n1", "n2"]
 
+    def test_list_is_chronological_when_a_loop_revisits_a_node(self, store: Checkpointer) -> None:
+        """A loop pass re-runs a node at its old ``node_index``. SQLite sorted by that index
+        until 1.106.0, so the second pass's ``draft`` came before the first pass's
+        ``review``, and a failed run resumed from the wrong step."""
+        store.put(_make("exec-L", "draft", 0))
+        store.put(_make("exec-L", "review", 1))
+        store.put(_make("exec-L", "draft", 0, state={"pass": 2}))
+        rows = store.list("exec-L")
+        assert [r.node_id for r in rows] == ["draft", "review", "draft"]
+        assert rows[-1].state_snapshot["pass"] == 2
+
     def test_list_respects_limit(self, store: Checkpointer) -> None:
         for i in range(5):
             store.put(_make("exec-D", f"n{i}", i))

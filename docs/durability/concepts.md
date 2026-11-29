@@ -32,8 +32,8 @@ captures the state of a run *at one boundary*:
 | `step_type` | What kind of boundary this is: `llm_call`, `tool_call`, `hitl_pause`, `node`, `handoff`, `fork_origin`, or `run_end` |
 | `status` | `"completed"`, `"interrupted"`, or `"failed"` — **this drives resume** |
 | `state_snapshot` | The full run state at this point, JSON-frozen (chain state, or serialized messages + turn for an agent — plus `middleware_state`, each middleware's `ctx.state`, when any middleware keeps some, since 1.91.0; restored on resume and fork) |
-| `node_input` / `node_output` | The step's inputs (e.g. saved tool args) and result |
-| `iteration_counters` | Cycle counts, so a resumed chain loop picks up mid-cycle |
+| `node_input` / `node_output` | The step's inputs (e.g. saved tool args) and result. A chain run's first checkpoint holds the chain's input as `node_input["chain_input"]` (1.106.0), so a resume can walk the run's record; a fork's origin row names its source run and step |
+| `iteration_counters` | Loop pass counts when the step finished, for inspection. A resume rebuilds them by walking the record |
 | `interrupt_reason` / `interrupt_context` | For a paused run — the frozen snapshot the human approves |
 | `agent_path` | Hierarchical location in multi-agent topologies (see composition) |
 
@@ -137,7 +137,18 @@ contract (`Chain.aresume` / `Agent.aresume`):
 |---------------|----------|--------------|
 | `interrupted` | `resume_value=Resume(...)` | Atomically **claim** the pending row, then **re-run the interrupted node from the top** with the resume value in scope — so `interrupt()` *returns* it instead of raising |
 | `interrupted` | *nothing* | Raises `ChainResumeError` — an interrupted run needs a `Resume(...)` |
-| `completed` / `failed` | *nothing* | Restart at the **next** node after the last committed one |
+| `completed` / `failed` | *nothing* | Carry on with the nodes the run would have run next |
+
+For a **chain**, both rows reach the re-entry point the same way since 1.106.0: the
+resume walks the chain from the top, following the run's record. Each finished step's
+saved result and state stand in for running it, and the routing out of it is made
+again from them. The walk goes live where the record ends: at the paused node, or at
+the node that failed. So the resume stays on the branch the run took, runs a sibling
+branch that was still waiting, and carries on a loop with the pass count it had (see
+[Where a resume carries on](../chains/checkpointing.md#where-a-resume-carries-on)).
+Before 1.106.0 it restarted at the next node in graph order, which only matches the
+run's position when the chain is a straight line. A run recorded by an older SDK, or
+one restored from the platform as only its latest row, still resumes that way.
 
 The subtle, important part is the interrupted case: the paused node is
 **re-executed from the beginning**. Everything before the `interrupt()` call

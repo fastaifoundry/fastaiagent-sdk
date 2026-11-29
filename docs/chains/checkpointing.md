@@ -43,9 +43,53 @@ result = await chain.resume(
 )
 ```
 
-The chain loads the last successful checkpoint, optionally merges in your modified state, and continues from the next node.
+The chain carries on from where the run really was, merges in your modified state, and runs the nodes the run would have run next.
 
-The nodes that already ran keep their results: `{{node_results.<node>.output}}` in a later node's `input_mapping` or an edge `condition` resolves on a resumed run (and on a `fork` / `afork`, up to the fork point) exactly as it would have in the original run. They are rebuilt from the run's node checkpoints. Before 1.95.0 a resumed or forked run started with an empty `node_results`, so such a template rendered empty and the run finished `completed` with the wrong result, or routed down the wrong branch.
+The nodes that already ran keep their results: `{{node_results.<node>.output}}` in a later node's `input_mapping` or an edge `condition` resolves on a resumed run (and on a `fork` / `afork`, up to the fork point) exactly as it would have in the original run. Before 1.95.0 a resumed or forked run started with an empty `node_results`, so such a template rendered empty and the run finished `completed` with the wrong result, or routed down the wrong branch.
+
+### Where a resume carries on
+
+A resume walks the chain from the top again, following the run's record. For each step the run
+already finished, it takes the step's saved result and state instead of running the node, and
+routes from them the way the run did. Where the record ends it runs nodes for real. So a resumed
+run:
+
+- stays on the branch the run took;
+- runs a branch that was still waiting when the run paused or failed (in a fan-out, the sibling
+  of the node that paused);
+- carries on a loop at the pass where it stopped, with the pass count it had (see
+  [Cyclic Workflows](cyclic-workflows.md#a-loop-across-a-pause-a-failure-or-a-fork));
+- runs each node it still has to run once, and no node the run already finished.
+
+`modified_state` is applied to the state the first node to run is given. `result.node_results`
+holds only the nodes this resume ran.
+
+[`examples/118_chain_resume_where_it_was.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/examples/118_chain_resume_where_it_was.py)
+runs both cases offline: a support ticket that failed on the answer branch resumes there (it
+used to resume into the refund branch), and an approval resumes with the CRM update that was
+waiting behind it (it used to be skipped).
+
+A fork (`chain.fork(execution_id, checkpoint_id=...)`) walks the source run's record up to the
+step you fork from, under a new `execution_id`. Its `modified_state` / `input` changes are the
+state at that step, so the routing out of it sees them: change what a condition reads and the
+branch can take the other path. A fork from the last step raises `ChainResumeError` and writes
+nothing. A resume of a fork walks the source's steps and then the fork's own.
+
+The record must match the chain. If you changed the chain's nodes or edges since the run, a
+resume or fork stops with `ChainResumeError` (`its record says step 2 ran node 'b', but the chain
+now runs 'x' there`) instead of guessing. Fork it from an earlier step, or start a new run.
+
+A run recorded before 1.106.0 has no saved input to walk with, and resumes the old way: at the
+node after the last checkpoint, in graph order. So does a run whose record is incomplete because
+only its latest checkpoint was restored from the platform onto a new machine.
+
+!!! warning "Changed in 1.106.0"
+
+    Before 1.106.0 a resume or fork restarted at "the node after the last checkpoint" in graph
+    order. That is only the node the run took when the chain is a straight line. A run that had
+    routed to one branch and failed there resumed into another branch; a sibling waiting after an
+    approval never ran; a loop that failed at the start of a pass restarted with a fresh count.
+    Each was reported `completed`.
 
 ## Custom Checkpoint Backend
 

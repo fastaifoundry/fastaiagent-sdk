@@ -217,11 +217,15 @@ assert typed.execute({"text": "hi"}).final_state["shouted"] == "HI"
   was not enforced before 1.105.0, when a loop that never exited ran about 980 passes).
 - Exit and routing conditions are templates: `{{state.quality}} >= 0.8`, never the bare
   `quality >= 0.8`, which compares the literal word and is never true. An edge that goes back
-  with neither `max_iterations` nor `exit_condition` is not a loop and is never followed;
-  `validate()` reports it.
+  with neither `max_iterations` nor `exit_condition` is not a loop: `validate()` reports it, and
+  running the chain raises `ChainError` (`form a loop through ordinary edges`) before any node runs.
+  Mark the back edge; don't remove the check.
+- The loop cap holds across pauses and resumes (1.106.0): a loop that asks for approval on every
+  pass still stops at `max_iterations`. Don't add your own pass counter in state for this.
 - Decision node (needs a Decisions endpoint at run time): `chain.add_node("triage", type=NodeType.condition, decision=Choice(instructions=..., options={...}))` with `from fastaiagent.llm import Choice`, then one `connect(..., label=<option>)` per option plus an unlabelled default edge (taken on refusal or low confidence). Its `llm=` takes shareable kwargs only; an `api_key` raises at `add_node`.
 - Approval: inside any node call `interrupt(reason, context)` (`from fastaiagent import interrupt, Resume`); `execute` returns `status="paused"`, and later `await chain.resume(execution_id, resume_value=Resume(approved=True))`. Pass your own `execution_id=` to `aexecute` so you can find it. `NodeType.hitl` with `hitl_handler=` is the blocking, in-process variant. A rejected gate gives `status="rejected"` and stops the chain.
-- Nodes may re-run on resume; make side-effecting nodes idempotent (`@idempotent`, see `docs/chains/idempotency.md` in the repo).
+- Resume carries on where the run was (1.106.0): the same branch, a sibling branch that was still waiting, the same loop pass. Nodes the run finished are not run again; the node that paused or failed is, so make side-effecting nodes idempotent (`@idempotent`, see `docs/chains/idempotency.md` in the repo). Resume with the same chain definition: if its nodes or edges changed, `resume` raises `ChainResumeError`.
+- `chain.fork(execution_id, checkpoint_id=..., modified_state={...})` branches a new run from a step; the changes are the state at that step, so a condition reading them can send the fork down the other branch.
 
 ## Testing teams offline
 

@@ -7,7 +7,9 @@ from rich.console import Console
 from rich.table import Table
 
 prompts_app = typer.Typer()
-console = Console()
+# Markup off: prompt names and a diff of prompt text are printed as they are. A prompt
+# holding ``[system]`` or ``[/x]`` lost it, or crashed the command, until 1.106.0.
+console = Console(markup=False)
 
 
 def _default_db_path() -> str:
@@ -31,7 +33,7 @@ def list_prompts(
     prompts = reg.list()
 
     if not prompts:
-        console.print("[dim]No prompts found.[/dim]")
+        console.print("No prompts found.", style="dim")
         return
 
     table = Table(title="Prompts")

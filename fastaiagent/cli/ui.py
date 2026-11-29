@@ -10,12 +10,11 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 logger = logging.getLogger(__name__)
 
-ui_app = typer.Typer(
-    help="Local web UI for traces, prompts, evals, and guardrails."
-)
+ui_app = typer.Typer(help="Local web UI for traces, prompts, evals, and guardrails.")
 console = Console()
 
 
@@ -47,7 +46,7 @@ def _check_bind_safety(host: str, insecure_bind: bool) -> None:
         return
     if not insecure_bind:
         console.print(
-            f"\n[red]Refusing to bind to {host!r}: not a loopback address.[/red]\n"
+            f"\n[red]Refusing to bind to {escape(repr(host))}: not a loopback address.[/red]\n"
             "[red]The Local UI is designed for single-user localhost use only.[/red]\n"
             "[red]Plain HTTP on a non-loopback address exposes your session[/red]\n"
             "[red]cookie to anyone on the network.[/red]\n\n"
@@ -57,7 +56,7 @@ def _check_bind_safety(host: str, insecure_bind: bool) -> None:
         )
         raise typer.Exit(code=2)
     console.print(
-        f"\n[yellow]⚠️  Binding to non-loopback host {host!r} via "
+        f"\n[yellow]⚠️  Binding to non-loopback host {escape(repr(host))} via "
         "[bold]--insecure-bind[/bold].[/yellow]\n"
         "[yellow]Anyone on this network can now reach the UI. Use HTTPS[/yellow]\n"
         "[yellow]termination (reverse proxy advertising[/yellow]\n"
@@ -82,9 +81,7 @@ def _ensure_ui_extra() -> None:
         raise typer.Exit(code=2)
 
 
-def _resolve_paths(
-    db: Path | None, auth: Path | None
-) -> tuple[Path, Path]:
+def _resolve_paths(db: Path | None, auth: Path | None) -> tuple[Path, Path]:
     from fastaiagent._internal.config import get_config
     from fastaiagent.ui.auth import default_auth_path
 
@@ -115,8 +112,8 @@ def _bind_process_to_db(db_path: Path) -> None:
         current = os.environ.get(var)
         if current and os.path.abspath(os.path.expanduser(current)) != resolved:
             console.print(
-                f"[yellow]Note: --db overrides {var}={current}; this process uses "
-                f"{resolved} for traces and checkpoints too.[/yellow]"
+                f"[yellow]Note: --db overrides {var}={escape(current)}; this process uses "
+                f"{escape(resolved)} for traces and checkpoints too.[/yellow]"
             )
         if current:
             os.environ[var] = resolved
@@ -136,8 +133,9 @@ def _warn_on_split_stores() -> None:
     cfg = get_config()
     if os.path.abspath(cfg.resolved_trace_db_path) != os.path.abspath(cfg.local_db_path):
         console.print(
-            f"[yellow]Note: FASTAIAGENT_TRACE_DB_PATH ({cfg.resolved_trace_db_path}) differs "
-            f"from the UI's store ({cfg.local_db_path}); traces this process writes "
+            f"[yellow]Note: FASTAIAGENT_TRACE_DB_PATH ({escape(str(cfg.resolved_trace_db_path))})"
+            f" differs from the UI's store ({escape(str(cfg.local_db_path))}); traces this "
+            "process writes "
             "will not appear in this UI.[/yellow]"
         )
 
@@ -152,18 +150,18 @@ def _maybe_migrate(db_path: Path) -> None:
         if report.legacy_trace_db:
             console.print(
                 f"  traces: {report.spans_migrated} spans from "
-                f"{report.legacy_trace_db}"
+                f"{escape(str(report.legacy_trace_db))}"
             )
         if report.legacy_checkpoint_db:
             console.print(
                 f"  checkpoints: {report.checkpoints_migrated} from "
-                f"{report.legacy_checkpoint_db}"
+                f"{escape(str(report.legacy_checkpoint_db))}"
             )
         if report.legacy_prompt_dir:
             console.print(
                 f"  prompts: {report.prompts_migrated} prompts, "
                 f"{report.prompt_versions_migrated} versions from "
-                f"{report.legacy_prompt_dir}"
+                f"{escape(str(report.legacy_prompt_dir))}"
             )
 
 
@@ -178,11 +176,9 @@ def _prompt_first_run(auth_path: Path) -> None:
         confirm = getpass.getpass("Confirm password: ")
         if password == confirm and password:
             break
-        console.print(
-            "[yellow]Passwords did not match or were empty — try again.[/yellow]"
-        )
+        console.print("[yellow]Passwords did not match or were empty — try again.[/yellow]")
     create_auth_file(username, password, path=auth_path)
-    console.print(f"[green]\N{CHECK MARK} Credentials saved to {auth_path}[/green]")
+    console.print(f"[green]\N{CHECK MARK} Credentials saved to {escape(str(auth_path))}[/green]")
 
 
 _AGENT_HELP = (
@@ -191,7 +187,7 @@ _AGENT_HELP = (
     "Accepts Agent, Chain, Swarm, or Supervisor. Repeatable. Unlocks "
     "approval resume, dataset eval against a real agent, and live tool "
     "listings. The module is imported, so guard side effects with "
-    "`if __name__ == \"__main__\":`."
+    '`if __name__ == "__main__":`.'
 )
 
 
@@ -235,14 +231,15 @@ def _load_runners(specs: list[str] | None) -> list[Any]:
         try:
             obj = resolve_target(spec)
         except Exception as exc:  # noqa: BLE001 — one bad target must not be fatal
-            console.print(f"[red]--agent {spec}: {exc}[/red]")
+            console.print(f"[red]--agent {escape(spec)}: {escape(str(exc))}[/red]")
             logger.debug("Failed to resolve --agent %s", spec, exc_info=True)
             continue
 
         name = getattr(obj, "name", None)
         if not name or not hasattr(obj, "aresume"):
             console.print(
-                f"[red]--agent {spec}: resolved to {type(obj).__name__}, which is not "
+                f"[red]--agent {escape(spec)}: resolved to {escape(type(obj).__name__)}, "
+                "which is not "
                 "a runnable target. Expected an Agent, Chain, Swarm, or "
                 "Supervisor (needs .name and .aresume()).[/red]"
             )
@@ -251,8 +248,8 @@ def _load_runners(specs: list[str] | None) -> list[Any]:
         name = str(name)
         if name in seen:
             console.print(
-                f"[yellow]--agent {spec}: duplicate name {name!r} (already loaded "
-                f"from {seen[name]}). The last one wins.[/yellow]"
+                f"[yellow]--agent {escape(spec)}: duplicate name {escape(repr(name))} "
+                f"(already loaded from {escape(seen[name])}). The last one wins.[/yellow]"
             )
         seen[name] = spec
         resolved[name] = obj
@@ -265,7 +262,7 @@ def _print_loaded_runners(runners: list[Any]) -> None:
         return
     console.print(f"[green]Registered {len(runners)} target(s):[/green]")
     for r in runners:
-        console.print(f"  [bold]{r.name}[/bold] [dim]({_runner_kind(r)})[/dim]")
+        console.print(f"  [bold]{escape(str(r.name))}[/bold] [dim]({_runner_kind(r)})[/dim]")
     console.print(
         "[dim]Approvals can now resume, datasets can eval against these, "
         "and their tools are listed live.[/dim]"
@@ -293,7 +290,7 @@ def _start_server(
         runners=runners or None,
     )
     url = f"http://{host}:{port}"
-    console.print(f"[bold]Starting UI on {url}[/bold]")
+    console.print(f"[bold]Starting UI on {escape(url)}[/bold]")
     if not no_open:
         try:
             import webbrowser
@@ -310,14 +307,17 @@ def default(
     host: str | None = typer.Option(
         None,
         "--host",
-        help=("Bind host. Defaults to fastaiagent.config.ui_host "
-              "(FASTAIAGENT_UI_HOST), else 127.0.0.1."),
+        help=(
+            "Bind host. Defaults to fastaiagent.config.ui_host "
+            "(FASTAIAGENT_UI_HOST), else 127.0.0.1."
+        ),
     ),
     port: int | None = typer.Option(
         None,
         "--port",
-        help=("Bind port. Defaults to fastaiagent.config.ui_port "
-              "(FASTAIAGENT_UI_PORT), else 7842."),
+        help=(
+            "Bind port. Defaults to fastaiagent.config.ui_port (FASTAIAGENT_UI_PORT), else 7842."
+        ),
     ),
     no_auth: bool = typer.Option(False, "--no-auth", help="Skip local auth (throwaway use)."),
     no_open: bool = typer.Option(False, "--no-open"),
@@ -363,14 +363,17 @@ def start(
     host: str | None = typer.Option(
         None,
         "--host",
-        help=("Bind host. Defaults to fastaiagent.config.ui_host "
-              "(FASTAIAGENT_UI_HOST), else 127.0.0.1."),
+        help=(
+            "Bind host. Defaults to fastaiagent.config.ui_host "
+            "(FASTAIAGENT_UI_HOST), else 127.0.0.1."
+        ),
     ),
     port: int | None = typer.Option(
         None,
         "--port",
-        help=("Bind port. Defaults to fastaiagent.config.ui_port "
-              "(FASTAIAGENT_UI_PORT), else 7842."),
+        help=(
+            "Bind port. Defaults to fastaiagent.config.ui_port (FASTAIAGENT_UI_PORT), else 7842."
+        ),
     ),
     no_auth: bool = typer.Option(False, "--no-auth"),
     no_open: bool = typer.Option(False, "--no-open"),
@@ -463,8 +466,9 @@ def reset_password(
     target = auth or default_auth_path()
     if delete_auth_file(target):
         console.print(
-            f"[green]Deleted {target}. Run `fastaiagent ui` to set new credentials.[/green]"
+            f"[green]Deleted {escape(str(target))}. Run `fastaiagent ui` to set new "
+            "credentials.[/green]"
         )
     else:
-        console.print(f"[dim]{target} did not exist; nothing to delete.[/dim]")
+        console.print(f"[dim]{escape(str(target))} did not exist; nothing to delete.[/dim]")
         sys.exit(0)

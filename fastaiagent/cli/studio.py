@@ -868,7 +868,13 @@ def export(
             typer.echo(f"Exported {len(relative)} files to {root}")
             for folder in folders:
                 typer.echo(f"  {folder}/")
-            typer.echo("Next: run its tests (they run offline), then the agent with a key.")
+            # ``python -m pytest``, not ``pytest``: the project keeps its modules at its root,
+            # which plain ``pytest`` does not put on the import path (1.106.0).
+            where = f"cd {folders[0]} && " if len(folders) == 1 else ""
+            typer.echo(
+                f"Next: {where}python -m pytest (the tests run offline), "
+                "then run the agent with a key."
+            )
 
 
 @studio_app.command("promote")

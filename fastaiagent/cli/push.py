@@ -15,6 +15,7 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from fastaiagent._internal.target import import_dotted
@@ -69,12 +70,8 @@ def push(
         "--dry-run",
         help="Print the payloads that would be pushed, without contacting the plane.",
     ),
-    api_key: str | None = typer.Option(
-        None, "--api-key", help="Override the saved API key."
-    ),
-    target: str | None = typer.Option(
-        None, "--target", help="Override the saved platform URL."
-    ),
+    api_key: str | None = typer.Option(None, "--api-key", help="Override the saved API key."),
+    target: str | None = typer.Option(None, "--target", help="Override the saved platform URL."),
 ) -> None:
     """Register every agent defined in ``--module`` with the plane."""
     from fastaiagent.cli.auth import _load_saved_credentials
@@ -84,13 +81,15 @@ def push(
     try:
         mod = import_dotted(module)
     except Exception as err:
-        console.print(f"[red]Could not import module[/red] {module!r}: {err}")
+        console.print(
+            f"[red]Could not import module[/red] {escape(repr(module))}: {escape(str(err))}"
+        )
         raise typer.Exit(code=1) from err
 
     agents = _discover_agents(mod)
     if not agents:
         console.print(
-            f"[yellow]No agents found in[/yellow] {module!r}. "
+            f"[yellow]No agents found in[/yellow] {escape(repr(module))}. "
             "Define module-level `fa.Agent(...)`, `fa.Supervisor(...)` or "
             "`fa.Swarm(...)` objects there."
         )
@@ -101,9 +100,9 @@ def push(
         # Rich wrapped the JSON at the terminal width, inside its strings, and
         # mixed the notes in, so it never parsed (1.97.0).
         notes = Console(stderr=True)
-        notes.print(f"[bold]Dry run[/bold] — {len(agents)} agent(s) in {module!r}:")
+        notes.print(f"[bold]Dry run[/bold] — {len(agents)} agent(s) in {escape(repr(module))}:")
         for agent in agents:
-            notes.print(f"[cyan]{agent.name}[/cyan] → POST /public/v1/sdk/agents")
+            notes.print(f"[cyan]{escape(agent.name)}[/cyan] → POST /public/v1/sdk/agents")
         typer.echo(json.dumps([agent.to_dict() for agent in agents], indent=2, default=str))
         return
 
@@ -113,9 +112,7 @@ def push(
     resolved_key = api_key or creds.get("api_key")
     resolved_target = target or creds.get("target")
     if not resolved_key:
-        console.print(
-            "[red]No API key.[/red] Run `fastaiagent connect` first or pass --api-key."
-        )
+        console.print("[red]No API key.[/red] Run `fastaiagent connect` first or pass --api-key.")
         raise typer.Exit(code=1)
 
     from fastaiagent import client as _client
@@ -128,10 +125,10 @@ def push(
             auto_register=False,
         )
     except Exception as err:
-        console.print(f"[red]Connection failed:[/red] {err}")
+        console.print(f"[red]Connection failed:[/red] {escape(str(err))}")
         raise typer.Exit(code=1) from err
 
-    table = Table(title=f"Pushed {len(agents)} agent(s) from {module}")
+    table = Table(title=f"Pushed {len(agents)} agent(s) from {escape(module)}")
     table.add_column("Agent")
     table.add_column("ID")
     table.add_column("Ver")
@@ -142,14 +139,14 @@ def push(
         try:
             result = agent.push()
             table.add_row(
-                result.name,
-                result.agent_id or "—",
-                str(result.version or "—"),
-                result.url or "—",
+                escape(result.name),
+                escape(result.agent_id or "—"),
+                escape(str(result.version or "—")),
+                escape(result.url or "—"),
             )
         except Exception as err:
             failures += 1
-            table.add_row(agent.name, "[red]failed[/red]", "—", str(err))
+            table.add_row(escape(agent.name), "[red]failed[/red]", "—", escape(str(err)))
 
     console.print(table)
     if failures:

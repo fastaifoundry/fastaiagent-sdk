@@ -7,6 +7,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 replay_app = typer.Typer()
 console = Console()
@@ -95,7 +96,7 @@ def fork_and_rerun(
     try:
         forked = replay.fork_at(step)
     except ReplayError as exc:  # a step out of range, or a trace that is not an agent run
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
     forked._surface = "cli"
     if prompt is not None:
@@ -113,7 +114,7 @@ def fork_and_rerun(
             forked.with_export(True)
         result = forked.rerun()
     except ReplayError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
 
     payload = {
@@ -131,7 +132,7 @@ def fork_and_rerun(
         typer.echo(json.dumps(payload, indent=2, default=str))
     else:
         Path(output).write_text(json.dumps(payload, indent=2))
-        console.print(f"[green]✓[/green] Wrote rerun result to {output}")
+        console.print(f"[green]✓[/green] Wrote rerun result to {escape(output)}")
 
 
 @replay_app.command("show")
@@ -140,7 +141,8 @@ def show_replay(trace_id: str = typer.Argument(..., help="Trace ID to replay")) 
     from fastaiagent.trace.replay import Replay
 
     replay = Replay.load(trace_id)
-    console.print(replay.summary())
+    # The summary is the trace's own text (names, inputs), printed as it is.
+    console.print(replay.summary(), markup=False)
 
 
 @replay_app.command("inspect")
@@ -153,6 +155,6 @@ def inspect_step(
 
     replay = Replay.load(trace_id)
     step_data = replay.inspect(step)
-    console.print(f"[bold]Step {step_data.step}:[/bold] {step_data.span_name}")
-    console.print(f"  Timestamp: {step_data.timestamp}")
-    console.print(f"  Attributes: {step_data.attributes}")
+    console.print(f"[bold]Step {step_data.step}:[/bold] {escape(str(step_data.span_name))}")
+    console.print(f"  Timestamp: {escape(str(step_data.timestamp))}")
+    console.print(f"  Attributes: {escape(str(step_data.attributes))}")
