@@ -12,12 +12,13 @@ from pydantic import BaseModel, Field
 from fastaiagent._internal.async_utils import run_sync
 from fastaiagent.agent.run_control import _RunCancelled
 from fastaiagent.chain.checkpoint import (
+    Checkpoint,
     latest_forkable,
     latest_resumable,
     write_run_end,
     write_run_end_once,
 )
-from fastaiagent.chain.executor import execute_chain
+from fastaiagent.chain.executor import RunRecord, execute_chain
 from fastaiagent.chain.interrupt import AlreadyResumed, Resume
 from fastaiagent.chain.node import Edge, Node, NodeConfig, NodeType
 from fastaiagent.chain.validator import validate_chain
@@ -85,6 +86,60 @@ def _node_results_from(
             continue
         results[cp.node_id] = dict(cp.node_output)
     return results
+
+
+def _is_step(cp: Checkpoint) -> bool:
+    """A completed top-level node step: what a run's record is made of."""
+    return cp.status == "completed" and not cp.agent_path and cp.step_type in (None, "node")
+
+
+def _run_record(
+    store: Checkpointer,
+    execution_id: str,
+    *,
+    upto_checkpoint_id: str | None = None,
+    _depth: int = 0,
+) -> tuple[list[Checkpoint], dict[str, Any] | None]:
+    """A run's steps, oldest first, and the input it started with (1.106.0).
+
+    A fork's record starts with its source run's steps up to the fork point: its origin
+    row names them. ``upto_checkpoint_id`` stops after that checkpoint. The input is
+    ``None`` for a run recorded before 1.106.0, which resumes the old way.
+    """
+    rows = list(store.list(execution_id, limit=10_000))
+    steps: list[Checkpoint] = []
+    chain_input: dict[str, Any] | None = None
+    origin = next((r for r in rows if r.step_type == "fork_origin"), None)
+    if origin is not None and _depth < 50:
+        source = origin.node_input.get("source_execution_id")
+        if source:
+            steps, chain_input = _run_record(
+                store,
+                str(source),
+                upto_checkpoint_id=origin.node_input.get("source_checkpoint_id"),
+                _depth=_depth + 1,
+            )
+    for row in rows:
+        # The run's first checkpoint carries its input: a step, or a pause when the
+        # first node paused. A record without it is incomplete (written by an older
+        # SDK, or only its latest row was restored from the plane) and is not walked.
+        if (
+            chain_input is None
+            and row.step_type in (None, "node", "hitl_pause")
+            and isinstance(row.node_input.get("chain_input"), dict)
+        ):
+            chain_input = dict(row.node_input["chain_input"])
+        if _is_step(row):
+            steps.append(row)
+        if upto_checkpoint_id and row.checkpoint_id == upto_checkpoint_id:
+            break
+    return steps, chain_input
+
+
+def _ran_live(raw: dict[str, Any], record: RunRecord) -> dict[str, Any]:
+    """The results of the nodes a resume or fork ran for real, not the ones it re-walked."""
+    results = raw.get("node_results") or {}
+    return {nid: results[nid] for nid in dict.fromkeys(record.live) if nid in results}
 
 
 def _ran_this_time(node_results: dict[str, Any], restored: dict[str, Any]) -> dict[str, Any]:
@@ -617,6 +672,7 @@ class Chain:
         order = _topological_sort(self.nodes, self.edges)
 
         start_node: str | None
+        paused_at: str | None = None
         if resume_value is not None:
             # Caller is resuming an interrupted workflow. Atomically claim
             # the pending row — concurrent resumers and resumes-after-success
@@ -632,7 +688,7 @@ class Chain:
                 )
             # Re-execute the interrupted node from the top so interrupt() can
             # return the resume_value.
-            start_node = claimed.node_id
+            start_node = paused_at = claimed.node_id
             # Best-effort: report the resolution to a connected plane (no-op when
             # not connected; never blocks/raises). Emitted only on the winning
             # claim, so a losing AlreadyResumed race reports no phantom resolution.
@@ -660,13 +716,26 @@ class Chain:
                 "pass resume_value=Resume(...) to chain.resume()."
             )
         else:
-            # Existing failed/completed path: start at the *next* node.
+            # Pre-1.106.0 failed/completed path: start at the *next* node in graph order.
             resume_idx = None
             for i, nid in enumerate(order):
                 if nid == latest.node_id:
                     resume_idx = i + 1
                     break
             start_node = order[resume_idx] if resume_idx and resume_idx < len(order) else None
+
+        # Since 1.106.0 a resume walks the run's record from the top and goes live where
+        # it ends (``RunRecord``): same branch, same waiting siblings, same loop count. A
+        # run recorded by an older SDK has no saved input and resumes the old way above.
+        steps, chain_input = _run_record(store, execution_id)
+        record: RunRecord | None = None
+        if chain_input is not None:
+            record = RunRecord(
+                steps,
+                resume_value=resume_value,
+                patch=dict(modified_state) if modified_state else None,
+                expect_live=paused_at,
+            )
 
         # A resumed chain is a run, and a run gets a root span — the same
         # correction ``Swarm.aresume`` got in 1.67.0. ``resume`` calls
@@ -682,8 +751,11 @@ class Chain:
             # Same link a fresh run stamps, so one query on ``chain.execution_id``
             # finds the run and every resume of it (each resume is its own trace).
             span.set_attribute("chain.execution_id", execution_id)
-            if start_node:
-                span.set_attribute("chain.resume.node_id", start_node)
+            # Where the resume went live: known up front on the old path, and once the
+            # walk reaches it on the new one.
+            resumed_at = start_node if record is None else paused_at
+            if resumed_at:
+                span.set_attribute("chain.resume.node_id", resumed_at)
             if resume_value is not None:
                 meta = resume_value.metadata or {}
                 resolver = meta.get("resolver") or meta.get("approver")
@@ -698,29 +770,34 @@ class Chain:
             self._stamp_middleware(span)
             span.set_attribute("fastaiagent.framework", "fastaiagent")
             trace_id = trace_id_of(span)
-            restored = _node_results_from(store, execution_id)
+            restored = _node_results_from(store, execution_id) if record is None else {}
             try:
                 raw = await self._controlled(
                     execution_id,
                     lambda: execute_chain(
                         nodes=self.nodes,
                         edges=self.edges,
-                        initial_state=state,
+                        # The walk starts from the input the run had; the old path from
+                        # the last checkpoint's state.
+                        initial_state=(chain_input or {}) if record is not None else state,
                         state_schema=self.state_schema,
                         checkpointer=store,
                         chain_name=self.name,
                         execution_id=execution_id,
-                        resume_from_node=start_node,
-                        resume_value=resume_value,
+                        resume_from_node=start_node if record is None else None,
+                        resume_value=resume_value if record is None else None,
                         run_context=context,
                         strict_routing=self.strict_routing,
                         middleware=self.middleware,
-                        initial_node_results=restored,
+                        initial_node_results=restored if record is None else None,
+                        record=record,
                     ),
                 )
             except _RunCancelled as stopped:
                 raw = self._cancelled(store, execution_id, stopped)
             except BaseException as exc:
+                if record is not None and record.live and not resumed_at:
+                    span.set_attribute("chain.resume.node_id", record.live[0])
                 write_run_end(
                     store,
                     execution_id=execution_id,
@@ -751,12 +828,18 @@ class Chain:
             except (TypeError, ValueError):
                 logger.debug("Failed to serialize chain output for trace", exc_info=True)
             span.set_attribute("chain.status", str(raw.get("status", "completed")))
+            if record is not None and record.live and not resumed_at:
+                span.set_attribute("chain.resume.node_id", record.live[0])
 
         return ChainResult(
             output=raw["output"],
             final_state=raw["final_state"],
             execution_id=raw["execution_id"],
-            node_results=_ran_this_time(raw["node_results"], restored),
+            node_results=(
+                _ran_live(raw, record)
+                if record is not None
+                else _ran_this_time(raw["node_results"], restored)
+            ),
             status=raw.get("status", "completed"),
             pending_interrupt=raw.get("pending_interrupt"),
             trace_id=trace_id,
@@ -847,51 +930,89 @@ class Chain:
         if modified_state:
             state.update(modified_state)
 
-        # Run forward from the node AFTER the fork point — exactly like a
-        # failed/completed resume, but under a fresh execution_id.
-        order = _topological_sort(self.nodes, self.edges)
-        start_node: str | None = None
-        known_node = base.node_id in order
-        if known_node:
-            i = order.index(base.node_id)
-            start_node = order[i + 1] if i + 1 < len(order) else None
-        if start_node is None:
-            from fastaiagent._internal.errors import ChainResumeError
+        from fastaiagent._internal.errors import ChainResumeError
 
-            hint = (
-                f"Pick an earlier step: chain.fork('{execution_id}', "
-                f"checkpoint_id=<id>), with ids from "
-                f"checkpointer.list('{execution_id}')."
-            )
-            if known_node:
-                raise ChainResumeError(
-                    f"Cannot fork execution '{execution_id}' from node "
-                    f"'{base.node_id}': it is the last node in the chain, so nothing "
-                    f"downstream would run. {hint}"
-                )
+        order = _topological_sort(self.nodes, self.edges)
+        known_node = base.node_id in order
+        hint = (
+            f"Pick an earlier step: chain.fork('{execution_id}', "
+            f"checkpoint_id=<id>), with ids from "
+            f"checkpointer.list('{execution_id}')."
+        )
+        last_node = ChainResumeError(
+            f"Cannot fork execution '{execution_id}' from node "
+            f"'{base.node_id}': it is the last node in the chain, so nothing "
+            f"downstream would run. {hint}"
+        )
+        if not known_node:
             raise ChainResumeError(
                 f"Cannot fork execution '{execution_id}' from checkpoint "
                 f"'{base.node_id}': it does not name a node of chain '{self.name}', "
                 f"so there is nothing to run forward from. {hint}"
             )
 
+        # Since 1.106.0 a fork walks the source run's record up to the fork point and goes
+        # live there (``RunRecord``): it continues the branch, the waiting siblings and the
+        # loop count the run had at that step. A run recorded by an older SDK has no saved
+        # input and forks the old way: from the node after the fork point in graph order.
+        steps, chain_input = _run_record(store, execution_id, upto_checkpoint_id=base.checkpoint_id)
+        use_record = chain_input is not None
+        start_node: str | None = None
+        if not use_record:
+            i = order.index(base.node_id)
+            start_node = order[i + 1] if i + 1 < len(order) else None
+            if start_node is None:
+                raise last_node
+
         fork_id = str(uuid.uuid4())
-        # Lineage marker: one origin checkpoint under the new id pointing back at
-        # the source. Its distinct node_id never collides with a real node or
-        # confuses get_last()/resume of the fork.
-        store.put(
-            Checkpoint(
-                checkpoint_id=str(uuid.uuid4()),
-                parent_checkpoint_id=base.checkpoint_id or None,
-                chain_name=self.name,
-                execution_id=fork_id,
-                node_id="__fork_origin__",
-                node_index=base.node_index,
-                step_type="fork_origin",
-                status="completed",
-                state_snapshot=dict(state),
+
+        def write_origin() -> None:
+            # Lineage marker: one origin checkpoint under the new id pointing back at
+            # the source. Its distinct node_id never collides with a real node or
+            # confuses get_last()/resume of the fork. It names the source run and step,
+            # so a resume of the fork can walk the source's record too.
+            store.put(
+                Checkpoint(
+                    checkpoint_id=str(uuid.uuid4()),
+                    parent_checkpoint_id=base.checkpoint_id or None,
+                    chain_name=self.name,
+                    execution_id=fork_id,
+                    node_id="__fork_origin__",
+                    node_index=base.node_index,
+                    step_type="fork_origin",
+                    status="completed",
+                    state_snapshot=dict(state),
+                    node_input=(
+                        {
+                            "source_execution_id": execution_id,
+                            "source_checkpoint_id": base.checkpoint_id,
+                            "chain_input": chain_input,
+                        }
+                        if use_record
+                        else {}
+                    ),
+                )
             )
-        )
+
+        patch = dict(modified_state or {})
+        if input is not None:
+            patch = {"input": input, **patch}
+        record: RunRecord | None = None
+        if use_record:
+            live_patch: dict[str, Any] | None = patch or None
+            if patch and steps and steps[-1].checkpoint_id == base.checkpoint_id:
+                # The fork's changes are the state AT the fork point, so the routing
+                # out of it sees them and the branch can diverge there.
+                fork_point = steps[-1]
+                steps[-1] = fork_point.model_copy(
+                    update={"state_snapshot": {**fork_point.state_snapshot, **patch}}
+                )
+                live_patch = None
+            # The origin row is written when the branch goes live, so a fork that would
+            # run nothing (the fork point ends the chain) leaves no rows behind.
+            record = RunRecord(steps, patch=live_patch, on_live=write_origin)
+        else:
+            write_origin()
 
         from fastaiagent.trace.otel import get_tracer
         from fastaiagent.trace.span import trace_id_of
@@ -912,12 +1033,16 @@ class Chain:
             # simply stopped and ``latest_resumable`` handed back its last real
             # checkpoint. Both markers are best-effort inside ``write_run_end``,
             # so a checkpointer problem can never replace the exception below.
-            restored = _node_results_from(store, execution_id, upto_index=base.node_index)
+            restored = (
+                _node_results_from(store, execution_id, upto_index=base.node_index)
+                if record is None
+                else {}
+            )
             try:
                 raw = await execute_chain(
                     nodes=self.nodes,
                     edges=self.edges,
-                    initial_state=state,
+                    initial_state=(chain_input or {}) if record is not None else state,
                     state_schema=self.state_schema,
                     checkpointer=store,
                     chain_name=self.name,
@@ -926,17 +1051,22 @@ class Chain:
                     run_context=context,
                     strict_routing=self.strict_routing,
                     middleware=self.middleware,
-                    initial_node_results=restored,
+                    initial_node_results=restored if record is None else None,
+                    record=record,
                 )
             except BaseException as exc:
-                write_run_end_once(
-                    store,
-                    execution_id=fork_id,
-                    chain_name=self.name,
-                    status="failed",
-                    error=exc,
-                )
+                # A fork that never went live wrote nothing, and leaves nothing.
+                if record is None or record.switched:
+                    write_run_end_once(
+                        store,
+                        execution_id=fork_id,
+                        chain_name=self.name,
+                        status="failed",
+                        error=exc,
+                    )
                 raise
+            if record is not None and not record.switched:
+                raise last_node
             # Only a run that actually ENDED gets one. A paused branch has not
             # ended, and a row after its ``interrupted`` one would hide the pause
             # from ``resume``'s status guard.
@@ -952,7 +1082,11 @@ class Chain:
             output=raw["output"],
             final_state=raw["final_state"],
             execution_id=raw["execution_id"],
-            node_results=_ran_this_time(raw["node_results"], restored),
+            node_results=(
+                _ran_live(raw, record)
+                if record is not None
+                else _ran_this_time(raw["node_results"], restored)
+            ),
             status=raw.get("status", "completed"),
             pending_interrupt=raw.get("pending_interrupt"),
             trace_id=trace_id,

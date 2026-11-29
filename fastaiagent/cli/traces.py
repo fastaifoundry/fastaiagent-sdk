@@ -2,6 +2,7 @@
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 traces_app = typer.Typer()
@@ -30,12 +31,13 @@ def list_traces(last_hours: int = typer.Option(24, help="Show traces from last N
     table.add_column("Time")
 
     for t in traces:
+        # A trace is named after the agent or chain that ran: the user's text.
         table.add_row(
-            t.trace_id,
-            t.name,
-            t.status,
+            escape(t.trace_id),
+            escape(t.name),
+            escape(t.status),
             str(t.span_count),
-            t.start_time[:19],
+            escape(t.start_time[:19]),
         )
 
     console.print(table)
@@ -124,7 +126,8 @@ def scrub_secrets_cmd(
         console.print(f"[green]✓[/green] No credentials found in {preview.spans_scanned} span(s).")
         return
     console.print(
-        f"{preview.spans_changed} span(s) in {preview.traces_changed} trace(s) of {db_path} "
+        f"{preview.spans_changed} span(s) in {preview.traces_changed} trace(s) of "
+        f"{escape(str(db_path))} "
         f"hold a credential."
     )
     if preview.already_sent:
@@ -193,9 +196,7 @@ def purge_traces(
         if older_than_days < 0:
             console.print("[red]--older-than-days must be >= 0[/red]")
             raise typer.Exit(code=2)
-        cutoff = (
-            datetime.now(tz=timezone.utc) - timedelta(days=older_than_days)
-        ).isoformat()
+        cutoff = (datetime.now(tz=timezone.utc) - timedelta(days=older_than_days)).isoformat()
 
     with SQLiteHelper(db_path) as db:
         # Identify the affected trace_ids first so the user sees a
@@ -225,9 +226,7 @@ def purge_traces(
         what = "traces" if cutoff is None else f"traces older than {older_than_days} day(s)"
         also = " plus attachment BLOBs" if attachments else ""
         if not yes:
-            confirm = typer.confirm(
-                f"Delete {n_traces} {what}{also} from {db_path}?"
-            )
+            confirm = typer.confirm(f"Delete {n_traces} {what}{also} from {db_path}?")
             if not confirm:
                 console.print("[yellow]Aborted.[/yellow]")
                 raise typer.Exit(code=1)
@@ -254,6 +253,4 @@ def purge_traces(
             scope_params,
         )
 
-    console.print(
-        f"[green]\N{CHECK MARK} Deleted {n_traces} {what}{also}.[/green]"
-    )
+    console.print(f"[green]\N{CHECK MARK} Deleted {n_traces} {what}{also}.[/green]")

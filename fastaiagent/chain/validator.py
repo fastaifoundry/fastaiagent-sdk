@@ -87,6 +87,43 @@ def _payload_errors(node: NodeConfig) -> list[str]:
     return errors
 
 
+def unmarked_loop_error(nodes: list[NodeConfig], edges: list[Edge]) -> str | None:
+    """The error for a loop drawn with ordinary edges, or ``None`` when there is none.
+
+    The executor orders nodes by the non-cyclic edges, so a back edge with neither
+    ``max_iterations`` nor ``exit_condition`` was never followed: the nodes ran once, or
+    (when every node sat on the loop) not at all, and the run still said "completed".
+    ``validate()`` reports it, and since 1.106.0 a run raises it before any node runs.
+    """
+    node_ids = {n.id for n in nodes}
+    following: dict[str, list[str]] = {n.id: [] for n in nodes}
+    for e in edges:
+        if not e.is_cyclic and e.source in node_ids and e.target in node_ids:
+            following[e.source].append(e.target)
+
+    def reaches(start: str, goal: str) -> bool:
+        seen: set[str] = set()
+        todo = list(following[start])
+        while todo:
+            nid = todo.pop()
+            if nid == goal:
+                return True
+            if nid not in seen:
+                seen.add(nid)
+                todo.extend(following[nid])
+        return False
+
+    # Only the nodes ON a loop, not the ones after it that are merely blocked by it.
+    on_loop = sorted(nid for nid in following if reaches(nid, nid))
+    if not on_loop:
+        return None
+    return (
+        f"Nodes {on_loop} form a loop through ordinary edges, which is never followed. "
+        "Mark the edge that goes back with connect(..., max_iterations=N) "
+        "(and exit_condition= to leave early)."
+    )
+
+
 def validate_chain(nodes: list[NodeConfig], edges: list[Edge]) -> list[str]:
     """Validate chain structure. Returns list of error messages."""
     errors: list[str] = []
@@ -144,31 +181,10 @@ def validate_chain(nodes: list[NodeConfig], edges: list[Edge]) -> list[str]:
                     f"Cyclic edge {edge.source} → {edge.target} must have max_iterations >= 1"
                 )
 
-    # A loop drawn with ordinary edges (1.105.0). The executor orders nodes by
-    # the non-cyclic edges, so a back edge with neither ``max_iterations`` nor
-    # ``exit_condition`` is never followed: the nodes run once, or (when every
-    # node sits on the loop) not at all, and the run still says "completed".
-    indegree = {n.id: 0 for n in nodes}
-    for e in edges:
-        if not e.is_cyclic and e.source in node_ids and e.target in node_ids:
-            indegree[e.target] += 1
-    ready = [nid for nid, deg in indegree.items() if deg == 0]
-    ordered = 0
-    while ready:
-        nid = ready.pop()
-        ordered += 1
-        for e in edges:
-            if not e.is_cyclic and e.source == nid and e.target in indegree:
-                indegree[e.target] -= 1
-                if indegree[e.target] == 0:
-                    ready.append(e.target)
-    if ordered < len(nodes):
-        stuck = sorted(nid for nid, deg in indegree.items() if deg > 0)
-        errors.append(
-            f"Nodes {stuck} form a loop through ordinary edges, which is never followed. "
-            "Mark the edge that goes back with connect(..., max_iterations=N) "
-            "(and exit_condition= to leave early)."
-        )
+    # A loop drawn with ordinary edges (1.105.0; a run refuses it since 1.106.0).
+    loop_error = unmarked_loop_error(nodes, edges)
+    if loop_error:
+        errors.append(loop_error)
 
     # Routing rules — mirror the selection logic in
     # ``executor._select_outgoing_edges`` so misconfigured chains surface

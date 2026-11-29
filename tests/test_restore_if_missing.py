@@ -211,6 +211,52 @@ async def test_a_fresh_machine_resumes_a_run_it_has_never_seen(
 
 
 @pytest.mark.asyncio
+async def test_a_fresh_machine_resumes_a_later_pause_without_rerunning_earlier_steps(
+    plane, _clean_platform, isolated_local_db, tmp_path
+) -> None:
+    """Only the latest row comes back from the plane, so the run's record is incomplete. A
+    resume then does not walk it (1.106.0): it resumes at the paused node, as before, and the
+    step that ran before the pause is not run again."""
+    import fastaiagent
+
+    _, url = plane
+    fastaiagent.connect(api_key=_API_KEY, target=url)
+    prepared: list[int] = []
+
+    def _prepare(amount: int) -> dict:
+        prepared.append(amount)
+        return {"amount": amount}
+
+    def chain_on(store: SQLiteCheckpointer) -> Chain:
+        c = Chain("restore-later", checkpoint_enabled=True, checkpointer=store)
+        c.add_node(
+            "prepare",
+            tool=FunctionTool(name="prepare", fn=_prepare),
+            type=NodeType.tool,
+            input_mapping={"amount": "{{state.amount}}"},
+        )
+        c.add_node(
+            "approval",
+            tool=FunctionTool(name="approval", fn=_approval),
+            type=NodeType.tool,
+            input_mapping={"amount": "{{state.amount}}"},
+        )
+        c.connect("prepare", "approval")
+        return c
+
+    store_a = _store(tmp_path, "a.db")
+    paused = await chain_on(store_a).aexecute({"amount": 70}, execution_id="ex-later")
+    assert paused.status == "paused" and prepared == [70]
+    _drain(store_a)
+
+    store_b = _store(tmp_path, "b.db")
+    resumed = await chain_on(store_b).resume("ex-later", resume_value=Resume(approved=True))
+    assert resumed.status == "completed"
+    assert resumed.final_state["output"] == {"approved": True}
+    assert prepared == [70]  # not run again on the new machine
+
+
+@pytest.mark.asyncio
 async def test_a_local_row_is_never_overwritten_by_the_replica(
     plane, _clean_platform, isolated_local_db, tmp_path
 ) -> None:

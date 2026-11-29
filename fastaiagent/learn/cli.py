@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from fastaiagent.learn.extractor import run_extraction
@@ -78,9 +79,7 @@ def extract(
         "--model",
         help="LLM used for extraction (cheap+fast recommended).",
     ),
-    provider: str = typer.Option(
-        "openai", "--provider", help="LLM provider for extraction."
-    ),
+    provider: str = typer.Option("openai", "--provider", help="LLM provider for extraction."),
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
@@ -156,14 +155,14 @@ def extract(
         if not agent:
             console.print(
                 f"[red]--scope {scope} needs --agent: without it every agent's "
-                f"traces would be filed under {scope}:{scope_id}.[/red]"
+                f"traces would be filed under {scope}:{escape(scope_id)}.[/red]"
             )
             raise typer.Exit(code=2)
         if not attribute_all:
             console.print(
                 f"[red]--scope {scope} needs --attribute-all: traces carry no user "
-                f"id, so every trace {agent!r} ran in is filed under "
-                f"{scope}:{scope_id}. Pass the flag to confirm they are all that "
+                f"id, so every trace {escape(repr(agent))} ran in is filed under "
+                f"{scope}:{escape(scope_id)}. Pass the flag to confirm they are all that "
                 f"{scope}'s.[/red]"
             )
             raise typer.Exit(code=2)
@@ -202,7 +201,7 @@ def extract(
     for r in results:
         status = "[red]error[/red]" if r.error else "ok"
         table.add_row(
-            r.trace_id[:12] + "…",
+            escape(r.trace_id[:12]) + "…",
             str(len(r.candidates)),
             str(len(r.new_ids)) if not dry_run else "—",
             status,
@@ -221,7 +220,7 @@ def extract(
     if not results:
         console.print(
             "[dim]No traces to mine: none in the window"
-            + (f" for agent {agent!r}" if agent else "")
+            + (f" for agent {escape(repr(agent))}" if agent else "")
             + ", or all were mined already (--reprocess to mine them again).[/dim]"
         )
 
@@ -229,7 +228,9 @@ def extract(
         console.print("\n[bold]Sample candidates:[/bold]")
         for r in results[:5]:
             for f in r.candidates[:3]:
-                console.print(f"  - [{f.scope}/{f.scope_id or '*'}] {f.fact}")
+                # The ``[user/u1]`` label was itself read as a markup tag and dropped.
+                label = escape(f"[{f.scope}/{f.scope_id or '*'}]")
+                console.print(f"  - {label} {escape(f.fact)}")
 
     # Exited 0 when every trace's model call failed until 1.97.0.
     if error_count:
@@ -268,8 +269,8 @@ def list_facts(
 
     if not facts:
         console.print(
-            f"No {'(any)' if show_superseded else 'active'} facts for scope={scope!r}"
-            + (f", scope_id={scope_id!r}" if scope_id else "")
+            f"No {'(any)' if show_superseded else 'active'} facts for scope={escape(repr(scope))}"
+            + (f", scope_id={escape(repr(scope_id))}" if scope_id else "")
         )
         return
 
@@ -282,16 +283,14 @@ def list_facts(
     table.add_column("status")
     for f in facts:
         status = (
-            f"[yellow]superseded by {f.superseded_by}[/yellow]"
-            if f.superseded_by
-            else "active"
+            f"[yellow]superseded by {f.superseded_by}[/yellow]" if f.superseded_by else "active"
         )
         table.add_row(
             str(f.id),
-            f.scope,
-            f.scope_id or "—",
-            f.fact[:120],
-            (f.source_trace_id or "")[:12] + ("…" if f.source_trace_id else "—"),
+            escape(f.scope),
+            escape(f.scope_id or "—"),
+            escape(f.fact[:120]),
+            escape((f.source_trace_id or "")[:12]) + ("…" if f.source_trace_id else "—"),
             status,
         )
     console.print(table)

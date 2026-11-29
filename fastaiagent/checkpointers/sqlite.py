@@ -168,10 +168,14 @@ class SQLiteCheckpointer:
     def list(  # noqa: A003  (matches Checkpointer protocol method name)
         self, execution_id: str, *, limit: int = 100
     ) -> builtins.list[Checkpoint]:
+        # Oldest first, by when the checkpoint was written — what Postgres returns and
+        # what ``get_last`` reads. Ordering by ``node_index`` (until 1.106.0) put a loop's
+        # later passes before earlier ones, because a pass re-runs nodes at their old
+        # index: a run that failed inside a loop then resumed from the wrong step.
         rows = self._conn().fetchall(
             """SELECT * FROM checkpoints
                WHERE execution_id = ?
-               ORDER BY node_index ASC, created_at ASC
+               ORDER BY created_at ASC, rowid ASC
                LIMIT ?""",
             (execution_id, int(limit)),
         )

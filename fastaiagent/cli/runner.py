@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 runner_app = typer.Typer()
 console = Console()
@@ -35,22 +36,29 @@ def _require_secure_connect(connect: str) -> None:
     http is allowed for dev; ``FASTAIAGENT_RUNNER_ALLOW_INSECURE=1`` is the
     explicit opt-out for a trusted-network http plane.
     """
-    parsed = urlparse(connect)
+    try:
+        parsed = urlparse(connect)
+        host = (parsed.hostname or "").lower()
+    except ValueError as exc:  # e.g. "Invalid IPv6 URL" for a stray bracket (1.106.0)
+        console.print(
+            f"[red]runner: {escape(repr(connect))} is not a valid address: "
+            f"{escape(str(exc))}.[/red]"
+        )
+        raise typer.Exit(code=2) from exc
     scheme = parsed.scheme.lower()
-    host = (parsed.hostname or "").lower()
     if scheme == "https":
         return
     if host in _LOOPBACK_HOSTS:
         return
     if _allow_insecure_connect():
         console.print(
-            f"[yellow]runner: connecting to {connect!r} over plaintext http "
+            f"[yellow]runner: connecting to {escape(repr(connect))} over plaintext http "
             "(FASTAIAGENT_RUNNER_ALLOW_INSECURE set) — the control channel is not "
             "encrypted.[/yellow]"
         )
         return
     console.print(
-        f"[red]runner: refusing to connect to {connect!r} over http.[/red]\n"
+        f"[red]runner: refusing to connect to {escape(repr(connect))} over http.[/red]\n"
         "The runner executes plane-dispatched agents/tools with your credentials, "
         "so the channel must be https. Use an https:// URL, or set "
         "FASTAIAGENT_RUNNER_ALLOW_INSECURE=1 if the plane is on a trusted network."
@@ -76,7 +84,9 @@ def _load_tools(entrypoints: list[str]) -> None:
 @runner_app.callback(invoke_without_command=True)
 def runner(
     connect: str = typer.Option(
-        ..., "--connect", help="Your program address (e.g. https://<label>-dev.api.fastaiagent.net)."
+        ...,
+        "--connect",
+        help="Your program address (e.g. https://<label>-dev.api.fastaiagent.net).",
     ),
     key: str = typer.Option(
         ..., "--key", help="SDK API key — sent as X-API-Key to register the runner."
@@ -123,7 +133,7 @@ def runner(
     try:
         platform_connect(api_key=key, target=connect)
     except PlatformAuthError as e:
-        console.print(f"[red]runner: platform auth failed[/red] — {e}")
+        console.print(f"[red]runner: platform auth failed[/red] — {escape(str(e))}")
         raise typer.Exit(code=1) from e
 
     # Opt-in: only advertise (and accept) tool_exec when the operator has loaded
@@ -135,10 +145,10 @@ def runner(
         try:
             _load_tools(list(tools))
         except Exception as e:  # noqa: BLE001 — a bad --tools spec is a fatal config error
-            console.print(f"[red]runner: failed to load --tools[/red] — {e}")
+            console.print(f"[red]runner: failed to load --tools[/red] — {escape(str(e))}")
             raise typer.Exit(code=1) from e
         capabilities.append("tool_exec")
-        console.print(f"[green]tool_exec enabled[/green] (tools: {', '.join(tools)})")
+        console.print(f"[green]tool_exec enabled[/green] (tools: {escape(', '.join(tools))})")
 
     channel = RunnerChannel(base_url=connect, api_key=key)
     daemon = RunnerDaemon(
@@ -159,7 +169,7 @@ def runner(
         await daemon.run()
 
     console.print(
-        f"[green]runner[/green] -> {connect}  (max-concurrency={max_concurrency})"
+        f"[green]runner[/green] -> {escape(connect)}  (max-concurrency={max_concurrency})"
     )
     try:
         asyncio.run(_main())

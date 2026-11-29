@@ -170,6 +170,12 @@ For a failed checkpoint (no `interrupt()`, just a regular exception):
 pass `modified_state` to patch chain state before the next node runs.
 This is the v0.x behavior, preserved.
 
+Either way the resume carries on with the nodes the run would have run next: it walks
+the run's record from the top and goes live where the record ends (1.106.0; see
+[Where a resume carries on](../chains/checkpointing.md#where-a-resume-carries-on)).
+`ChainResumeError` when the chain's nodes or edges no longer match the record.
+`result.node_results` holds only the nodes this resume ran.
+
 ## `Chain.afork`
 
 ```python
@@ -190,10 +196,15 @@ under a **fresh** id, so the original run is left completely intact.
 `checkpoint_id` selects the step to branch from (omit for the last **executed**
 step — the run-end marker is skipped, because it names no node to run forward
 from; `checkpointer.list(execution_id)` lists ids). `input` / `modified_state`
-patch the restored state so the branch diverges; the chain runs forward from the
-node *after* the fork point. The result's `execution_id` is the new forked id,
-linked to the source via `parent_checkpoint_id`. A sync `fork(...)` wrapper
-exists.
+patch the state **at** the fork point, so the routing out of that step sees them
+and the branch can diverge there; the chain then runs what comes after it, the way
+the run would have. The fork walks the source run's record up to that step
+(1.106.0), so it keeps the branch, the waiting siblings and the loop count the run
+had there. A fork from the last step raises `ChainResumeError` and writes nothing.
+The result's `execution_id` is the new forked id, linked to the source via
+`parent_checkpoint_id`; its origin row also names the source run and step in
+`node_input`, so a resume of the fork walks both records. A sync `fork(...)`
+wrapper exists.
 
 Unlike `resume`, forking a **finished** run is ordinary rather than refused — a
 fork writes a new `execution_id` and leaves the original untouched. Forking a

@@ -832,6 +832,49 @@ def test_export_unpacks_the_project_under_one_folder(capture_server, tmp_path: P
     assert (out / "order-desk" / "agent.py").read_text() == "print('agent')\n"
 
 
+def test_the_test_command_export_prints_runs_the_exported_tests(
+    capture_server, tmp_path: Path
+) -> None:
+    """The exported project keeps ``tools.py`` at its root and has no pytest ``pythonpath``.
+    Plain ``pytest`` cannot import it; the command ``export`` prints can (1.106.0)."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import sysconfig
+
+    project = {
+        "order-desk/tools.py": "def lookup(order_id):\n    return 'shipped'\n",
+        "order-desk/tests/test_tools.py": (
+            "from tools import lookup\n\ndef test_lookup():\n    assert lookup('1') == 'shipped'\n"
+        ),
+    }
+    _serve(capture_server, (200, _zip(project), "application/zip"))
+    out = tmp_path / "repo"
+    result = _studio(capture_server, "export", UUID, "--out", str(out))
+    assert result.exit_code == 0, result.stderr
+    assert "Next: cd order-desk && python -m pytest" in result.stdout
+
+    folder = out / "order-desk"
+    args = ["-q", "-p", "no:cacheprovider"]
+    # The ``pytest`` console script of this installation: beside the interpreter in a venv,
+    # in ``Scripts\`` (as ``pytest.exe``) on a Windows install.
+    plain_pytest = shutil.which(
+        "pytest",
+        path=os.pathsep.join([sysconfig.get_path("scripts"), str(Path(sys.executable).parent)]),
+    )
+    assert plain_pytest, "no pytest console script for this interpreter"
+    plain = subprocess.run(
+        [plain_pytest, *args], cwd=folder, capture_output=True, text=True
+    )  # fmt: skip
+    assert plain.returncode != 0 and "No module named 'tools'" in plain.stdout
+    printed = subprocess.run(
+        [sys.executable, "-m", "pytest", *args], cwd=folder, capture_output=True, text=True
+    )
+    assert printed.returncode == 0, printed.stdout
+    assert "1 passed" in printed.stdout
+
+
 def test_export_refuses_to_overwrite_and_writes_nothing(capture_server, tmp_path: Path) -> None:
     (tmp_path / "order-desk").mkdir()
     existing = tmp_path / "order-desk" / "agent.py"

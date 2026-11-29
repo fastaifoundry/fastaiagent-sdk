@@ -5,6 +5,7 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 eval_app = typer.Typer()
@@ -106,7 +107,7 @@ def run_eval(
                 report=report,
             )
     except EvalError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(_EXIT_INFRA_INVALID) from exc
     except FileNotFoundError as exc:
         _err(f"Run INVALID — dataset not found: {exc.filename or dataset}")
@@ -126,7 +127,12 @@ def run_eval(
 
     for m in scorecard.metrics:
         table.add_row(
-            m.name, fmt(m.avg_score), fmt(m.pass_rate), str(m.n), str(m.errored), str(m.skipped)
+            escape(m.name),
+            fmt(m.avg_score),
+            fmt(m.pass_rate),
+            str(m.n),
+            str(m.errored),
+            str(m.skipped),
         )
     table.add_row(
         "overall (checks)",
@@ -147,9 +153,9 @@ def run_eval(
         )
     console.print(table)
     for line in report.describe():
-        console.print(f"[dim]{line}[/dim]")
+        console.print(f"[dim]{escape(line)}[/dim]")
     if results.run_id:
-        console.print(f"[dim]persisted run_id={results.run_id}[/dim]")
+        console.print(f"[dim]persisted run_id={escape(results.run_id)}[/dim]")
 
     if json_out:
         payload = {
@@ -169,7 +175,7 @@ def run_eval(
         }
         Path(json_out).parent.mkdir(parents=True, exist_ok=True)
         Path(json_out).write_text(_json.dumps(payload, indent=2, default=str))
-        console.print(f"[dim]report written to {json_out}[/dim]")
+        console.print(f"[dim]report written to {escape(str(json_out))}[/dim]")
 
     if report.outcome == "invalid":
         console.print("[red]Run INVALID — infra failures, not an agent-quality verdict.[/red]")
@@ -203,7 +209,7 @@ def compare_evals(
     try:
         comparison = compare_runs(baseline, current, db_path=db)
     except EvalError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(_EXIT_INFRA_INVALID) from exc
 
     table = Table(title="Eval run comparison")
@@ -228,7 +234,7 @@ def compare_evals(
     table.add_row("score drift", str(len(comparison.drifted)))
     console.print(table)
     for line in comparison.describe():
-        console.print(f"[dim]{line}[/dim]")
+        console.print(f"[dim]{escape(line)}[/dim]")
 
     drop = -comparison.pass_rate_delta
     if fail_on_regression and drop > tolerance:
@@ -272,7 +278,9 @@ def export_evals_cmd(
         table.add_column("field")
         table.add_column("value", justify="right")
         table.add_row("connected", "yes" if _connection.is_connected else "no")
-        table.add_row("target", _connection.target if _connection.is_connected else "-")
+        table.add_row(
+            "target", escape(str(_connection.target)) if _connection.is_connected else "-"
+        )
         table.add_row("export enabled", "yes" if eval_export_enabled() else "no")
         try:
             store = EvalRunStore(db_path=db)
@@ -281,7 +289,7 @@ def export_evals_cmd(
             finally:
                 store.close()
         except Exception as exc:  # pragma: no cover — status must not hard-fail
-            table.add_row("runs awaiting push", f"[red]unavailable: {exc}[/red]")
+            table.add_row("runs awaiting push", f"[red]unavailable: {escape(str(exc))}[/red]")
         console.print(table)
         if not dry_run:
             console.print(
@@ -305,7 +313,7 @@ def export_evals_cmd(
     ungated = [p["run_id"] for p in payloads if p.get("gate_outcome") is None]
     if ungated:
         notes.print(
-            f"[yellow]Not exportable (no gate verdict recorded): {', '.join(ungated)}. "
+            f"[yellow]Not exportable (no gate verdict recorded): {escape(', '.join(ungated))}. "
             "A run becomes evidence once record_gate_result() records its verdict; the "
             "CLI and the pytest plugin record it for you.[/yellow]"
         )
@@ -357,20 +365,20 @@ def curate_cmd(
             include_experiments=include_experiments,
         )
     except ValueError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
 
     if not items:
-        console.print(f"[yellow]No matching agent traces for filter '{filter}'.[/yellow]")
+        console.print(f"[yellow]No matching agent traces for filter '{escape(filter)}'.[/yellow]")
         raise typer.Exit(0)
 
     Dataset.from_list(items).to_jsonl(out, append=append)
 
     needs = sum(1 for it in items if it.get("needs_review"))
-    table = Table(title=f"Curated {len(items)} case(s) -> {out}")
+    table = Table(title=f"Curated {len(items)} case(s) -> {escape(str(out))}")
     table.add_column("metric")
     table.add_column("value", justify="right")
-    table.add_row("filter", filter)
+    table.add_row("filter", escape(filter))
     table.add_row("cases", str(len(items)))
     table.add_row("ready to score", str(len(items) - needs))
     table.add_row("needs review", str(needs))
@@ -381,5 +389,6 @@ def curate_cmd(
             "answer before evaluating.[/dim]"
         )
     console.print(
-        f'[dim]Next: evaluate(agent_fn=..., dataset="{out}", scorers=[...]) in Python.[/dim]'
+        f'[dim]Next: evaluate(agent_fn=..., dataset="{escape(str(out))}", scorers=[...]) '
+        "in Python.[/dim]"
     )

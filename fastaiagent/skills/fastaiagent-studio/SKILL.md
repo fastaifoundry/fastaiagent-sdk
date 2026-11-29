@@ -59,9 +59,11 @@ Do the steps in order. Do not skip step 3.
 8. **To change anything:** `studio spec get <draft> --out spec.json`, edit it, `validate`, `push`.
    A new version is made and the old one is kept. A spec is always sent whole, never a patch.
    Results count for one version: a pass on v1 is not carried to v2, so evaluate again.
-9. **`studio export <draft> --out <repo folder>`** — unpacks the project. Run its tests (they run
-   offline). Tell the person how to run the agent with their own model key. After the export,
-   the code is theirs.
+9. **`studio export <draft> --out <repo folder>`** — unpacks the project. Run its tests from the
+   project folder with `python -m pytest` (they run offline). Plain `pytest` can fail with
+   `No module named 'tools'`: the modules sit at the project root, which only `python -m` puts
+   on the import path. Tell the person how to run the agent with their own model key. After the
+   export, the code is theirs.
 
 ## The rules
 
