@@ -837,6 +837,7 @@ def test_the_test_command_export_prints_runs_the_exported_tests(
 ) -> None:
     """The exported project keeps ``tools.py`` at its root and has no pytest ``pythonpath``.
     Plain ``pytest`` cannot import it; the command ``export`` prints can (1.106.0)."""
+    import shutil
     import subprocess
     import sys
 
@@ -854,9 +855,11 @@ def test_the_test_command_export_prints_runs_the_exported_tests(
 
     folder = out / "order-desk"
     args = ["-q", "-p", "no:cacheprovider"]
+    # The ``pytest`` console script next to this interpreter (``pytest.exe`` on Windows).
+    plain_pytest = shutil.which("pytest", path=str(Path(sys.executable).parent))
+    assert plain_pytest, "no pytest console script beside the interpreter"
     plain = subprocess.run(
-        [str(Path(sys.executable).parent / "pytest"), *args],
-        cwd=folder, capture_output=True, text=True,
+        [plain_pytest, *args], cwd=folder, capture_output=True, text=True
     )  # fmt: skip
     assert plain.returncode != 0 and "No module named 'tools'" in plain.stdout
     printed = subprocess.run(

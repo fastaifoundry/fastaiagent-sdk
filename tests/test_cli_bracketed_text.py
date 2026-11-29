@@ -92,12 +92,15 @@ def test_runner_refusal_names_the_address_as_given(cli: CliRunner) -> None:
 
 
 def test_runner_refuses_an_address_it_cannot_parse(cli: CliRunner) -> None:
-    """A stray bracket in the host made ``urlparse`` raise, and the command died with a
-    traceback before it could say anything."""
+    """A stray bracket in the host made ``urlparse`` raise on Python 3.11+, and the command
+    died with a traceback before it could say anything. Python 3.10's parser lets it through,
+    and the plain-http refusal names it instead: either way, exit 2 and the address as given."""
     result = cli.invoke(app, ["runner", "--connect", "http://plane[1].example.com", "--key", "k"])
     _no_crash(result)
     assert result.exit_code == 2
-    assert "'http://plane[1].example.com' is not a valid address" in _out(result)
+    out = _out(result)
+    assert "'http://plane[1].example.com'" in out
+    assert "is not a valid address" in out or "refusing to connect" in out
 
 
 # ── kb / prompts ─────────────────────────────────────────────────────────────
@@ -159,11 +162,12 @@ def test_push_shows_the_import_error_of_the_module(
 
 
 def test_eval_compare_names_the_missing_store_path(cli: CliRunner, tmp_path: Path) -> None:
-    db = tmp_path / "runs[q3]" / "[/x]local.db"
+    # No "/" in a name: it is a path separator (on Windows too, where it prints as "\").
+    db = tmp_path / "runs[q3]" / "[draft]local.db"
     result = cli.invoke(app, ["eval", "compare", "base", "current", "--db", str(db)])
     _no_crash(result)
     assert result.exit_code == 3  # infra-invalid, the documented code
-    assert "[/x]local.db" in _out(result) and "runs[q3]" in _out(result)
+    assert "[draft]local.db" in _out(result) and "runs[q3]" in _out(result)
 
 
 # ── traces / replay ──────────────────────────────────────────────────────────
