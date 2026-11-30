@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableSkeleton } from "@/components/shared/LoadingSkeleton";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { TracesTable } from "@/components/traces/TracesTable";
+import { AgentEvalSection } from "@/components/agents/AgentEvalSection";
 import { AgentToolsSection } from "@/components/agents/AgentToolsSection";
 import { AgentGuardrailsSection } from "@/components/agents/AgentGuardrailsSection";
 import {
@@ -159,8 +160,12 @@ export function AgentDetailPage() {
           <TabsTrigger value="tools">Tools</TabsTrigger>
           <TabsTrigger value="guardrails">Guardrails</TabsTrigger>
           <TabsTrigger value="dependencies">Dependencies</TabsTrigger>
+          <TabsTrigger value="evaluation">Evaluation</TabsTrigger>
           <TabsTrigger value="runs">Run history</TabsTrigger>
         </TabsList>
+        <TabsContent value="evaluation">
+          {name && <AgentEvalSection agentName={name} />}
+        </TabsContent>
         <TabsContent value="tools">
           <AgentToolsSection data={tools.data} />
         </TabsContent>

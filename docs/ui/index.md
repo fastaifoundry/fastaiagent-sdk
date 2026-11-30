@@ -269,6 +269,33 @@ Custom `span.add_event(name, attributes)` calls — or events from other
 OpenTelemetry auto-instrumentation — render with a generic name row
 plus a collapsible JSON attributes viewer.
 
+#### Add to dataset
+
+*New in 1.108.0.* **Add to dataset** on a trace page turns that run into an
+eval case. On the trace list, tick several rows and the same button in the
+selection bar adds them all. Pick a dataset or name a new one, then choose what
+the case expects:
+
+- **Use the agent's answer**: for a run you checked and want to keep working.
+  The answer becomes `expected_output`. A run with no answer is skipped.
+- **Leave it empty for review**: for a run that went wrong. `expected_output`
+  stays empty, the row is marked `needs_review`, and the answer is kept beside
+  it as `actual_output` so you can write the right one in the dataset editor.
+  Until you do, scorers that need an expected answer report **n/a** for that
+  case rather than a verdict.
+
+![Three selected traces going into a new dataset](screenshots/1108-eval-loop-01-add-traces-dialog.png)
+
+The dialog stays open to say what happened: how many cases were added, and for
+each trace that was not, why (`already in this dataset`, `trace not found`,
+`no agent run in this trace`).
+
+![The result: three cases added, with a link to the dataset](screenshots/1108-eval-loop-02-add-traces-result.png)
+
+The rows are the ones [`fastaiagent eval curate`](../evaluation/curation.md)
+writes: the button calls the same `curate_from_traces` code with the trace ids,
+so each case keeps its `source_trace_id` and the CLI and the UI cannot drift.
+
 ### Agent Replay
 
 The same span tree as Trace Detail, but with a **Fork here** button in the
@@ -416,6 +443,42 @@ See [`examples/40_evals_compare.py`](https://github.com/fastaifoundry/fastaiagen
 for an end-to-end before/after demo you can run against your own
 `OPENAI_API_KEY`. It prints the exact `/evals/compare?a=…&b=…` URL
 when it's done.
+
+#### What each case took and cost
+
+*New in 1.108.0.* The case table has a **Time** and a **Cost** column, read
+from the case's own trace the way the run's totals are. Click a header to sort:
+highest first, then lowest first, then back to dataset order. A case with no
+trace (it errored before one started, or the trace was deleted) shows `—` and
+sorts last. `≥` before a cost means a model call in that trace could not be
+priced, so the figure is a lower bound; hover for the token count.
+
+![The case table sorted by time, slowest first](screenshots/1108-eval-loop-04-run-time-and-cost.png)
+
+#### Run again
+
+*New in 1.108.0.* A run started from the UI keeps the request that produced it,
+so its page has a **Run again** button: the same dataset file as it is now, the
+same registered agent, the same scorers. When it finishes you land on Compare
+with the earlier run as A and the new one as B. The new run's page links back
+to the run it repeats.
+
+Two things to know:
+
+- The UI runs the agent **as it was loaded** when `fastaiagent ui --agent …`
+  started. After editing the agent's code, restart the UI, then press Run
+  again. Compare tells you when both runs used the same agent definition
+  (prompt, model and tool list).
+- A run started from code, `fastaiagent eval run` or pytest has no button: its
+  scorers and its agent live in that code, so run it again there.
+
+![Compare after Run again: both runs used the same agent definition](screenshots/1108-eval-loop-05-run-again-compare.png)
+
+Compare also warns when the two runs were **not asked the same thing**: cases
+that are in one run only, and (*1.108.0*) matched cases whose expected answer
+was edited between the runs. Both make the rates not like for like.
+
+![Compare warning that a matched case has a different expected answer](screenshots/1108-eval-loop-06-compare-dataset-changed.png)
 
 ### Prompts
 
@@ -621,6 +684,18 @@ with the `unknown` chip.
 See [`examples/41_agent_tools.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/examples/41_agent_tools.py)
 for a runnable demo that registers one tool of each origin, runs the
 agent, and points you at the detail page.
+
+#### Evaluation tab
+
+*New in 1.108.0.* The **Evaluation** tab answers "how well does this agent
+answer?", which the page's runs, latency and cost do not. It shows the agent's
+quality trend (cases pass rate over time, one line per dataset) and its ten
+latest eval runs with cases passed, errored cases and the gate verdict. A run
+is listed when it names this agent: `evaluate(agent.run, …)` does that on its
+own, and so does **Run eval** on a dataset. Dataset checks and AutoLLM
+candidate runs are left out, as on the Eval Runs trend.
+
+![The Evaluation tab: quality trend and latest eval runs for one agent](screenshots/1108-eval-loop-07-agent-evaluation-tab.png)
 
 ### Analytics
 

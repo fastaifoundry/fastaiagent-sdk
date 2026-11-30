@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError, readCsrfCookie } from "@/lib/api";
 import { normalizeErrorBody } from "@/lib/api-error";
 import type {
+  AddTracesToDatasetBody,
+  AddTracesToDatasetResult,
   CaseBody,
   DatasetCase,
   DatasetDetail,
@@ -182,6 +184,22 @@ export function useRunEvalOptions(name: string, enabled: boolean) {
         `/datasets/${encodeURIComponent(name)}/run-eval/options`
       ),
     enabled: enabled && !!name,
+  });
+}
+
+/** Append one case per agent run in the given traces (1.108.0). */
+export function useAddTracesToDataset() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, body }: { name: string; body: AddTracesToDatasetBody }) =>
+      api.post<AddTracesToDatasetResult>(
+        `/datasets/${encodeURIComponent(name)}/cases/from-traces`,
+        body
+      ),
+    onSuccess: (_result, { name }) => {
+      qc.invalidateQueries({ queryKey: datasetKeys.detail(name) });
+      qc.invalidateQueries({ queryKey: datasetKeys.list() });
+    },
   });
 }
 

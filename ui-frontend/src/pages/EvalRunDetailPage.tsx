@@ -1,15 +1,20 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
   Info,
+  Loader2,
   Play,
   RefreshCw,
+  Repeat,
   Search,
 } from "lucide-react";
+import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -38,8 +43,10 @@ import { HardeningCard } from "@/components/evals/HardeningCard";
 import { PassRateBar } from "@/components/evals/PassRateBar";
 import { ScorerConfigCard } from "@/components/evals/ScorerConfigCard";
 import { VerdictBadge } from "@/components/evals/VerdictTable";
-import { useEvalRun } from "@/hooks/use-evals";
+import { useEvalRun, useRerunEval } from "@/hooks/use-evals";
+import { ApiError } from "@/lib/api";
 import { caseCounts, caseValueText, formatRate, isEchoRun } from "@/lib/evalDisplay";
+import { formatCost, formatDurationMs, formatTokens } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { evalCaseOutcome, evalVerdictOutcome } from "@/lib/types";
 import type { EvalCaseFilters, EvalCaseOutcome, EvalCaseRow, EvalRunRow } from "@/lib/types";
@@ -105,11 +112,71 @@ function ScorerChips({ summary }: { summary: NonNullable<EvalRunRow["scorer_summ
   );
 }
 
+type CaseSortKey = "latency_ms" | "cost_usd";
+interface CaseSort {
+  key: CaseSortKey;
+  dir: "desc" | "asc";
+}
+
+/** Dataset order unless a column is chosen; a case with no value goes last. */
+function sortCases(cases: EvalCaseRow[], sort: CaseSort | null): EvalCaseRow[] {
+  if (!sort) return cases;
+  const sign = sort.dir === "desc" ? -1 : 1;
+  return [...cases].sort((a, b) => {
+    const x = a[sort.key];
+    const y = b[sort.key];
+    if (x == null && y == null) return a.ordinal - b.ordinal;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return sign * (x - y) || a.ordinal - b.ordinal;
+  });
+}
+
+/** Highest first, then lowest first, then back to dataset order. */
+function nextSort(current: CaseSort | null, key: CaseSortKey): CaseSort | null {
+  if (current?.key !== key) return { key, dir: "desc" };
+  return current.dir === "desc" ? { key, dir: "asc" } : null;
+}
+
+function SortHeader({
+  label,
+  sortKey,
+  sort,
+  onSort,
+}: {
+  label: string;
+  sortKey: CaseSortKey;
+  sort: CaseSort | null;
+  onSort: (next: CaseSort | null) => void;
+}) {
+  const active = sort?.key === sortKey ? sort.dir : null;
+  return (
+    <TableHead
+      className="w-[90px]"
+      aria-sort={active === "desc" ? "descending" : active === "asc" ? "ascending" : "none"}
+    >
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 hover:text-foreground"
+        title={`Sort by ${label.toLowerCase()}`}
+        onClick={() => onSort(nextSort(sort, sortKey))}
+      >
+        {label}
+        {active === "desc" && <ArrowDown className="h-3 w-3" />}
+        {active === "asc" && <ArrowUp className="h-3 w-3" />}
+      </button>
+    </TableHead>
+  );
+}
+
 export function EvalRunDetailPage() {
   const { runId } = useParams<{ runId: string }>();
   const [filters, setFilters] = useState<EvalCaseFilters>({});
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [sort, setSort] = useState<CaseSort | null>(null);
   const query = useEvalRun(runId, filters);
+  const rerun = useRerunEval();
+  const navigate = useNavigate();
 
   const scorerNames = useMemo(() => {
     if (!query.data) return [];
@@ -135,10 +202,22 @@ export function EvalRunDetailPage() {
     );
   }
 
-  const { run, cases, total_cases } = query.data;
+  const { run, total_cases } = query.data;
+  const cases = sortCases(query.data.cases, sort);
   // From the run row, not the (filtered) case list on screen.
   const counts = caseCounts(run);
   const meta = run.metadata ?? {};
+
+  const handleRerun = async () => {
+    try {
+      const next = await rerun.mutateAsync(run.run_id);
+      navigate(
+        `/evals/compare?a=${encodeURIComponent(run.run_id)}&b=${encodeURIComponent(next.run_id)}`
+      );
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "The run could not be repeated");
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -157,6 +236,25 @@ export function EvalRunDetailPage() {
             Compare with…
           </Button>
         </Link>
+        {meta.run_request && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleRerun}
+            disabled={rerun.isPending}
+            title={
+              "Runs the same dataset, agent and scorers again, then compares the two runs. " +
+              "The UI runs the agent as it was loaded: restart `fastaiagent ui` after editing its code."
+            }
+          >
+            {rerun.isPending ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Repeat className="mr-1.5 h-3.5 w-3.5" />
+            )}
+            {rerun.isPending ? "Running…" : "Run again"}
+          </Button>
+        )}
         <Button
           variant="outline"
           size="sm"
@@ -177,6 +275,22 @@ export function EvalRunDetailPage() {
           </strong>{" "}
           No agent ran: each input was echoed back, so a case passes only where its expected
           output equals its input.
+        </Banner>
+      )}
+      {typeof meta.rerun_of === "string" && (
+        <Banner testId="rerun-banner">
+          A repeat of{" "}
+          <Link className="underline" to={`/evals/${encodeURIComponent(meta.rerun_of)}`}>
+            run {meta.rerun_of.slice(0, 8)}
+          </Link>
+          .{" "}
+          <Link
+            className="underline"
+            to={`/evals/compare?a=${encodeURIComponent(meta.rerun_of)}&b=${encodeURIComponent(run.run_id)}`}
+          >
+            Compare the two
+          </Link>
+          .
         </Banner>
       )}
       {run.summary_version == null && (
@@ -289,6 +403,8 @@ export function EvalRunDetailPage() {
                       {name}
                     </TableHead>
                   ))}
+                  <SortHeader label="Time" sortKey="latency_ms" sort={sort} onSort={setSort} />
+                  <SortHeader label="Cost" sortKey="cost_usd" sort={sort} onSort={setSort} />
                   <TableHead className="w-[80px]" />
                 </TableRow>
               </TableHeader>
@@ -426,6 +542,22 @@ function CaseRow({
             </TableCell>
           );
         })}
+        <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
+          {formatDurationMs(case_.latency_ms)}
+        </TableCell>
+        <TableCell
+          className="font-mono text-xs tabular-nums text-muted-foreground"
+          title={
+            case_.cost_usd == null
+              ? undefined
+              : `${formatTokens(case_.tokens)} tokens${
+                  case_.cost_known ? "" : " · at least this much: a model call had no price"
+                }`
+          }
+        >
+          {case_.cost_usd != null && !case_.cost_known ? "≥ " : ""}
+          {formatCost(case_.cost_usd)}
+        </TableCell>
         <TableCell>
           <div className="flex items-center gap-1">
             {case_.trace_id && (
@@ -452,7 +584,7 @@ function CaseRow({
       {expanded && (
         <TableRow className="hover:bg-transparent">
           <TableCell
-            colSpan={7 + scorerNames.length}
+            colSpan={9 + scorerNames.length}
             className="bg-muted/30 p-4"
           >
             <CaseDiffCard case_={case_} />

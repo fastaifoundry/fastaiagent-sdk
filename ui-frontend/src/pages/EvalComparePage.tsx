@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Info,
   RefreshCw,
   TrendingUp,
   TrendingDown,
@@ -282,8 +283,45 @@ function CompareResults({ data }: { data: EvalCompareResponse }) {
   const improvedPill = headlineDelta != null && headlineDelta > 0;
   const regressedPill = headlineDelta != null && headlineDelta < 0;
 
+  const expectedChanged = data.expected_changed ?? 0;
+  const unmatched = onlyA.length + onlyB.length;
+  const datasetDiffers = expectedChanged > 0 || unmatched > 0;
+
   return (
     <div className="space-y-5">
+      {datasetDiffers && (
+        <div
+          className="flex items-start gap-2 rounded-md border border-fa-warning/40 bg-fa-warning/10 px-3 py-2 text-xs text-fa-warning"
+          data-testid="dataset-differs-warning"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div>
+            The two runs were not asked the same thing:{" "}
+            {[
+              unmatched > 0 &&
+                `${unmatched} case${unmatched === 1 ? " is" : "s are"} in one run only`,
+              expectedChanged > 0 &&
+                `${expectedChanged} matched case${expectedChanged === 1 ? " has" : "s have"} a different expected answer`,
+            ]
+              .filter(Boolean)
+              .join(", and ")}
+            . The rates are not like for like.
+          </div>
+        </div>
+      )}
+      {data.same_agent_version && (
+        <div
+          className="flex items-start gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+          data-testid="same-agent-note"
+        >
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div>
+            Both runs used the same agent definition (prompt, model and tool list). A run started
+            from this UI uses the agent as it was loaded: restart{" "}
+            <code className="font-mono">fastaiagent ui</code> after editing its code.
+          </div>
+        </div>
+      )}
       {!comparable && (
         <div
           className="flex items-start gap-2 rounded-md border border-fa-warning/40 bg-fa-warning/10 px-3 py-2 text-xs text-fa-warning"

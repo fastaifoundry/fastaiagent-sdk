@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.108.0] - 2026-11-30 — The eval loop runs from the Local UI
+
+The Local UI showed an eval run well and stopped there: a run worth keeping could only become
+a case from the command line, the run page had totals but not which case was slow or costly,
+repeating a run meant re-entering it, and the Agent page said nothing about quality. Each step
+of the loop now has a button whose result is the same as its line of code.
+
+### Added
+
+- **Add to dataset, from a trace.** A button on the trace page, and on the rows you tick in
+  the trace list, appends one case per agent run to a dataset you pick or name. Choose whether
+  the agent's answer is the expected output or the case is left for review. The dialog says
+  what was added and why each skipped trace was skipped. The rows are the ones
+  `fastaiagent eval curate` writes: `POST /api/datasets/{name}/cases/from-traces` calls
+  `curate_from_traces` with the trace ids. A trace already in the dataset is not added twice.
+- **What each case took and cost.** The eval run page's case table has Time and Cost columns,
+  read from each case's trace, and sorts by either. `GET /api/evals/{run_id}` returns
+  `latency_ms`, `cost_usd`, `cost_known` and `tokens` per case; `null` when the case has no
+  trace. No schema change.
+- **Run again.** A run started from the UI keeps the request that produced it
+  (`metadata.run_request`: dataset, agent, mode and the validated scorer specs, which carry no
+  key), and `POST /api/evals/{run_id}/rerun` repeats it. The button lands on Compare with the
+  pair. The new run records `rerun_of`. A run started from code, the CLI or pytest is refused
+  with the reason (409): its scorers and agent live in that code.
+- **Compare says more.** `expected_changed` counts matched cases whose expected answer was
+  edited between the two runs, and the page warns that the runs were not asked the same thing.
+  `same_agent_version` is true when both runs recorded the same agent fingerprint; the page
+  says so, and that the UI runs the agent as loaded (restart it after editing the agent).
+- **Evaluation tab on the Agent page.** The agent's quality trend and its ten latest eval
+  runs. `GET /api/evals/trend` takes `agent=`; the runs list already did, unused.
+
+### Changed (behaviour)
+
+- **A case left for review is not scored against an empty answer.** A curated row marked
+  `needs_review` carries `expected_output: ""` until someone writes the answer. That empty
+  string was scored as the answer: `contains` passed the case and `exact_match` failed it. In
+  `evaluate()` and the pytest plugin such a row now has no expected answer, so scorers that
+  need one report n/a. An empty `expected_output` on a row not marked `needs_review` is scored
+  as before.
+
+### Fixed
+
+- The Add to dataset dialog reset itself when the dataset list refreshed after saving into a
+  new dataset, dropping the result. Found by driving the real UI, not by the unit tests.
+- **The approval-event drain follows the configured store.** `HitlEventExporter` opened its
+  store on the first drain and kept it. Once the process moved to another database the drain
+  kept reading the old one and sent nothing, with no error. It reopens the store when the
+  configured path changes. This is what made `test_a_chain_refuses_a_rejected_approval` wait
+  ten seconds on an empty ledger in CI (ubuntu 3.10 in 1.104.0, macOS 3.10 on this release's
+  PR): a drain thread from the previous test reopened that test's store after its teardown.
+  `tests/test_hitl_export_follows_store.py` reproduces it without a race.
+
+### Tests
+
+- `tests/test_ui_traces_to_dataset.py`, `tests/test_ui_eval_rerun.py`, additions to
+  `tests/test_ui_eval_numbers.py`, and vitest files for the new dialog, the Evaluation tab,
+  the run page and Compare.
+- `scripts/capture-eval-loop-screenshots.sh` seeds four live gpt-5-mini runs, starts the UI
+  and asserts all of the above on screen (24 assertions), writing
+  `docs/ui/screenshots/1108-eval-loop-*.png`.
+
 ## [1.107.0] - 2026-11-30 — Every path that saves a run saves the same run
 
 A check of how evaluation shows in the Local UI found facts about a run that had been fixed on

@@ -156,6 +156,31 @@ describe("EvalComparePage", () => {
     expect(screen.queryByTestId("not-comparable-warning")).toBeNull();
   });
 
+  it("says when the two runs were not asked the same thing (1.108.0)", async () => {
+    mockCompare({ expected_changed: 2, only_in_b: [kase("new", 3)] });
+    renderWithProviders(<EvalComparePage />, { route: "/evals/compare?a=base&b=head" });
+    expect(await screen.findByTestId("dataset-differs-warning")).toHaveTextContent(
+      "1 case is in one run only, and 2 matched cases have a different expected answer. " +
+        "The rates are not like for like."
+    );
+  });
+
+  it("says nothing about the dataset or the agent when neither applies", async () => {
+    mockCompare({ expected_changed: 0, same_agent_version: false });
+    renderWithProviders(<EvalComparePage />, { route: "/evals/compare?a=base&b=head" });
+    await screen.findByText(/No case errored, every case matched, and no score moved/);
+    expect(screen.queryByTestId("dataset-differs-warning")).toBeNull();
+    expect(screen.queryByTestId("same-agent-note")).toBeNull();
+  });
+
+  it("notes when both runs used the same agent definition", async () => {
+    mockCompare({ same_agent_version: true });
+    renderWithProviders(<EvalComparePage />, { route: "/evals/compare?a=base&b=head" });
+    expect(await screen.findByTestId("same-agent-note")).toHaveTextContent(
+      /same agent definition.*restart fastaiagent ui after editing its code/
+    );
+  });
+
   it("warns when the checks rates were stored under different rules", async () => {
     mockCompare({ pass_rate_comparable: false, pass_rate_delta: 0.2 });
     renderWithProviders(<EvalComparePage />, { route: "/evals/compare?a=base&b=head" });

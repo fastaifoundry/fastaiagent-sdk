@@ -30,6 +30,18 @@ branches by intent:
 Override per run with `mark_output_as_expected` / `--output-as-expected` /
 `--needs-review`.
 
+A `needs_review` row has no expected answer yet, and it is scored that way
+(*1.108.0*): scorers that need one, such as `exact_match` and `contains`, report
+**n/a** for it. Before, its empty `expected_output` was scored as the answer:
+`contains` passed the case (every output contains `""`) and `exact_match`
+failed it. Once you write the answer the row is scored like any other; an empty
+`expected_output` on a row that is *not* marked `needs_review` is still taken as
+what you meant.
+
+In the Local UI the same curation is one button: **Add to dataset** on a trace
+page or on selected rows of the trace list (*1.108.0*). See
+[Add to dataset](../ui/index.md#add-to-dataset).
+
 A dataset curated from `favorites` is safe to [optimize](optimization.md) on: the
 few-shot lever also draws demos from your favorites, but never one whose input is a
 case the candidates are scored on.

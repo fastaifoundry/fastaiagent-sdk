@@ -17,6 +17,7 @@ from fastaiagent.eval._scoring import (
     EvalSpanContext,
     agent_fingerprint,
     agent_scope,
+    expected_of,
     resolve_scorers,
     row_facts,
     score_case,
@@ -226,7 +227,7 @@ async def aevaluate(
     ) -> tuple[EvalCaseRecord, list[tuple[str, ScorerResult]]]:
         async with sem:
             input_text = item.get("input", str(item))
-            expected = item.get("expected_output", item.get("expected"))
+            expected = expected_of(item)
             span_ctx = EvalSpanContext(
                 run_id=run_id, run_name=run_name, kind=run_kind, case_ordinal=ordinal
             )
