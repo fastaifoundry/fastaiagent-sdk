@@ -61,6 +61,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -173,6 +174,10 @@ def _format_failure(case_record: EvalCaseRecord) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _now() -> str:
+    return datetime.now(tz=timezone.utc).isoformat()
+
+
 @dataclass
 class _CollectedCase:
     record: EvalCaseRecord
@@ -202,6 +207,18 @@ class _SessionCollector:
     # of regression tracking (Part D).
     baseline_summary: dict[str, Any] | None = None
     baseline_detail: dict[str, Any] | None = None
+    # When the first case began and the last one finished (1.107.0). The run
+    # was saved with the save time as both, so it had no duration.
+    started_at: str | None = None
+    finished_at: str | None = None
+
+    def begin_case(self) -> None:
+        if self.started_at is None:
+            self.started_at = _now()
+
+    def add_case(self, collected: _CollectedCase) -> None:
+        self.cases.append(collected)
+        self.finished_at = _now()
 
     def build_results(self, *, persisted_only: bool = False) -> EvalResults:
         results = EvalResults()
@@ -329,6 +346,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
                 agent_name=_session_agent_name(collector),
                 kind="pytest",
                 metadata={"scripted_models": True} if scripted else None,
+                started_at=collector.started_at,
+                finished_at=collector.finished_at,
             )
         except Exception as e:  # pragma: no cover — non-fatal
             collector.persist_error = str(e)
@@ -626,6 +645,8 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
         sig = inspect.signature(agent_fn)
         error: str | None = None
         output: Any = None
+        if collector is not None:
+            collector.begin_case()
         try:
             with agent_scope(span_ctx), scripted_model_recorder() as answered_by_script:
                 output = agent_fn(in_text) if len(sig.parameters) >= 1 else agent_fn()
@@ -649,7 +670,7 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
                 error=error,
             )
             if collector is not None:
-                collector.cases.append(
+                collector.add_case(
                     _CollectedCase(
                         record=record,
                         persist=persist,
@@ -695,7 +716,7 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
             scoring_trace_id=scoring_trace_id,
         )
         if collector is not None:
-            collector.cases.append(
+            collector.add_case(
                 _CollectedCase(
                     record=record,
                     scorer_results=scorer_results,

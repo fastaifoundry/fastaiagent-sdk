@@ -76,6 +76,12 @@ class OptimizationReport:
     # The agent's own system prompt when the run started (``None`` for a callable
     # prompt), so the winner can be read against it — the UI shows both.
     baseline_system_prompt: str | None = None
+    # The settings the run used (``OptimizeConfig.describe()``, plus the prompt
+    # proposer's model when the instructions lever ran) and its own start and
+    # end (1.107.0). The row held ``{"improved": ...}`` and the save time twice.
+    config: dict[str, Any] = field(default_factory=dict)
+    started_at: str | None = None
+    finished_at: str | None = None
 
     @property
     def improved(self) -> bool:
@@ -224,13 +230,13 @@ class OptimizationReport:
                     self.stopped_reason,
                     self.seed,
                     json.dumps(list(self.levers)),
-                    json.dumps({"improved": self.improved}),
+                    json.dumps({**self.config, "improved": self.improved}, default=str),
                     json.dumps(self.best_candidate.to_dict(), default=str),
                     self.baseline.eval_run_id,
                     self.best.eval_run_id,
                     len(self.trajectory),
-                    timestamp,
-                    timestamp,
+                    self.started_at or timestamp,
+                    self.finished_at or timestamp,
                     json.dumps(self._metadata()),
                     pid,
                 ),

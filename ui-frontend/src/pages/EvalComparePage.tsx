@@ -68,7 +68,7 @@ export function EvalComparePage() {
     <div className="space-y-5">
       <PageHeader
         title="Compare eval runs"
-        description="Pick two runs of the same dataset to see regressed and improved cases side-by-side."
+        description="Pick two runs to see regressed and improved cases side-by-side. Runs of the same dataset compare like for like."
       >
         <Link to="/evals">
           <Button variant="ghost" size="sm">

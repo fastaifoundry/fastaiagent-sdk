@@ -336,6 +336,16 @@ class EvalResults:
         self.kind: str | None = None
         self.agent_version: str | None = None
         self.scorer_config: dict[str, dict[str, Any]] = {}
+        # 1.107.0: what else ``evaluate()`` knows, kept here so a caller that
+        # saves the run itself (``persist=False``, then ``persist_local()``)
+        # saves the same run ``evaluate()`` would have. The CLI's ``--db`` and
+        # the Local UI's Run eval do exactly that, and lost all four.
+        #: The run id stamped on every case's traces.
+        self.stamped_run_id: str | None = None
+        #: A ``TestModel`` / ``FunctionModel`` answered or judged a case.
+        self.scripted_models: bool = False
+        self.dataset_name: str | None = None
+        self.agent_name: str | None = None
 
     @property
     def case_counts(self) -> dict[str, Any]:
@@ -489,17 +499,27 @@ class EvalResults:
           ``pytest``, ``optimize``, ``ui``, ``ui-echo``).
         * An image or PDF in a case is stored as a descriptor, never its bytes,
           with a thumbnail in ``eval_case_media``.
+
+        1.107.0: what ``evaluate()`` knew about the run is used when the caller
+        does not say otherwise. The first save takes the run id that is on the
+        case traces (it took a new one, so the traces named a run that was never
+        saved); a later save of the same results is a new run, as before.
+        ``dataset_name`` and ``agent_name`` default to the run's own, and a run a
+        scripted model answered is marked ``scripted_models`` and stays local.
         """
         from fastaiagent._internal.config import get_config
         from fastaiagent.ui.db import init_local_db
 
         resolved = Path(db_path) if db_path is not None else Path(get_config().local_db_path)
-        run_id = run_id or uuid.uuid4().hex
+        first_save = self.run_id is None
+        run_id = run_id or (self.stamped_run_id if first_save else None) or uuid.uuid4().hex
         timestamp = datetime.now(tz=timezone.utc).isoformat()
         started_at = started_at or self.started_at or timestamp
         finished_at = finished_at or self.finished_at or timestamp
         kind = kind or self.kind
         agent_version = agent_version or self.agent_version
+        dataset_name = dataset_name or self.dataset_name
+        agent_name = agent_name or self.agent_name
 
         checks = self.check_counts
         pass_count, fail_count = checks["passed"], checks["failed"]
@@ -513,6 +533,8 @@ class EvalResults:
         merged_metadata = {**_git_provenance(), **(metadata or {})}
         if self.scorer_config:
             merged_metadata.setdefault("scorer_config", self.scorer_config)
+        if self.scripted_models:
+            merged_metadata["scripted_models"] = True
         # Part D: only queue for platform export when export is actually on. A
         # disabled/disconnected install writes synced=1 so it never accumulates an
         # outbox that can't drain; enabling later ships only NEW runs, no backlog.

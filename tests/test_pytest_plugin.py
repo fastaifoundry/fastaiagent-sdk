@@ -124,6 +124,8 @@ def test_evaluate_one_persists_to_local_db(pytester: pytest.Pytester, tmp_path) 
         f"""
         import os
         os.environ["FASTAIAGENT_LOCAL_DB"] = r"{tmp_path / 'local.db'}"
+        from fastaiagent._internal.config import reset_config
+        reset_config()
 
         from fastaiagent.testing import TestModel
         from fastaiagent.agent import Agent
@@ -143,11 +145,16 @@ def test_evaluate_one_persists_to_local_db(pytester: pytest.Pytester, tmp_path) 
     import sqlite3
 
     db_path = tmp_path / "local.db"
-    if not db_path.exists():
-        # The inner run may have written to the package's default DB
-        # location instead — that's the fallback when FASTAIAGENT_LOCAL_DB
-        # isn't honoured. Skip rather than fail; persistence is best-effort.
-        pytest.skip("local.db not produced at expected path; persistence is best-effort")
+    # This skipped when the file was missing, and it always was: the config was
+    # already cached when the inner suite set the variable, so the run went to
+    # the default path and nothing here was checked (1.107.0).
+    import os
+
+    from fastaiagent._internal.config import reset_config
+
+    os.environ.pop("FASTAIAGENT_LOCAL_DB", None)
+    reset_config()
+    assert db_path.exists(), "the session's run was not saved where the suite pointed"
 
     with sqlite3.connect(db_path) as conn:
         rows = conn.execute(

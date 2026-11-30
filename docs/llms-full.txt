@@ -1887,8 +1887,9 @@ finally:
 
 - **Only real runs are sent.** The plane counts a recorded verdict as evidence about the agent, and
   a run that `TestModel` or `FunctionModel` answered or judged scores what you scripted. The SDK
-  keeps such a run local: `evaluate()` and the pytest plugin mark it (`scripted_models` in the run's
-  local metadata), it is never queued, and `record_gate_result()` logs a warning when connected. Do
+  keeps such a run local: whatever saves the run marks it (`scripted_models` in the run's local
+  metadata; since 1.107.0 that includes `eval run --db`, the Local UI's Run eval and your own
+  `results.persist_local()`), it is never queued, and `record_gate_result()` logs a warning when connected. Do
   not work around that. With no model key, stop and say the eval could not run; a scripted run
   is not a substitute.
 - Only metadata leaves: aggregates, the verdict, thresholds, git provenance and per-case scorer

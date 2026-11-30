@@ -206,6 +206,16 @@ about the agent. This came from a coding-assistant test: with no model key the
 assistant scripted the answers, scored 100%, and recorded a passing verdict on the
 plane. The key stays in `local.db`; nothing new goes on the wire.
 
+*Changed in 1.107.0.* This holds for every path that saves a run. Before, it held
+only where `evaluate()` or the pytest plugin did the saving. `fastaiagent eval run
+--db PATH`, the Local UI's **Run eval** and any code calling
+`evaluate(persist=False)` then `results.persist_local()` saved the run without the
+mark, so it was queued, and the CLI's verdict sent it. The results object now
+carries the mark (`results.scripted_models`) and `persist_local()` writes it. Those
+paths also saved the run under a new id, so the `fastaiagent.eval.run_id` on the
+case's traces named a run that was never saved; the first save now uses the id on
+the traces. `eval run --db` records the dataset file's name too, which it left empty.
+
 *Changed in 1.89.0.* Before, a run waiting for its verdict was sent with an
 invented `passed` whenever any span flush drained the outbox, and the plane keeps
 the first copy of a `run_id`, so the real verdict arriving later was discarded. A

@@ -21,6 +21,8 @@ interface Props {
   forkId: string;
   originalInput: string;
   originalOutput: string;
+  /** Trace of the rerun whose output is offered as the expected answer. */
+  rerunTraceId?: string | null;
 }
 
 export function SaveAsTestDialog({
@@ -29,6 +31,7 @@ export function SaveAsTestDialog({
   forkId,
   originalInput,
   originalOutput,
+  rerunTraceId,
 }: Props) {
   const [input, setInput] = useState(originalInput);
   const [expected, setExpected] = useState(originalOutput);
@@ -47,6 +50,7 @@ export function SaveAsTestDialog({
         forkId,
         input,
         expectedOutput: expected,
+        rerunTraceId,
       });
       toast.success(`Saved to ${path}`);
       onOpenChange(false);

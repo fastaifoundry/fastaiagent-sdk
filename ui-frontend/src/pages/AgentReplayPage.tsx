@@ -214,6 +214,7 @@ export function AgentReplayPage() {
           forkId={rerun.fork_id}
           originalInput={stringify(selectedStep?.input ?? trace.data.name)}
           originalOutput={stringify(rerun.new_output ?? rerun.original_output)}
+          rerunTraceId={rerun.new_trace_id}
         />
       )}
     </div>

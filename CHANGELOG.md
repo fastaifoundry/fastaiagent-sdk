@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.107.0] - 2026-11-30 — Every path that saves a run saves the same run
+
+A check of how evaluation shows in the Local UI found facts about a run that had been fixed on
+one path and missed on the others. `evaluate()` and the pytest plugin were right. The paths
+that call `evaluate(persist=False)` and save the run themselves were not.
+
+### Fixed
+
+- **A scripted run stays local on every path.** Since 1.104.0 a run that `TestModel` or
+  `FunctionModel` answered or judged is kept off the plane. `fastaiagent eval run --db PATH`,
+  the Local UI's **Run eval** and any code calling `results.persist_local()` after
+  `evaluate(persist=False)` saved the run without the `scripted_models` mark. It was queued for
+  the plane, and the CLI's verdict sent it. `EvalResults` now carries the mark
+  (`results.scripted_models`) and `persist_local()` writes it.
+- **The saved run has the id that is on its traces.** The same three paths saved the run under
+  a new id, so `fastaiagent.eval.run_id` on the case's traces named a run that did not exist.
+  The first `persist_local()` of a result now uses the id `evaluate()` stamped
+  (`results.stamped_run_id`). A second save of the same result is a new run, as before, and an
+  explicit `run_id=` still wins.
+- **`eval run --db` records the dataset.** `dataset_name` was empty, so the run fell out of the
+  per-dataset quality trend. `persist_local()` now defaults `dataset_name` and `agent_name` to
+  the run's own (`results.dataset_name`, `results.agent_name`).
+- **Pytest, simulation and AutoLLM runs have their own start and end.** 1.89.0 fixed this for
+  `evaluate()` only; the other three wrote the save time as both. A pytest session's run starts
+  when its first case begins and ends when its last one finishes.
+- **An AutoLLM run records its settings.** `optimize_runs.config` held `{"improved": ...}`. It
+  now holds `OptimizeConfig.describe()` (iterations, patience, budgets, splits, each judge as
+  its type, model and criteria, never a key), `proposer_model` when the instructions lever ran,
+  and `improved` as before. `OptimizationReport` gained `config`, `started_at` and
+  `finished_at`.
+- **A regression case saved from Replay links to the rerun.** The Local UI's **Save as
+  regression test** never sent the rerun's trace id, so `trace_id` and `fixed_trace_id` were
+  empty on every case it saved.
+- **Compare page wording.** The header said the two runs must share a dataset; they need not.
+
+### Docs
+
+- `docs/ui/datasets.md` said a Replay case lands in a dataset you choose. It lands in
+  `regression_tests.jsonl`.
+- `docs/ui/index.md` described a border on scorer chips in Compare; the changed row is tinted
+  and labelled.
+
+### Tests
+
+- `tests/test_run_record_sweep.py` runs these facts across every path that saves a run
+  (`evaluate()`, a manual `persist_local()`, `eval run --db`, the UI's Run eval), connected to
+  the plane stand-in for the scripted-run cases. A new path gets an entry in `EVAL_PATHS`.
+- `test_evaluate_one_persists_to_local_db` skipped on every run: the inner suite set
+  `FASTAIAGENT_LOCAL_DB` after the config was cached, so the file it looked for was never
+  written. It resets the config and asserts now.
+
 ## [1.106.0] - 2026-11-29 — A resumed chain carries on where the run was
 
 Four follow-ups from 1.105.0. Testing the loop count across a resume turned up a wider defect:

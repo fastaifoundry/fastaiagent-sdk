@@ -16,6 +16,7 @@ import logging
 import random
 import warnings
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from fastaiagent._internal.async_utils import run_sync
@@ -207,6 +208,7 @@ async def aoptimize(
             "Supervisor, Swarm or Chain, optimize the Agent behind each step."
         )
     cfg = config or OptimizeConfig()
+    started_at = datetime.now(tz=timezone.utc).isoformat()
     base_scorers: list[Any] = list(scorers or [])
     selection_judge = cfg.selection_judge
     audit_judge = cfg.resolve_audit_judge()
@@ -553,6 +555,10 @@ async def aoptimize(
         holdout_best = holdout_baseline
 
     baseline_prompt = agent.system_prompt if isinstance(agent.system_prompt, str) else None
+    settings = cfg.describe()
+    if "instructions" in cfg.levers:
+        # Only that lever calls the proposer; its model is part of what ran.
+        settings["proposer_model"] = getattr(proposer, "model", None)
     report = OptimizationReport(
         agent_name=agent.name,
         baseline=baseline_dev,
@@ -569,6 +575,9 @@ async def aoptimize(
         run_name=run_name,
         proposer_errors=proposer_errors,
         baseline_system_prompt=baseline_prompt,
+        config=settings,
+        started_at=started_at,
+        finished_at=datetime.now(tz=timezone.utc).isoformat(),
     )
 
     # Persist the run record (gated by the same flag that gates per-candidate
