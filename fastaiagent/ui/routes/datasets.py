@@ -410,6 +410,123 @@ def add_case(
     return new_case
 
 
+class FromTracesBody(BaseModel):
+    """Body for ``POST /cases/from-traces`` (1.108.0)."""
+
+    trace_ids: list[str] = Field(min_length=1, max_length=200)
+    expected: Literal["output", "review"] = "output"
+    """``output``: the agent's answer becomes ``expected_output``. ``review``:
+    expected is left empty and the row is marked ``needs_review``, with the
+    answer kept beside it as ``actual_output``."""
+    create: bool = False
+    """Create the dataset when it does not exist yet."""
+
+
+class SkippedTrace(BaseModel):
+    trace_id: str
+    reason: str
+
+
+class FromTracesResult(BaseModel):
+    dataset: str
+    added: int
+    needs_review: int
+    """How many of the added rows still need an expected answer."""
+    skipped: list[SkippedTrace]
+    total_cases: int
+
+
+@router.post("/{name}/cases/from-traces", response_model=FromTracesResult)
+def add_cases_from_traces(
+    request: Request,
+    name: str,
+    body: FromTracesBody,
+    _user: str = Depends(require_session),
+) -> FromTracesResult:
+    """Append one case per agent run in the given traces (1.108.0).
+
+    The rows are the ones ``fastaiagent eval curate`` writes: this calls
+    :func:`fastaiagent.eval.curate.curate_from_traces` with the trace ids, so
+    the CLI and the UI cannot drift. Each row keeps its ``source_trace_id``.
+    A trace is skipped, with the reason, when it is not in this project, has
+    no agent run to take a case from, or is already in the dataset.
+    """
+    from fastaiagent.eval.curate import curate_from_traces
+    from fastaiagent.ui.deps import project_filter
+
+    ctx = get_context(request)
+    path = _dataset_path(ctx.db_path, name)
+    if not path.exists():
+        if not body.create:
+            _ensure_exists(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    cases = _read_dataset(path)
+
+    wanted = list(dict.fromkeys(t.strip() for t in body.trace_ids if t.strip()))
+    pid_clause, pid_params = project_filter(ctx)
+    db = ctx.db()
+    try:
+        marks = ",".join("?" * len(wanted))
+        visible = {
+            r["trace_id"]
+            for r in db.fetchall(
+                f"SELECT DISTINCT trace_id FROM spans WHERE trace_id IN ({marks}) {pid_clause}",
+                (*wanted, *pid_params),
+            )
+        }
+    finally:
+        db.close()
+
+    skipped = [
+        SkippedTrace(trace_id=t, reason="trace not found") for t in wanted if t not in visible
+    ]
+    items = curate_from_traces(
+        trace_ids=[t for t in wanted if t in visible],
+        mark_output_as_expected=body.expected == "output",
+        db_path=ctx.db_path,
+    )
+    have = {
+        (c.extra.get("source_trace_id"), c.extra.get("span_id"))
+        for c in cases
+        if c.extra.get("source_trace_id")
+    }
+    curated_traces: set[str] = set()
+    already: set[str] = set()
+    added = 0
+    needs_review = 0
+    for item in items:
+        curated_traces.add(item["trace_id"])
+        key = (item["source_trace_id"], item.get("span_id"))
+        if key in have:
+            already.add(item["trace_id"])
+            continue
+        have.add(key)
+        cases.append(_normalise_case(item, len(cases)))
+        added += 1
+        needs_review += 1 if item.get("needs_review") else 0
+    no_case = (
+        "no agent run with an answer to use as the expected output"
+        if body.expected == "output"
+        else "no agent run in this trace"
+    )
+    skipped += [SkippedTrace(trace_id=t, reason="already in this dataset") for t in sorted(already)]
+    skipped += [
+        SkippedTrace(trace_id=t, reason=no_case)
+        for t in wanted
+        if t in visible and t not in curated_traces
+    ]
+    if added:
+        _atomic_write(path, cases)
+    return FromTracesResult(
+        dataset=name,
+        added=added,
+        needs_review=needs_review,
+        skipped=skipped,
+        total_cases=len(cases),
+    )
+
+
 @router.put("/{name}/cases/{index}", response_model=CaseRow)
 def update_case(
     request: Request,
@@ -815,6 +932,24 @@ def run_eval(
     invalid request is a 422 with a readable reason (1.89.0); an agent that is
     not registered stays a 404.
     """
+    return run_eval_on_dataset(request, name, body, _user)
+
+
+def run_eval_on_dataset(
+    request: Request,
+    name: str,
+    body: RunEvalBody,
+    _user: str,
+    *,
+    rerun_of: str | None = None,
+) -> RunEvalResult:
+    """What ``POST /run-eval`` does; also called to run a UI run again.
+
+    The run keeps the request that produced it in its metadata
+    (``run_request``: dataset, agent, mode and the scorer specs as validated,
+    which carry no key), so ``POST /api/evals/{run_id}/rerun`` can repeat it
+    (1.108.0). ``rerun_of`` names the run being repeated.
+    """
     from fastaiagent._internal.errors import EvalError
     from fastaiagent.eval import evaluate
     from fastaiagent.eval.dataset import Dataset
@@ -860,11 +995,14 @@ def run_eval(
     # key is the request's fault, and nothing should run (or be billed) first.
     overrides = load_overrides(ctx.db_path)
     uses_judge = False
+    saved_specs: list[str | dict[str, Any]] = []
     try:
         scorers: list[Scorer | str] = []
         for raw in body.scorers:
             spec = parse_spec(raw)
             scorer = build_scorer(raw)  # validates; never calls a model
+            # A name stays a name; a spec is stored as validated, with ``type``.
+            saved_specs.append(raw if isinstance(raw, str) else spec.model_dump(exclude_none=True))
             entry = CATALOG.get(getattr(spec, "name", "") or "")
             if echo_mode and entry is not None and entry.needs_agent:
                 raise EvalError(
@@ -922,11 +1060,19 @@ def run_eval(
     except EvalError as e:
         # Two scorers with one name: the request is wrong, not the server.
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e)) from e
+    run_request: dict[str, Any] = {
+        "dataset": name,
+        "agent_name": body.agent_name,
+        "mode": "echo" if echo_mode else "agent",
+        "scorers": saved_specs,
+        "run_name": body.run_name,
+    }
     run_id = results.persist_local(
         db_path=ctx.db_path,
         run_name=run_name,
         dataset_name=f"{name}.jsonl",
         agent_name=agent_name,
+        metadata={"run_request": run_request, **({"rerun_of": rerun_of} if rerun_of else {})},
     )
     # Case outcomes, by the same rule the run page uses (1.89.0, E5). An errored
     # case has no per-scorer verdicts, and ``all([])`` is True, so every case

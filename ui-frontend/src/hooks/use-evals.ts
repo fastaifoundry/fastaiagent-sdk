@@ -1,6 +1,7 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
+  DatasetRunEvalResult,
   EvalCaseFilters,
   EvalCompareResponse,
   EvalRunDetail,
@@ -55,6 +56,24 @@ export function useEvalRun(
   });
 }
 
+/**
+ * Run a UI-started eval again (1.108.0). Synchronous on the server, like Run
+ * eval: the request lasts as long as the eval.
+ */
+export function useRerunEval() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (runId: string) =>
+      api.post<DatasetRunEvalResult & { rerun_of: string }>(
+        `/evals/${encodeURIComponent(runId)}/rerun`
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["evals"] });
+      qc.invalidateQueries({ queryKey: ["eval-trend"] });
+    },
+  });
+}
+
 export function useEvalCompare(a: string | undefined, b: string | undefined) {
   return useQuery({
     queryKey: ["eval-compare", a, b],
@@ -70,12 +89,17 @@ export function useEvalCompare(a: string | undefined, b: string | undefined) {
  * Quality over time. Dataset checks (ui-echo) and AutoLLM candidate runs are
  * left out unless `includeAll` (the API's `include=all`).
  */
-export function useEvalTrend(dataset?: string | null, includeAll = false) {
+export function useEvalTrend(
+  dataset?: string | null,
+  includeAll = false,
+  agent?: string | null
+) {
   return useQuery({
-    queryKey: ["eval-trend", dataset ?? null, includeAll],
+    queryKey: ["eval-trend", dataset ?? null, includeAll, agent ?? null],
     queryFn: () => {
       const p = new URLSearchParams();
       if (dataset) p.set("dataset", dataset);
+      if (agent) p.set("agent", agent);
       if (includeAll) p.set("include", "all");
       const q = p.toString() ? `?${p.toString()}` : "";
       return api.get<{ points: EvalTrendPoint[] }>(`/evals/trend${q}`);

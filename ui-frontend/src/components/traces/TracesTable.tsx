@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Copy,
+  DatabaseZap,
   GitCompareArrows,
   MessagesSquare,
   Star,
@@ -30,6 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { AddToDatasetDialog } from "./AddToDatasetDialog";
 import { TraceStatusBadge } from "./TraceStatusBadge";
 import { WorkflowBadge } from "./WorkflowBadge";
 import { api, ApiError } from "@/lib/api";
@@ -52,6 +54,7 @@ export function TracesTable({ rows, hideBulkSelect }: Props) {
   const [confirmDelete, setConfirmDelete] = useState<
     { kind: "row"; traceId: string } | { kind: "bulk" } | null
   >(null);
+  const [addToDataset, setAddToDataset] = useState(false);
 
   const favorite = useMutation({
     mutationFn: (traceId: string) =>
@@ -145,6 +148,11 @@ export function TracesTable({ rows, hideBulkSelect }: Props) {
 
   return (
     <div className="space-y-2">
+      <AddToDatasetDialog
+        traceIds={Array.from(selected)}
+        open={addToDataset}
+        onOpenChange={setAddToDataset}
+      />
       {!hideBulkSelect && selected.size > 0 && (
         <div className="flex items-center justify-between rounded-md border bg-card px-3 py-2 text-sm">
           <span className="font-mono">
@@ -173,6 +181,10 @@ export function TracesTable({ rows, hideBulkSelect }: Props) {
                 Compare
               </Button>
             )}
+            <Button variant="outline" size="sm" onClick={() => setAddToDataset(true)}>
+              <DatabaseZap className="mr-1.5 h-3.5 w-3.5" />
+              Add to dataset
+            </Button>
             <Button
               variant="destructive"
               size="sm"

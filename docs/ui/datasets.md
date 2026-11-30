@@ -107,12 +107,35 @@ the Playground feeds the outer-loop curation in the editor without
 copy-pasting a name. The same dialog is used by Replay's *Save as
 regression test*.
 
-## From captured traces (bulk, SDK / CLI)
+## From captured traces
 
-Beyond the in-UI editor, build datasets programmatically from captured traces —
-`Dataset.from_traces(filter="favorites")` or `fastaiagent eval curate --filter
-guardrail --out fixme.jsonl`. Each `agent.<name>` span becomes one case. See
+*In the UI (1.108.0):* **Add to dataset** on a trace page, or on the rows you
+tick in the trace list, appends one case per agent run to a dataset you pick or
+name. Choose whether the agent's answer is the expected output, or the case is
+left for review. See [Add to dataset](index.md#add-to-dataset).
+
+![One trace added for review: it still needs an expected answer](screenshots/1108-eval-loop-03-add-trace-for-review.png)
+
+*In bulk, from code or the CLI:* `Dataset.from_traces(filter="favorites")` or
+`fastaiagent eval curate --filter guardrail --out fixme.jsonl`. Each
+`agent.<name>` span becomes one case. See
 [Trace Curation](../evaluation/curation.md).
+
+Both write the same row: the UI calls `curate_from_traces` with the trace ids.
+
+## The loop
+
+With 1.108.0 the whole loop runs from the UI, and each step has the same result
+as its line of code:
+
+1. **Keep a run.** Add a trace to a dataset (`fastaiagent eval curate`).
+2. **Score the agent.** Run eval on the dataset (`evaluate(agent.run, …)`).
+3. **Read it.** Sort the cases by time or cost; open the failed ones.
+4. **Change the agent, run again.** Restart the UI after editing the agent's
+   code, press **Run again**, and read Compare
+   (`fastaiagent eval compare A B`).
+
+The Agent page's **Evaluation** tab shows where that leaves the agent over time.
 
 ## JSONL format
 
@@ -149,7 +172,30 @@ POST   /api/datasets/{name}/images            → 201 ImageUploadResult
 GET    /api/datasets/{name}/images/{filename} → image bytes
 GET    /api/datasets/{name}/run-eval/options  → agents, scorer catalog, judge models, row features
 POST   /api/datasets/{name}/run-eval          → RunEvalResult
+POST   /api/datasets/{name}/cases/from-traces → FromTracesResult (1.108.0)
+POST   /api/evals/{run_id}/rerun              → RunEvalResult + rerun_of (1.108.0)
 ```
+
+Adding traces (*1.108.0*):
+
+```json
+{"trace_ids": ["07c5b72e…", "df988e46…"], "expected": "output", "create": true}
+```
+
+`expected` is `output` (the agent's answer becomes `expected_output`) or
+`review` (left empty, the row marked `needs_review`). `create` makes the
+dataset when it does not exist; without it a missing dataset is a 404. The
+response says how many cases were added, how many need review, and each
+skipped trace with its reason:
+
+```json
+{"dataset": "support-kept", "added": 1, "needs_review": 0, "total_cases": 4,
+ "skipped": [{"trace_id": "df988e46…", "reason": "already in this dataset"}]}
+```
+
+`POST /api/evals/{run_id}/rerun` takes no body. It repeats the request a
+UI-started run kept in its metadata (`run_request`) and returns the new run. A
+run that was not started from the UI is a 409 that says so.
 
 The run-eval body (*1.89.0*):
 
@@ -185,8 +231,10 @@ cases isolated.
 |---|---|---|
 | Playground | Save as eval case | New row in chosen dataset |
 | Replay | Save as regression test | New row in `regression_tests.jsonl`, linked to the rerun's trace |
+| Trace detail / trace list | Add to dataset | New row(s) in chosen dataset, linked to the trace |
 | Dataset editor | Add case | Same JSONL the eval framework reads |
 | Dataset editor | Run eval | New row in `/evals` |
+| Eval run (started from the UI) | Run again | New row in `/evals`, then `/evals/compare` on the pair |
 | Eval Runs | Compare with… | `/evals/compare` (existing) |
 
 Same observability surface throughout — every editor write is

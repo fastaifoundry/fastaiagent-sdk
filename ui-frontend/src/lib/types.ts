@@ -302,6 +302,22 @@ export interface DatasetSummary {
   has_multimodal: boolean;
 }
 
+/** Body of ``POST /datasets/{name}/cases/from-traces`` (1.108.0). */
+export interface AddTracesToDatasetBody {
+  trace_ids: string[];
+  /** ``output``: the agent's answer is the expected output. ``review``: left empty. */
+  expected: "output" | "review";
+  create: boolean;
+}
+
+export interface AddTracesToDatasetResult {
+  dataset: string;
+  added: number;
+  needs_review: number;
+  skipped: { trace_id: string; reason: string }[];
+  total_cases: number;
+}
+
 export interface DatasetCaseInputPart {
   type: "text" | "image" | "pdf";
   text?: string;
@@ -572,6 +588,16 @@ export interface EvalRunMetadata {
   git_sha?: string;
   scorer_config?: EvalScorerConfig;
   hardening?: EvalHardening;
+  /** The request a UI-started run was made with; lets the run be repeated (1.108.0). */
+  run_request?: {
+    dataset: string;
+    agent_name: string | null;
+    mode: "agent" | "echo";
+    scorers: unknown[];
+    run_name?: string | null;
+  };
+  /** The run this one repeats. */
+  rerun_of?: string;
   [key: string]: unknown;
 }
 
@@ -666,6 +692,15 @@ export interface EvalCaseRow {
   error?: string | null;
   /** The trace of this case's judge calls (1.89.0). */
   scoring_trace_id?: string | null;
+  /**
+   * What the case's agent run took and cost, read from its trace (1.108.0).
+   * Null when the case has no trace. `cost_known` false means a model call
+   * could not be priced, so `cost_usd` is a lower bound.
+   */
+  latency_ms?: number | null;
+  cost_usd?: number | null;
+  cost_known?: boolean;
+  tokens?: number | null;
 }
 
 /** A case's overall outcome. `errored` is infra, not agent quality. */
@@ -761,6 +796,11 @@ export interface EvalCompareResponse {
   pass_rate_comparable?: boolean;
   agent_cost_delta_usd?: number | null;
   eval_cost_delta_usd?: number | null;
+  // 1.108.0
+  /** Matched cases whose expected answer differs between the two runs. */
+  expected_changed?: number;
+  /** Both runs recorded the same agent fingerprint. */
+  same_agent_version?: boolean;
 }
 
 /** A case value's image/PDF stored as a descriptor, its bytes kept out (1.89.0). */

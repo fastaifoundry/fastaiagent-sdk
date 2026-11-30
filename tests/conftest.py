@@ -215,6 +215,37 @@ def isolated_local_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.fixture
+def project_local_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``isolated_local_db``, but inside a ``.fastaiagent`` folder, with tracing
+    writing to it.
+
+    The Local UI finds a project's datasets beside its db only when the db sits
+    in ``.fastaiagent``; anywhere else it falls back to the working directory.
+    A test that drives the UI's dataset routes over real traces needs both.
+    """
+    from fastaiagent._internal import instance as _instance
+    from fastaiagent._internal import project as _project
+    from fastaiagent._internal.config import reset_config
+    from fastaiagent.trace import otel
+
+    db_path = tmp_path / ".fastaiagent" / "local.db"
+    db_path.parent.mkdir()
+    monkeypatch.setenv("FASTAIAGENT_LOCAL_DB", str(db_path))
+    monkeypatch.delenv("FASTAIAGENT_TRACE_ENABLED", raising=False)
+    reset_config()
+    _project.set_project_id("test-proj")
+    _instance.reset_for_testing()
+    otel.reset()
+    try:
+        yield db_path
+    finally:
+        otel.reset()
+        _instance.reset_for_testing()
+        _project.reset_for_testing()
+        reset_config()
+
+
+@pytest.fixture
 def trace_export_on() -> Any:
     """Put the process in the state ``connect()`` leaves it in with trace export on.
 

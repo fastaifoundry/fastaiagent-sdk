@@ -114,6 +114,21 @@ def trajectory_facts(output: Any) -> dict[str, Any]:
     }
 
 
+def expected_of(item: dict[str, Any]) -> Any:
+    """A row's expected answer, or ``None`` when it does not have one yet (1.108.0).
+
+    A curated row marked ``needs_review`` carries ``expected_output: ""`` until a
+    person writes the answer. That empty string was scored as if it were the
+    answer: ``contains`` passed the case (every output contains ``""``) and
+    ``exact_match`` failed it. Neither is a verdict on the agent. With ``None``
+    the scorers that need an expected answer report that they do not apply.
+    """
+    expected = item.get("expected_output", item.get("expected"))
+    if expected == "" and item.get("needs_review"):
+        return None
+    return expected
+
+
 def row_facts(item: Any) -> dict[str, Any]:
     """The per-case scorer inputs a dataset row carries (see :data:`ROW_KEYS`)."""
     if not isinstance(item, dict):

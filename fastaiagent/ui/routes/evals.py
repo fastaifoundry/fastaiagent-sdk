@@ -1,9 +1,11 @@
 """Eval runs endpoints.
 
-Read-only surface over ``eval_runs`` + ``eval_cases``. Each eval run also
+A read surface over ``eval_runs`` + ``eval_cases``. Each eval run also
 drills into the ``spans`` table (via ``eval_cases.trace_id``) to aggregate
 cost and latency, so the UI can show cost-per-run + avg case latency
 without any extra bookkeeping at write time.
+
+One action (1.108.0): ``POST /{run_id}/rerun`` repeats a run the UI started.
 """
 
 from __future__ import annotations
@@ -107,6 +109,29 @@ def _run_with_aggregates(
         # pass_count + fail_count, which counted verdicts, not cases.
         out.update(_case_columns(db, run["run_id"], project_id=project_id))
     return out
+
+
+def _add_case_facts(db: Any, cases: list[dict[str, Any]], *, project_id: str = "") -> None:
+    """Give each case what its agent run took and cost (1.108.0).
+
+    Read from the case's trace, the way the run's totals are: ``latency_ms`` is
+    the trace's root span, ``cost_usd`` and ``tokens`` the sum of its model
+    calls. ``None`` when the case has no trace (it errored before one started,
+    or the trace was deleted); ``cost_known`` is False when a model call in the
+    trace could not be priced, so the cost shown is a lower bound.
+    """
+    from fastaiagent.ui.trace_cost import trace_rollups
+
+    rollups = trace_rollups(
+        db, [c["trace_id"] for c in cases if c.get("trace_id")], project_id=project_id
+    )
+    for case in cases:
+        rollup = rollups.get(case.get("trace_id") or "")
+        duration = rollup.duration_ms if rollup else None
+        case["latency_ms"] = round(duration, 2) if duration is not None else None
+        case["cost_usd"] = rollup.cost_usd if rollup else None
+        case["cost_known"] = bool(rollup and rollup.cost_known)
+        case["tokens"] = rollup.tokens if rollup else None
 
 
 def _case_columns(db: Any, run_id: str, *, project_id: str = "") -> dict[str, Any]:
@@ -246,6 +271,9 @@ def list_runs(
 def trend(
     request: Request,
     dataset: str | None = Query(default=None),
+    agent: str | None = Query(
+        default=None, description="Only runs of this agent (1.108.0), for the Agent page."
+    ),
     include: str | None = Query(
         default=None,
         pattern="^all$",
@@ -269,6 +297,9 @@ def trend(
         if dataset:
             clauses.append("dataset_name = ?")
             params.append(dataset)
+        if agent:
+            clauses.append("agent_name = ?")
+            params.append(agent)
         if include != "all":
             clauses.append("(kind IS NULL OR kind NOT IN ('ui-echo', 'optimize'))")
         if ctx.project_id:
@@ -348,20 +379,34 @@ def compare(
                 )
             ]
 
-        from fastaiagent.eval.compare import compare_runs
+        from fastaiagent.eval.compare import align_cases, compare_runs
 
         run_a = get_run(a)
         run_b = get_run(b)
+        cases_a, cases_b = get_cases(a), get_cases(b)
 
         # Matching (ordinal-first, input fallback) + bucketing live in
         # fastaiagent.eval.compare, shared with the pytest plugin and CLI.
-        cmp = compare_runs(
-            {"run": run_a, "cases": get_cases(a)}, {"run": run_b, "cases": get_cases(b)}
+        cmp = compare_runs({"run": run_a, "cases": cases_a}, {"run": run_b, "cases": cases_b})
+
+        # 1.108.0: say when the two runs were not asked the same thing. A case
+        # only one run has is already listed; a matched case whose expected
+        # answer was edited between the runs was compared without a word.
+        def expected_of(case: dict[str, Any]) -> str:
+            return json.dumps(case.get("expected_output"), sort_keys=True, default=str)
+
+        expected_changed = sum(
+            1 for ca, cb in align_cases(cases_a, cases_b)[0] if expected_of(ca) != expected_of(cb)
         )
+        version_a, version_b = run_a.get("agent_version"), run_b.get("agent_version")
 
         return {
             "run_a": run_a,
             "run_b": run_b,
+            "expected_changed": expected_changed,
+            # True only when both runs recorded the agent's fingerprint and it
+            # is the same: the difference between them is not the agent's code.
+            "same_agent_version": bool(version_a) and version_a == version_b,
             "regressed": cmp.regressed,
             "improved": cmp.improved,
             "unchanged_pass": cmp.unchanged_pass,
@@ -390,6 +435,52 @@ def compare(
         }
     finally:
         db.close()
+
+
+@router.post("/{run_id}/rerun")
+def rerun(
+    request: Request,
+    run_id: str,
+    _user: str = Depends(require_session),
+) -> dict[str, Any]:
+    """Run a UI-started eval again and return the new run (1.108.0).
+
+    Repeats the request the run kept (``metadata.run_request``): the same
+    dataset file as it is now, the same registered agent as this server loaded
+    it, the same scorers. The new run records ``rerun_of``. A run started from
+    code, the CLI or pytest has no stored request (its scorers and agent live in
+    that code), so it is refused with the reason: 409.
+    """
+    from fastaiagent.ui.routes.datasets import RunEvalBody, run_eval_on_dataset
+
+    ctx = get_context(request)
+    db = ctx.db()
+    pid_clause, pid_params = project_filter(ctx)
+    try:
+        row = db.fetchone(
+            f"SELECT * FROM eval_runs WHERE run_id = ? {pid_clause}", (run_id, *pid_params)
+        )
+    finally:
+        db.close()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Eval run '{run_id}' not found")
+    meta = _unpack(row).get("metadata")
+    saved = meta.get("run_request") if isinstance(meta, dict) else None
+    if not isinstance(saved, dict) or not saved.get("dataset"):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This run was not started from the Local UI, so the UI has neither its scorers "
+            "nor its agent. Run it again where it ran: your code, `fastaiagent eval run` or "
+            "pytest.",
+        )
+    body = RunEvalBody(
+        agent_name=saved.get("agent_name"),
+        mode="echo" if saved.get("mode") == "echo" else None,
+        scorers=saved.get("scorers") or ["exact_match"],
+        run_name=saved.get("run_name"),
+    )
+    result = run_eval_on_dataset(request, str(saved["dataset"]), body, _user, rerun_of=run_id)
+    return {**result.model_dump(), "rerun_of": run_id}
 
 
 @router.get("/{run_id}/cases/{case_id}/media/{idx}")
@@ -466,6 +557,7 @@ def get_run(
             (run_id, *pid_params),
         )
         all_cases = [_unpack(c) for c in case_rows]
+        _add_case_facts(db, all_cases, project_id=ctx.project_id)
         # Scorer-summary is over ALL cases, not the filtered subset, so the
         # header stat doesn't shift as the user filters.
         summary = _scorer_summary(all_cases)

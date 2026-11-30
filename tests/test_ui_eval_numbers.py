@@ -94,6 +94,40 @@ def test_an_untraced_run_has_unknown_cost_not_zero(env: Any) -> None:
     assert run["agent_cost_usd"] is None and run["agent_cost_known"] is False
 
 
+def test_each_case_carries_what_its_run_took_and_cost(env: Any) -> None:
+    """1.108.0: the run page had the totals only, so the slow or costly case
+    could not be found. Each case reads them from its own trace."""
+    db, app = env
+    agent = Agent(
+        name="shop",
+        llm=TestModel(response="It is $10.", model="gpt-4o-mini", usage=AGENT_USAGE, delay_ms=30),
+    )
+    results = evaluate(agent.run, DATA, scorers=["contains"], concurrency=1)
+    with TestClient(app) as client:
+        body = client.get(f"/api/evals/{results.run_id}").json()
+    per_case = compute_cost_usd("gpt-4o-mini", *AGENT_USAGE)
+    assert len(body["cases"]) == 2
+    for case in body["cases"]:
+        assert case["cost_usd"] == pytest.approx(per_case, rel=1e-6)
+        assert case["cost_known"] is True
+        assert case["tokens"] == sum(AGENT_USAGE)
+        # More than nothing, not ">= 30": a Windows timer may wake a 30 ms sleep early.
+        assert case["latency_ms"] > 0
+    assert sum(c["cost_usd"] for c in body["cases"]) == pytest.approx(
+        body["run"]["agent_cost_usd"], rel=1e-6
+    )
+
+
+def test_a_case_with_no_trace_has_no_facts_not_zeros(env: Any) -> None:
+    db, app = env
+    results = evaluate(lambda q: "$10", DATA, scorers=["contains"])
+    with TestClient(app) as client:
+        cases = client.get(f"/api/evals/{results.run_id}").json()["cases"]
+    for case in cases:
+        assert case["latency_ms"] is None and case["tokens"] is None
+        assert case["cost_usd"] is None and case["cost_known"] is False
+
+
 def test_trace_tokens_are_not_double_counted(env: Any) -> None:
     db, app = env
     result = _priced_agent().run("x")
@@ -169,6 +203,24 @@ def test_runs_list_filters_and_trend(env: Any) -> None:
         assert {"kind", "series", "pass_rate", "run_name"} <= set(p)
         everything = client.get("/api/evals/trend", params={"include": "all"}).json()["points"]
         assert {q["run_id"] for q in everything} == {a.run_id, b.run_id, c.run_id}
+
+
+def test_an_agents_runs_and_trend_are_its_own(env: Any) -> None:
+    """The Agent page's Evaluation tab (1.108.0) asks for one agent's runs."""
+    db, app = env
+    shop = evaluate(_priced_agent("shop").run, DATA, scorers=["contains"], run_name="shop-run")
+    evaluate(_priced_agent("billing").run, DATA, scorers=["contains"], run_name="billing-run")
+    evaluate(
+        _priced_agent("shop").run, DATA, scorers=["contains"], run_name="cand", run_kind="optimize"
+    )
+    with TestClient(app) as client:
+        rows = client.get(
+            "/api/evals", params={"agent": "shop", "exclude_kind": "ui-echo,optimize"}
+        ).json()["rows"]
+        assert [r["run_name"] for r in rows] == ["shop-run"]
+        points = client.get("/api/evals/trend", params={"agent": "shop"}).json()["points"]
+        assert [p["run_id"] for p in points] == [shop.run_id]
+        assert client.get("/api/evals/trend", params={"agent": "nobody"}).json()["points"] == []
 
 
 def test_compare_checks_delta_is_null_when_a_run_has_no_rate(env: Any) -> None:

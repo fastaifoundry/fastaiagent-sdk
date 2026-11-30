@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ChevronLeft, Play, RefreshCw, EyeOff } from "lucide-react";
+import { ChevronLeft, DatabaseZap, Play, RefreshCw, EyeOff } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -11,6 +11,7 @@ import { SpanTree } from "@/components/traces/SpanTree";
 import { TraceComparePicker } from "@/components/traces/TraceComparePicker";
 import { TraceScoresCard } from "@/components/traces/TraceScoresCard";
 import { TraceSummaryBar } from "@/components/traces/TraceSummaryBar";
+import { AddToDatasetDialog } from "@/components/traces/AddToDatasetDialog";
 import { ExportTraceDialog } from "@/components/traces/ExportTraceDialog";
 import { ReplayOriginBanner } from "@/components/replay/ReplayOriginBanner";
 import { useTrace, useTraceSpans } from "@/hooks/use-traces";
@@ -30,6 +31,7 @@ export function TraceDetailPage() {
   const trace = useTrace(traceId, redact);
   const spans = useTraceSpans(traceId, redact);
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
+  const [addToDataset, setAddToDataset] = useState(false);
 
   const selectedSpan: SpanRow | null = useMemo(() => {
     if (!trace.data?.spans) return null;
@@ -116,6 +118,15 @@ export function TraceDetailPage() {
           />
         </label>
         <ExportTraceDialog traceId={trace.data.trace_id} />
+        <Button variant="outline" size="sm" onClick={() => setAddToDataset(true)}>
+          <DatabaseZap className="mr-1.5 h-3.5 w-3.5" />
+          Add to dataset
+        </Button>
+        <AddToDatasetDialog
+          traceIds={[trace.data.trace_id]}
+          open={addToDataset}
+          onOpenChange={setAddToDataset}
+        />
         <TraceComparePicker pinnedTraceId={trace.data.trace_id} />
         {replayable ? (
           <Link to={`/traces/${trace.data.trace_id}/replay`}>

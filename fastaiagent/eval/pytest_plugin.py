@@ -621,7 +621,9 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
         if in_text is None and isinstance(eval_case, dict):
             in_text = eval_case.get("input")
         if exp is None and isinstance(eval_case, dict):
-            exp = eval_case.get("expected_output", eval_case.get("expected"))
+            from fastaiagent.eval._scoring import expected_of
+
+            exp = expected_of(eval_case)
         if in_text is None:
             pytest.fail(
                 "evaluate_one: no input. Use @case(input=..., expected=...) "
