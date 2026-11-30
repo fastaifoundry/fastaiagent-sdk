@@ -212,6 +212,10 @@ class SimulationResults:
         # Populated by ``persist_local()`` so callers can deep-link the UI.
         self.run_id: str | None = None
         self.db_path: str | None = None
+        # The run's own times, set by ``simulate()`` (1.107.0). The run was
+        # saved with the save time as both, so it had no duration.
+        self.started_at: str | None = None
+        self.finished_at: str | None = None
 
     @property
     def pass_count(self) -> int:
@@ -310,8 +314,8 @@ class SimulationResults:
                     self.pass_count,
                     self.fail_count,
                     self.pass_rate,
-                    timestamp,
-                    timestamp,
+                    self.started_at or timestamp,
+                    self.finished_at or timestamp,
                     # D15 (1.89.0): the denominator stays every scenario; the
                     # errored ones are counted here so the UI can show them.
                     json.dumps({"errored_count": self.errored_count}),
@@ -644,10 +648,13 @@ async def asimulate(
         async with sem:
             return await _run_scenario(scenario, agent, judge)
 
+    started_at = datetime.now(tz=timezone.utc).isoformat()
     results = await asyncio.gather(*(run_one(s) for s in scenario_list))
 
     agent_name = getattr(agent, "name", None)
     sim_results = SimulationResults(list(results), agent_name=agent_name)
+    sim_results.started_at = started_at
+    sim_results.finished_at = datetime.now(tz=timezone.utc).isoformat()
 
     if persist:
         try:

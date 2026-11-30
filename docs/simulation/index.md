@@ -137,6 +137,8 @@ assert results.results[0].passed
   how many there were.
 - `.persist_local() -> run_id` — writes one `sim_runs` row + one `sim_cases`
   row per scenario to the Local UI DB (done automatically when `persist=True`).
+  The row carries the run's own start and end times (*1.107.0*; both were the
+  save time).
 - `.export(path)` — dump the full results (transcripts + verdicts) to JSON.
 
 `asimulate(...)` is the async entrypoint with the same signature; both run

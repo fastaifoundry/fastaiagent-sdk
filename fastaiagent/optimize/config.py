@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from fastaiagent.eval.scorer import Scorer
@@ -94,6 +94,32 @@ class OptimizeConfig:
             raise ValueError(f"splits must be three fractions summing to 1.0, got {self.splits}")
         if any(s < 0 for s in self.splits):
             raise ValueError("splits fractions must be >= 0")
+
+    def describe(self) -> dict[str, Any]:
+        """These settings as plain values, for the run record (1.107.0).
+
+        Stays local (``optimize_runs.config``). Each field is named here on
+        purpose, so nothing reaches the row by default; a judge is its own
+        ``Scorer.describe()`` (type, model, criteria), never a key.
+        """
+        return {
+            "levers": list(self.levers),
+            "strategy": self.strategy,
+            "max_iterations": self.max_iterations,
+            "patience": self.patience,
+            "target_score": self.target_score,
+            "max_eval_runs": self.max_eval_runs,
+            "max_judge_calls": self.max_judge_calls,
+            "splits": list(self.splits),
+            "min_delta": self.min_delta,
+            "holdout_regression_tol": self.holdout_regression_tol,
+            "seed": self.seed,
+            "primary_metric": self.primary_metric,
+            "candidates_per_iteration": self.candidates_per_iteration,
+            "selection_judge": self.selection_judge.describe() if self.selection_judge else None,
+            "audit_judge": self.audit_judge.describe() if self.audit_judge else None,
+            "allow_writable_memory": self.allow_writable_memory,
+        }
 
     def resolve_audit_judge(self) -> Scorer | None:
         """Return the holdout-audit judge, defaulting to the selection judge.

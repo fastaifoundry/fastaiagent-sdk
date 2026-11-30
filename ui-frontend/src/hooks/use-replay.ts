@@ -62,14 +62,18 @@ export function useSaveAsTest() {
       forkId,
       input,
       expectedOutput,
+      rerunTraceId,
     }: {
       forkId: string;
       input: string;
       expectedOutput: string;
+      /** The rerun whose output is being saved: the case's link to the fixed run. */
+      rerunTraceId?: string | null;
     }) =>
       api.post<{ path: string }>(`/replay/forks/${forkId}/save-as-test`, {
         input,
         expected_output: expectedOutput,
+        ...(rerunTraceId ? { trace_id: rerunTraceId } : {}),
       }),
   });
 }

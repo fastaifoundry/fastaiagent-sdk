@@ -330,7 +330,12 @@ extra wiring. Two tables hold the record:
   holdout-guard scores, `stopped_reason`, `reverted`, the `seed`, the active
   `levers`, the winning `Candidate` as JSON (for reproducibility), and in
   `metadata` the agent's original system prompt (`baseline_system_prompt`) and any
-  `proposer_errors`.
+  `proposer_errors`. `config` holds the settings the run used
+  (`OptimizeConfig.describe()`: iterations, patience, budgets, splits, each judge
+  as its type, model and criteria, never a key), plus `proposer_model` when the
+  instructions lever ran. `started_at` and `finished_at` are the run's own times.
+  *Changed in 1.107.0:* `config` held only `{"improved": ...}` and both times were
+  the moment the row was saved.
 - **`optimize_iterations`** — one row per trajectory point: `iteration`, `lever`,
   `dev_score`, `accepted`/`skipped`, `rationale`, and an `eval_run_id`.
 

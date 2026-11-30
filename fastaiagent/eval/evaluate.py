@@ -206,6 +206,11 @@ async def aevaluate(
     # Known before any case runs, so every agent and scoring span can carry it
     # and the persisted run has the same id (1.89.0).
     run_id = uuid.uuid4().hex
+    # Kept on the results too (1.107.0), so a caller that saves the run itself
+    # saves this run: the same id, dataset and agent.
+    results.stamped_run_id = run_id
+    results.dataset_name = resolved_dataset_name
+    results.agent_name = agent_name or infer_agent_name(agent_fn)
 
     # Run evaluation
     sem = asyncio.Semaphore(concurrency)
@@ -329,18 +334,14 @@ async def aevaluate(
             results.add(scorer_name, result)
         results.add_case(record)
     results.finished_at = datetime.now(tz=timezone.utc).isoformat()
+    results.scripted_models = bool(scripted)
 
     if persist:
         try:
-            run_id = results.persist_local(
-                run_id=run_id,
-                run_name=run_name,
-                dataset_name=resolved_dataset_name,
-                # Fall back to the callable's own agent so connected runs attach
-                # to a real system instead of landing unattributed.
-                agent_name=agent_name or infer_agent_name(agent_fn),
-                metadata={"scripted_models": True} if scripted else None,
-            )
+            # The run's id, dataset, agent (the callable's own when none was
+            # named, so connected runs attach to a real system) and scripted
+            # mark all come from ``results``.
+            run_id = results.persist_local(run_id=run_id, run_name=run_name)
             # Stash the run_id on the returned object so callers can deep-link
             # into the Local UI (e.g. /evals/<run_id> or /evals/compare?a=…).
             results.run_id = run_id

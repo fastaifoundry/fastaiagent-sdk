@@ -184,7 +184,7 @@ cases isolated.
 | From | Action | Lands in |
 |---|---|---|
 | Playground | Save as eval case | New row in chosen dataset |
-| Replay | Save as regression test | New row in chosen dataset |
+| Replay | Save as regression test | New row in `regression_tests.jsonl`, linked to the rerun's trace |
 | Dataset editor | Add case | Same JSONL the eval framework reads |
 | Dataset editor | Run eval | New row in `/evals` |
 | Eval Runs | Compare with… | `/evals/compare` (existing) |

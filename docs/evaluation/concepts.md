@@ -98,7 +98,10 @@ Under the small call is a simple, deterministic loop:
 5. **Persist.** With `persist=True`, the run and per-case rows are written to
    `local.db` so the Local UI can show it and `compare()` can diff runs. The
    run records its real start and finish times, what produced it (`kind`), and
-   a fingerprint of the agent's definition (`agent_version`).
+   a fingerprint of the agent's definition (`agent_version`). To save it
+   yourself, pass `persist=False` and call `results.persist_local()` later: the
+   run is saved under the id already on its case traces, with its dataset and
+   agent names (*1.107.0*; it used to get a new id and lose both).
 
 The key idea: a scorer is just a pure function `(output, expected, context) →
 ScorerResult`. Code scorers compute that directly; LLM-Judge/G-Eval compute it

@@ -313,7 +313,10 @@ A rerun's trace is marked `fastaiagent.source = "replay"`. It is **not
 exported** and **not counted** in Analytics, Overview or Agents, and its Trace
 Detail page links back to the trace it replays. A **Save as regression test**
 button appends the case to `.fastaiagent/datasets/regression_tests.jsonl`
-(the directory the Datasets page reads) so `evaluate()` can pick it up.
+(the directory the Datasets page reads) so `evaluate()` can pick it up. The
+case records the failing trace as `source_trace_id` and the rerun that fixed it
+as `trace_id` / `fixed_trace_id` (*1.107.0*; the button used to leave the
+rerun's id empty).
 
 ### Eval runs
 
@@ -394,9 +397,10 @@ rate is not like for like.
 Each regressed / improved case renders as a `CaseDiffCard` with two
 side-by-side diffs: **expected vs actual (B)** on top, and **actual
 (A) vs actual (B)** below so you can see exactly how the output
-drifted between runs. Scorer chips are ringed with a primary border
-when that particular scorer flipped between A and B. Header stats
-show pass-rate delta and cost delta.
+drifted between runs. In the verdict table, the row of a scorer whose
+verdict flipped between A and B is tinted and labelled **changed**.
+Header stats show pass-rate delta and cost delta. The two runs need not
+share a dataset: cases are matched by position, then by input.
 
 Cases are matched between the two runs by `ordinal` (a case's position
 in the dataset) when both runs hold the same input there, and by `input`

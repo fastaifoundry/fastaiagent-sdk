@@ -85,6 +85,10 @@ up at `/evals` named `pytest::<rootdir>` — override with
 - Click through to the trace if your agent recorded one
   (`AgentResult.trace_id`).
 
+The run starts when the first case begins and ends when the last one finishes
+(*1.107.0*; both were the moment the session saved it, so the run had no
+duration).
+
 ## Gating CI
 
 The plugin can fail the pytest session on aggregate quality:
