@@ -287,6 +287,22 @@ class HitlEventExporter(SpanExporter):
         self._store: HitlEventStore | None = None
 
     def _get_store(self) -> HitlEventStore:
+        """The store at the path the config names now, reopened when it moved.
+
+        The store was opened once and kept (1.108.0 fixes this). Events are
+        written through a short-lived store at the *current* path, so after the
+        process moved to another database the drain kept reading the old one and
+        sent nothing, with no error. That is rare outside a test suite, where it
+        made an approvals test wait on an empty ledger whenever a late drain
+        thread reopened the previous test's store.
+        """
+        current = get_config().resolved_trace_db_path
+        if self._store is not None and self._store.db_path != current:
+            try:
+                self._store.close()
+            except Exception:
+                logger.debug("Failed to close the previous HITL store", exc_info=True)
+            self._store = None
         if self._store is None:
             self._store = HitlEventStore()
         return self._store

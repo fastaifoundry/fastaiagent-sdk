@@ -51,6 +51,13 @@ of the loop now has a button whose result is the same as its line of code.
 
 - The Add to dataset dialog reset itself when the dataset list refreshed after saving into a
   new dataset, dropping the result. Found by driving the real UI, not by the unit tests.
+- **The approval-event drain follows the configured store.** `HitlEventExporter` opened its
+  store on the first drain and kept it. Once the process moved to another database the drain
+  kept reading the old one and sent nothing, with no error. It reopens the store when the
+  configured path changes. This is what made `test_a_chain_refuses_a_rejected_approval` wait
+  ten seconds on an empty ledger in CI (ubuntu 3.10 in 1.104.0, macOS 3.10 on this release's
+  PR): a drain thread from the previous test reopened that test's store after its teardown.
+  `tests/test_hitl_export_follows_store.py` reproduces it without a race.
 
 ### Tests
 
