@@ -576,6 +576,8 @@ export interface EvalHardening {
   created_at?: string | null;
   model?: string | null;
   failure_count?: number | null;
+  /** Cases or scenarios left out because a check could not run (1.109.0). */
+  not_judged?: number | null;
   recommendations?: { target?: string; recommendation?: string; rationale?: string }[];
 }
 

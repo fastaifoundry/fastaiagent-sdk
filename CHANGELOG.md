@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.109.0] - 2026-12-01 — The skill covers the whole eval loop
+
+A check of the SDK skill against the evaluation API found that it taught one half of it well
+(score a dataset, gate CI, send the verdict) and never mentioned the other: multi-turn
+simulation, generated scenarios, `Scorecard`, `harden()` and repeated runs. An assistant asked
+to stress-test an agent over a conversation, or to say how to make it better, did not know
+they existed. Writing that section found a `harden()` defect and one wrong instruction in the
+skill.
+
+### Added
+
+- **`references/simulation.md` in the `fastaiagent-sdk` skill.** When to use which tool;
+  `simulate()` with what assistants get wrong about it (the judge lends only its model, a
+  failure criterion is asked "did this happen?", a `Supervisor`, `Swarm` or `Chain` needs an
+  adapter or the whole call raises `TypeError`); `generate_scenarios()` and why its criteria
+  need the user's review; `Scorecard`; `harden()`; and a repeated-runs helper that gates on a
+  pass rate per case. Every offline example runs as written; the real-model loop was run
+  against gpt-5-mini.
+- **`evals.md` fills its thin spots:** the row keys and pass rules of the trajectory scorers,
+  session scorers, `curate_from_traces()` (and that a copied answer is what the agent said, not
+  what is right), and `compare_runs()` / `load_run()` in Python.
+- **`HardeningReport.not_judged`**: how many cases or scenarios were left out of the analysis
+  because they could not be judged. In `to_dict()`, in the report saved on the run, in the
+  summary, and on the Local UI's hardening card.
+
+### Changed (behaviour)
+
+- **`harden()` analyses only what was judged.** A simulated scenario that was not judged (the
+  judge could not answer, the agent paused, no conversation happened) was handed to the
+  analysis model as "FAILED. Unmet/violated criteria" and counted in `failure_count`, so the
+  model proposed fixes for an agent nobody had checked. `docs/evaluation/agent-hardening.md`
+  said such cases were left out; that held for `evaluate()` results only. Both kinds of run
+  now leave them out and count them in `not_judged`. When nothing could be judged, no model is
+  called and the summary reads "Nothing was analysed" instead of "no failures".
+
+### Fixed
+
+- **The skill told assistants to pass a conversation as `conversation=`.** Session scorers
+  read `turns=`; `conversation=` reached them as nothing. `evals.md` now says so, and that
+  `evaluate()` does not forward a row's `turns`.
+
+### Tests
+
+- `tests/test_harden_not_judged.py` drives real `simulate()` and `evaluate()` runs with each
+  way a case goes unjudged, through `harden` and `aharden`, and checks the saved report. All
+  nine fail on 1.108.0.
+- A vitest case for the hardening card when nothing could be judged.
+
 ## [1.108.0] - 2026-11-30 — The eval loop runs from the Local UI
 
 The Local UI showed an eval run well and stopped there: a run worth keeping could only become

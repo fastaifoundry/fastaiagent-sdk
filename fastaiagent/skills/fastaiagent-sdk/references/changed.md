@@ -1,11 +1,12 @@
 # What older answers get wrong
 
-Read this when your memory of the SDK predates 1.106.0, or when code or advice you recall fails: each row is something that was removed, renamed or changed in meaning between 1.40 and 1.106.0. Purely additive features are left out.
+Read this when your memory of the SDK predates 1.109.0, or when code or advice you recall fails: each row is something that was removed, renamed or changed in meaning between 1.40 and 1.109.0. Purely additive features are left out.
 
 Rule of thumb: if an answer from memory imports a framework adapter, calls `connect()` with only a key, or waits for an approval inside `arun()`, it is out of date.
 
 | Old (what you may remember) | Now | Since |
 |---|---|---|
+| `harden()` on a `simulate()` run counts a scenario that was not judged (judge outage, paused agent) as a failure and asks the model to fix it | It is left out of the analysis and of `failure_count`, and counted in `report.not_judged`; with nothing judged, no model is called and the summary says "Nothing was analysed" | 1.109.0 |
 | A chain edge that goes back without `max_iterations` / `exit_condition` is skipped and the run "completes" | The run raises `ChainError` (`form a loop through ordinary edges`) before any node runs. Mark the back edge with `max_iterations=N`. | 1.106.0 |
 | `chain.resume()` restarts at the node after the last checkpoint in graph order; a resumed loop's count starts at zero | It carries on where the run was: the same branch, a sibling that was still waiting, the same loop pass and count. A chain whose nodes or edges changed since the run raises `ChainResumeError`. `fork` changes apply at the fork point, so they can change its branch. | 1.106.0 |
 | A chain loop's `max_iterations` above 1 is a soft limit you back up with your own counter | It is enforced (a loop that never exits stops at the cap with `ChainCycleError`); don't add a counter. | 1.105.0 |

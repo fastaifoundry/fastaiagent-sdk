@@ -10,6 +10,7 @@ export function HardeningCard({ hardening }: { hardening: EvalHardening | null |
     hardening.failure_count != null
       ? `${hardening.failure_count} failure${hardening.failure_count === 1 ? "" : "s"} analysed`
       : null,
+    hardening.not_judged ? `${hardening.not_judged} not judged, left out` : null,
     hardening.model ? `by ${hardening.model}` : null,
     hardening.created_at ? formatDateTime(hardening.created_at) : null,
   ].filter(Boolean);
@@ -27,7 +28,11 @@ export function HardeningCard({ hardening }: { hardening: EvalHardening | null |
       </CardHeader>
       <CardContent className="space-y-2 text-xs">
         {recs.length === 0 ? (
-          <p className="text-muted-foreground">No recommendations were made.</p>
+          <p className="text-muted-foreground">
+            {hardening.not_judged && !hardening.failure_count
+              ? "Nothing was analysed: no case could be judged."
+              : "No recommendations were made."}
+          </p>
         ) : (
           recs.map((r, i) => (
             <div key={i} className="rounded-md border p-2.5">
