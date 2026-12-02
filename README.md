@@ -990,8 +990,12 @@ With optional integrations:
 ```bash
 pip install "fastaiagent[openai]"       # OpenAI auto-tracing
 pip install "fastaiagent[kb]"           # Local knowledge base
+pip install "fastaiagent[ui]"           # Local UI server (`fastaiagent ui`)
 pip install "fastaiagent[all]"          # Everything
 ```
+
+The full list of extras is in
+[docs/getting-started/installation.md](docs/getting-started/installation.md).
 
 ## Documentation
 

@@ -29,9 +29,22 @@ FastAIAgent uses optional dependencies to keep the core package lightweight.
 | `anthropic` | Anthropic SDK auto-tracing | `pip install "fastaiagent[anthropic]"` |
 | `pdf` | Local PDF decoding — text, page count, page rendering (pypdfium2) | `pip install "fastaiagent[pdf]"` |
 | `kb` | Local knowledge base (FastEmbed + faiss + `pdf`) | `pip install "fastaiagent[kb]"` |
+| `qdrant` | Qdrant vector store for the knowledge base | `pip install "fastaiagent[qdrant]"` |
+| `chroma` | Chroma vector store for the knowledge base | `pip install "fastaiagent[chroma]"` |
+| `mcp` | MCP tools (`MCPTool`) and `Agent.as_mcp_server` | `pip install "fastaiagent[mcp]"` |
 | `otel-export` | OpenTelemetry OTLP exporter | `pip install "fastaiagent[otel-export]"` |
 | `postgres` | Postgres durability backend (psycopg3) | `pip install "fastaiagent[postgres]"` |
-| `all` | All of the above | `pip install "fastaiagent[all]"` |
+| `redis` | Redis-backed memory (`Memory(location="redis://...")`) | `pip install "fastaiagent[redis]"` |
+| `safety` | Presidio NER backend for PII detection (download a spaCy model after installing) | `pip install "fastaiagent[safety]"` |
+| `ui` | The [Local UI](../ui/index.md) server (`fastaiagent ui`) | `pip install "fastaiagent[ui]"` |
+| `all` | Every extra in this table | `pip install "fastaiagent[all]"` |
+
+!!! note "The Local UI needs the `ui` extra"
+
+    The UI's pages ship in every install, but the server that shows them
+    (FastAPI, uvicorn) comes with the `ui` extra. With a plain
+    `pip install fastaiagent`, `fastaiagent ui` stops with exit code `2` and
+    prints the command to run: `pip install 'fastaiagent[ui]'`.
 
 A LangGraph, CrewAI or Pydantic AI agent needs no extra: install the framework
 and its OpenInference instrumentor next to `fastaiagent`. The `[langchain]`,
@@ -67,7 +80,7 @@ pip install -e ".[dev,all]"
 
 ```python
 import fastaiagent
-print(fastaiagent.__version__)  # 1.0.0
+print(fastaiagent.__version__)  # the installed version, e.g. 1.109.0
 ```
 
 ## Environment Variables

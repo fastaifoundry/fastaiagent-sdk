@@ -10,7 +10,8 @@ not trained on its current API. **Do not write fastaiagent code from memory** â€
 reference for the area you are touching, and check what you wrote before saying it is done.
 
 Install: `pip install fastaiagent`. Extras are named in the reference that needs one
-(for example `[mcp]` for MCP tools).
+(for example `[mcp]` for MCP tools). The Local UI (`fastaiagent ui`) needs
+`pip install "fastaiagent[ui]"`; before you tell the user to open it, install that.
 
 ## The ten rules
 
