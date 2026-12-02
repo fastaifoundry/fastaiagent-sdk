@@ -261,6 +261,9 @@ holding the path itself.
 Start the [Local UI](../ui/index.md) — traces, prompts, evals, guardrails,
 datasets, and approvals over `./.fastaiagent/local.db`.
 
+Requires: `pip install 'fastaiagent[ui]'`. Without the extra the command exits
+`2` and prints that install line.
+
 ```bash
 fastaiagent ui                                      # http://127.0.0.1:7842
 fastaiagent ui start --no-auth --port 8080
