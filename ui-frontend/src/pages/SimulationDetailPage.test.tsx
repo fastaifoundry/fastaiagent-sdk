@@ -128,6 +128,34 @@ describe("SimulationDetailPage", () => {
     expect(card).toHaveTextContent("1 failure analysed");
   });
 
+  it("says nothing was analysed when no scenario could be judged (1.109.0)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            run: {
+              ...RUN,
+              metadata: { hardening: { failure_count: 0, not_judged: 2, recommendations: [] } },
+            },
+            cases: [],
+            total_cases: 0,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        )
+      )
+    );
+    renderWithProviders(
+      <Routes>
+        <Route path="/simulations/:runId" element={<SimulationDetailPage />} />
+      </Routes>,
+      { route: "/simulations/s1" }
+    );
+    const card = await screen.findByTestId("hardening-card");
+    expect(card).toHaveTextContent("2 not judged, left out");
+    expect(card).toHaveTextContent("Nothing was analysed: no case could be judged.");
+    expect(card).not.toHaveTextContent("No recommendations were made.");
+  });
+
   it("filters by the errored outcome", async () => {
     const spy = mockSim([scenario("timeout", { error: "boom" })]);
     renderWithProviders(

@@ -53,8 +53,57 @@ String names usable in `scorers=[...]` and `--scorers`:
 - `semantic_similarity` embeds with fastembed if installed, else OpenAI, else a crude `SimpleEmbedder` (silent fallback; scores then mean little).
 - Needs an argument, so instance only: `RegexMatch(pattern)`. Pass instances to set non-default options on the others, e.g. `LengthBetween(min_len=, max_len=)`, `Latency(max_ms=)`, `CostUnder(max_usd=)`, `Faithfulness(llm=, threshold=)`.
 - Instances only, not resolvable by name: `LLMJudge`, `GEval`, `DecisionJudge`, trajectory scorers (`ToolUsageAccuracy`, `StepEfficiency`, `PathCorrectness`, `CycleEfficiency`, `ToolCallCorrectness`) and session scorers (`ConversationCoherence`, `GoalCompletion`, `KnowledgeRetention`, `RoleAdherence`, `ConversationRelevancy`). All import from `fastaiagent.eval`.
-- Trajectory scorers read the agent's real tool calls from the `AgentResult` plus the row's `expected_trajectory`; with no expected value they are `skipped`, and with a plain-string agent output they are `errored`. `evaluate()` does not forward a row's `conversation`: pass it as an `evaluate(..., conversation=...)` keyword or call the session scorer's `.score(...)` yourself.
+- Trajectory scorers compare the agent's real tool calls with the row's expectations (below). Session scorers score a conversation, which `evaluate()` does not pass per row (below).
 - `latency` and `cost_under` use run facts `evaluate()` supplies. `cost_under` is **errored** (not passed) when the model has no known price, because unknown cost is not free cost.
+
+## Tool calls (trajectory scorers)
+
+`evaluate()` reads what the agent did from the `AgentResult` (`agent.run`), so `agent_fn` must return one: with a plain string every trajectory scorer is **errored** ("no tool-call record"). A row with no expectation for a scorer makes it **skipped**. Row keys:
+
+| Scorer | Row key | Passes when |
+|---|---|---|
+| `ToolUsageAccuracy` | `expected_trajectory`: tool names | at least half of the expected names were called (order and repeats ignored) |
+| `PathCorrectness` | `expected_trajectory` | the calls follow at least half of the expected order (longest common subsequence) |
+| `ToolCallCorrectness` | `expected_tool_calls`: `[{"name", "arguments"}]` | at least half match on name **and** identical arguments |
+| `StepEfficiency` | `expected_steps`: an int | `expected / actual` tool calls is at least 0.5 |
+| `CycleEfficiency` | none | few consecutive repeats of the same tool |
+
+Every one passes at a score of 0.5, so one right call out of two passes. When every call matters, gate on `<scorer>.avg_score=1.0`.
+
+```python
+from fastaiagent import Agent
+from fastaiagent.eval import ToolCallCorrectness, ToolUsageAccuracy, evaluate
+from fastaiagent.testing import FunctionModel
+from fastaiagent.tool import tool
+
+@tool()
+def get_order(order_id: str) -> str:
+    """Look up an order."""
+    return f"order {order_id}: shipped"
+
+def respond(messages):
+    if messages[-1].role.value == "tool":
+        return f"Your {messages[-1].content}"
+    return "", [{"name": "get_order", "arguments": {"order_id": "1003"}}]
+
+agent = Agent(name="orders", llm=FunctionModel(respond), tools=[get_order])
+rows = [{
+    "input": "Where is order 1003?",
+    "expected_trajectory": ["get_order"],
+    "expected_tool_calls": [{"name": "get_order", "arguments": {"order_id": "1003"}}],
+}]
+results = evaluate(agent.run, rows, scorers=[ToolUsageAccuracy(), ToolCallCorrectness()], persist=False)
+verdicts = results.cases[0].per_scorer
+assert verdicts["tool_usage_accuracy"]["passed"] and verdicts["tool_call_correctness"]["passed"]
+```
+
+## Conversations (session scorers)
+
+Session scorers take the conversation as `turns=`, a list of `{"role": ..., "content": ...}` dicts. Any other keyword (`conversation=`, `messages=`) is not read. `evaluate()` does not forward a row's `turns`, and `evaluate(..., turns=...)` would give every case the same conversation. So call `.score(input="", output="", turns=...)` per conversation, or use `simulate()` to produce and judge conversations (`simulation.md`).
+
+- Heuristic by default, no key: `ConversationCoherence()` (reads `turns`) and `GoalCompletion()`, which ignores `turns` and matches the words of `goal=` (or `expected`) against the final `output`. Pass `mode="llm", llm=...` to judge the whole conversation.
+- LLM-judged, need `llm=`: `KnowledgeRetention`, `RoleAdherence(role=...)`, `ConversationRelevancy`.
+- With no `turns` the scorers that read them are **skipped**, not passed; `GoalCompletion` is skipped with no goal, and `RoleAdherence` with no role. A heuristic `GoalCompletion` with a goal still scores the final `output`, with or without `turns`.
 
 ## Custom scorers
 
@@ -129,7 +178,7 @@ gate(results, *, fail_under=None, max_error_rate=None) -> GateReport
 - `<scorer>.avg_score=0.7` or `<scorer>.pass_rate=0.9`; a bare `<scorer>=0.9` means its pass rate.
 - `overall.avg_score` is not a metric: it raises `EvalError`.
 
-A run is `invalid` (not `failed`) when `max_error_rate` is exceeded, nothing was scored, a gated scorer errored on some cases and `max_error_rate` is unset or exceeded, or a gated named scorer applied to no case. `invalid` outranks `failed`. A threshold naming a scorer the run did not produce **fails**, so a typo never greens a build. Do set `max_error_rate` whenever any scorer is an LLM judge or the dataset can trigger approvals. Don't gate on one run when the agent is stochastic and the dataset is small: a single run can pass or fail on the model's luck.
+A run is `invalid` (not `failed`) when `max_error_rate` is exceeded, nothing was scored, a gated scorer errored on some cases and `max_error_rate` is unset or exceeded, or a gated named scorer applied to no case. `invalid` outranks `failed`. A threshold naming a scorer the run did not produce **fails**, so a typo never greens a build. Do set `max_error_rate` whenever any scorer is an LLM judge or the dataset can trigger approvals. Don't gate on one run when the agent is stochastic and the dataset is small: a single run can pass or fail on the model's luck. Run it several times and gate on a pass rate per case (`simulation.md`, "Repeated runs").
 
 **The scorers and the pass bar are the user's decision, not yours.** Two assistants given the same
 dataset gated it on `contains` at 1.0 and on `contains` at 0.8 with `exact_match` ungated: the
@@ -222,6 +271,42 @@ fastaiagent eval compare main pr --tolerance 0.02
 | `3` | Run invalid: error rate over `--max-error-rate`, nothing scored, gated scorer could not run, unknown or argument-needing scorer name, `overall.avg_score`, dataset file missing, agent module fails to import |
 
 `eval compare` exits `1` on a pass-rate drop beyond `--tolerance` and `3` when a run is not found.
+
+## Datasets from traces
+
+```signature
+fastaiagent.eval.curate_from_traces(filter=, agent=, since_hours=, limit=, trace_ids=, mark_output_as_expected=, db_path=, dedup_by=, exclude_infra_errors=, include_experiments=)
+```
+
+Every agent run is traced to `local.db`; `curate_from_traces()` (CLI `fastaiagent eval curate --out cases.jsonl`) turns those runs into dataset rows, one per agent run, most recent first (`limit=200`). It returns a list (`.needs_review` and `.infra_excluded` count what it marked and dropped); wrap it with `Dataset.from_list(list(items))`.
+
+- `filter`: `all`, `favorites`, `noted` (starred or annotated in the Local UI), `guardrail` (a guardrail fired) or `failed`. The first three copy the agent's answer into `expected_output`; `guardrail` and `failed` leave it empty and mark the row `needs_review`, and scorers that need an expected answer then report n/a until someone writes it.
+- **A copied answer is what the agent said, not what is right.** Such a dataset catches changes from today's behaviour (a regression suite). Tell the user the expected outputs came from the agent and need review before they count as correct.
+- Replays, Playground runs, simulations and eval runs are left out unless `include_experiments=True`.
+
+## Comparing runs in Python
+
+```signature
+fastaiagent.eval.compare_runs(baseline, current, db_path=)
+fastaiagent.eval.load_run(run_ref, db_path=, accepted_only=)
+```
+
+`compare_runs(baseline, current)` takes run ids or names (the latest run with a name wins) and returns a `RunComparison`: `regressed` and `improved` (cases that changed outcome), `errored` (either side could not run; never counted as a regression), `only_in_a` and `only_in_b` (cases with no partner), `drifted` (same outcome, score moved by 0.1 or more), `pass_rate_delta`, the `has_regressions` property and `describe()` (the lines `eval compare` prints). Cases are matched by position when the inputs agree, else by input. `load_run(name, accepted_only=True)` skips runs whose gate was `failed` or `invalid`, as the pytest baseline does.
+
+```python
+from fastaiagent import Agent
+from fastaiagent.eval import compare_runs, evaluate
+from fastaiagent.testing import TestModel
+
+cases = [{"input": "Capital of France?", "expected_output": "Paris"}]
+agent = Agent(name="geo", llm=TestModel(response="Paris"))
+evaluate(agent.run, cases, scorers=["exact_match"], run_name="base")
+agent.llm = TestModel(response="Lyon")
+evaluate(agent.run, cases, scorers=["exact_match"], run_name="current")
+comparison = compare_runs("base", "current")
+print("\n".join(comparison.describe()))
+assert comparison.has_regressions and len(comparison.regressed) == 1
+```
 
 ## With a platform
 

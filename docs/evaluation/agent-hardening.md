@@ -120,6 +120,21 @@ not a quality failure, so it is never handed to the model as something to fix. I
 reply holds no list of recommendations), the report carries a single
 `(analysis failed)` recommendation with the reason, never an empty "nothing to fix".
 
+What was left out is counted (*1.109.0*). `report.not_judged` is the number of
+cases or scenarios that could not be judged: a simulated scenario whose judge
+could not answer, whose agent paused, or that had no conversation, and an eval
+case whose agent raised or whose checks all errored. The summary says how many
+were left out and to fix the cause and run again. When nothing could be judged,
+no model is called and the summary reads "Nothing was analysed", not "no
+failures". The count is saved with the report, and the run's page in the Local UI
+shows it.
+
+!!! warning "Changed in 1.109.0"
+    A simulated scenario that was not judged was handed to the model as
+    "FAILED. Unmet/violated criteria", so `harden()` proposed fixes for an agent
+    nobody had checked, and counted it in `failure_count`. Only `evaluate()`
+    results left such cases out. Both kinds of run now do.
+
 !!! note "v1 is recommend-only"
     `harden()` **never mutates your agent** — it returns recommendations for you
     to apply, then re-run `simulate()` / `evaluate()` to confirm the fixes. Auto-apply

@@ -69,6 +69,7 @@ Each is a mistake assistants make today.
 | More than one agent: `Supervisor` + `Worker`, `Swarm`, `Chain` | `references/teams.md` |
 | Safety checks on input, output or tool calls | `references/guardrails.md` |
 | Measuring quality: `evaluate`, scorers, the pytest plugin, gates | `references/evals.md` |
+| Testing a conversation (`simulate`), generating scenarios, suggested fixes (`harden`), `Scorecard`, repeated runs | `references/simulation.md` |
 | Connecting to a platform: what it supplies (guardrail rules, prompts, datasets, judges, knowledge bases) and receives (traces, eval verdicts), the connected-agent checklist, push, the runner, the CLI | `references/platform.md` |
 | Guardrails authored on the platform | `references/guardrails.md`, "Plane-authored rules" |
 | Eval datasets, judges and verdicts on the platform | `references/evals.md`, "With a platform" |

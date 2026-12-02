@@ -55,13 +55,23 @@ class HardeningReport:
     agent_name: str
     failure_count: int
     recommendations: list[Recommendation] = field(default_factory=list)
+    # Cases or scenarios left out because a check could not run (1.109.0): an
+    # unjudged scenario is not a failure to fix, and not a pass either.
+    not_judged: int = 0
 
     def summary(self) -> str:
         lines = [
             f"Hardening Report — {self.agent_name} ({self.failure_count} failing case(s))",
             "=" * 60,
         ]
-        if not self.recommendations:
+        if self.not_judged:
+            lines.append(
+                f"{self.not_judged} case(s) could not be judged and were left out: "
+                "fix the cause (judge, key, a paused run) and run again."
+            )
+        if not self.recommendations and self.not_judged and not self.failure_count:
+            lines.append("Nothing was analysed.")
+        elif not self.recommendations:
             lines.append("No recommendations (no failures, or the analysis returned nothing).")
         for i, r in enumerate(self.recommendations, 1):
             lines.append(f"{i}. [{r.target}] {r.recommendation}")
@@ -73,6 +83,7 @@ class HardeningReport:
         return {
             "agent_name": self.agent_name,
             "failure_count": self.failure_count,
+            "not_judged": self.not_judged,
             "recommendations": [r.to_dict() for r in self.recommendations],
         }
 
@@ -91,7 +102,9 @@ def _failures_text(results: Any, *, max_cases: int | None = None) -> tuple[str, 
         blocks: list[str] = []
         count = 0
         for r in sim:
-            if getattr(r, "passed", True):
+            # A scenario with an error was not judged (a pause, a judge that could
+            # not answer, no conversation): not a failure for the model to fix (1.109.0).
+            if getattr(r, "passed", True) or getattr(r, "error", None):
                 continue
             count += 1
             if max_cases is not None and len(blocks) >= max_cases:
@@ -159,6 +172,24 @@ def _failures_text(results: Any, *, max_cases: int | None = None) -> tuple[str, 
     return str(results), 0
 
 
+def _not_judged(results: Any) -> int:
+    """Scenarios or cases :func:`_failures_text` leaves out because a check could not
+    run, so the report can say so instead of reading as "nothing failed"."""
+    sim = getattr(results, "results", None)
+    if sim and hasattr(sim[0], "scenario_name"):
+        return sum(1 for r in sim if not getattr(r, "passed", True) and getattr(r, "error", None))
+    cases = getattr(results, "cases", None)
+    if cases:
+        count = 0
+        for c in cases:
+            outcomes = [verdict_outcome(d) for d in (c.per_scorer or {}).values()]
+            if getattr(c, "error", None) or ("errored" in outcomes and "failed" not in outcomes):
+                count += 1
+        return count
+    scores = getattr(results, "scores", None) or {}
+    return sum(1 for rlist in scores.values() for r in rlist if verdict_outcome(r) == "errored")
+
+
 async def aharden(
     agent: Agent | Any,
     results: Any,
@@ -169,6 +200,7 @@ async def aharden(
 ) -> HardeningReport:
     """Analyse failures and recommend concrete fixes (async). See :func:`harden`."""
     report, model = await _analyse(agent, results, llm=llm, max_recommendations=max_recommendations)
+    report.not_judged = _not_judged(results)
     if persist:
         _persist_report(results, report, model)
     return report
@@ -210,6 +242,7 @@ def _persist_report(results: Any, report: HardeningReport, model: str | None) ->
                 "created_at": datetime.now(tz=timezone.utc).isoformat(),
                 "model": model,
                 "failure_count": report.failure_count,
+                "not_judged": report.not_judged,
                 "recommendations": [
                     {
                         "target": r.target,
