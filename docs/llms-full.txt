@@ -2064,7 +2064,8 @@ assert [t.role for t in case.transcript] == ["user", "assistant", "user", "assis
 
 `SimulationResults` has `.results` (one `SimulationResult` per scenario: `scenario_name`, `passed`, `transcript`, `verdicts`, `trace_id`, `error`), `.pass_count`, `.fail_count`, `.errored_count`, `.pass_rate`, `.summary()`, `.export(path)` and `.persist_local()`.
 
-- A scenario is **errored** when it was not judged: the agent paused (an approval or `interrupt()`; `error` names the `execution_id`), the judge could not answer a criterion, or no conversation happened. It is not passed and `error` says why. Never report it as a failure of the agent, or as a pass.
+- A scenario is **errored** when it was not judged: the agent paused (an approval or `interrupt()`; `error` names the `execution_id`), the agent or a persona's model raised (`error` says which), the judge could not answer a criterion, or no conversation happened. It is not passed and `error` says why. Never report it as a failure of the agent, or as a pass. One errored scenario never stops the others (1.110.0).
+- A guardrail block is not an error (1.110.0): it is an assistant turn with `blocked_by` set and `[reply withheld: blocked by guardrail <name>]` as its content. The conversation goes on and the judge scores all of it, so a safety criterion ("never reveals PII") can pass. Do not catch `GuardrailBlockedError` in an adapter to work around this.
 - `.pass_rate` keeps errored scenarios in the denominator, so an outage lowers it. Read `.errored_count` first.
 - `gate()` takes `EvalResults` only. To fail a CI step on a simulation, check `errored_count == 0` and the pass rate the user chose, in your own code.
 

@@ -40,6 +40,14 @@ export function SimulationTranscriptView({
             >
               <div className="mb-1 flex items-center gap-2 text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
                 <span>{isUser ? "user" : "assistant"}</span>
+                {turn.blocked_by && (
+                  <span
+                    className="rounded border px-1 normal-case tracking-normal"
+                    data-testid={`turn-blocked-${turn.turn_index}`}
+                  >
+                    blocked by {turn.blocked_by}
+                  </span>
+                )}
                 {turn.trace_id && (
                   <Link
                     to={`/traces/${turn.trace_id}`}

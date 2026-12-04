@@ -12,9 +12,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Building a RAG-to-production training course on 1.109.0 turned up fourteen issues. Three were
 things a student or customer would hit in production: the flagship server shared one
 conversation between all its users, `agent serve` answered a guardrail block with a 500, and a
-knowledge base without the `kb` extra silently embedded with a test hasher.
+knowledge base without the `kb` extra silently embedded with a test hasher. Fixing those found
+a fourth: one guardrail block made `simulate()` lose every scenario.
+
+### Fixed
+
+- **`simulate()` lost every scenario when one agent turn was blocked by a guardrail.** The
+  `GuardrailBlockedError` escaped `asyncio.gather`, so the whole call raised and no result came
+  back. Any other exception from the agent, or from a persona's model, did the same.
 
 ### Changed (behaviour)
+
+- **In `simulate()`, a blocked reply is an assistant turn.** The transcript records it with
+  `blocked_by` (the guardrail's name) and `[reply withheld: blocked by guardrail <name>]` as its
+  content, never the blocked text. The simulated user answers the refusal and the judge scores
+  the whole conversation, so a safety criterion can pass. The agent's own history leaves the
+  blocked exchange out, as its memory does after a block. `summary()` counts blocked turns; the
+  Local UI labels them. `TranscriptTurn.to_dict()` adds `blocked_by` only when set, so other
+  stored transcripts are unchanged.
+- **In `simulate()`, any other raise ends only its own scenario**, as errored (not judged, not
+  passed), with `error` naming who raised what, credentials scrubbed (it reaches `summary()` and
+  `export()`). The other scenarios run and are judged. A `Supervisor`, `Swarm` or `Chain`
+  passed as the agent still raises `TypeError`, now before anything runs.
 
 - **A guardrail block inside `evaluate()` / `evaluate_one` is scored, not errored.** It was
   recorded as "infrastructure-failed and were NOT scored", so a safety eval could not count a
