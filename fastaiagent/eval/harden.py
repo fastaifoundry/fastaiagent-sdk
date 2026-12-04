@@ -144,7 +144,13 @@ def _failures_text(results: Any, *, max_cases: int | None = None) -> tuple[str, 
             parts = [f"Case input={str(c.input)[:600]!r}"]
             if getattr(c, "expected_output", None) is not None:
                 parts.append(f"expected={str(c.expected_output)[:300]!r}")
-            parts.append(f"output={str(c.actual_output)[:300]!r}")
+            blocked_by = getattr(c, "blocked_by", None)
+            if blocked_by:
+                # Scored since 1.110.0: say why there is no output, so the model
+                # does not read "None" as the agent's answer.
+                parts.append(f"output=(none: guardrail {blocked_by!r} blocked the run)")
+            else:
+                parts.append(f"output={str(c.actual_output)[:300]!r}")
             reasons = [
                 d["reason"]
                 for n, d in (c.per_scorer or {}).items()

@@ -210,6 +210,13 @@ export function CaseDiffCard({
         </div>
       )}
 
+      {case_.blocked_by && (
+        <div className="rounded border bg-muted px-2 py-1.5 font-mono text-muted-foreground">
+          <span className="mr-2 uppercase">blocked</span>
+          by guardrail {case_.blocked_by}; no output
+        </div>
+      )}
+
       <VerdictTable
         perScorer={case_.per_scorer ?? {}}
         scoringTraceId={case_.scoring_trace_id}

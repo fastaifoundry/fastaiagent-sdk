@@ -309,6 +309,31 @@ def _refuse_stream_rewrite(outcome: GuardrailOutcome) -> None:
     )
 
 
+def _checked_tools(tools: Sequence[Tool] | None) -> list[Tool]:
+    """``tools`` as a list, refusing anything that is not a :class:`Tool` (1.110.0).
+
+    A plain function, the usual first mistake, failed later with
+    ``AttributeError: 'function' object has no attribute 'name'``, which does
+    not say what to do.
+    """
+    out = list(tools) if tools else []
+    for i, t in enumerate(out):
+        if isinstance(t, Tool):
+            continue
+        name = getattr(t, "__name__", None)
+        if callable(t) and name:
+            raise TypeError(
+                f"tools[{i}] is a plain function {name!r}, not a Tool. Decorate it "
+                f"with @tool (from fastaiagent import tool) or wrap it: "
+                f"FunctionTool(name={name!r}, fn={name})."
+            )
+        raise TypeError(
+            f"tools[{i}] is a {type(t).__name__}, not a Tool. Pass @tool functions, "
+            "FunctionTool, RESTTool, MCPTool or another Tool subclass."
+        )
+    return out
+
+
 #: ``AgentConfig`` fields that bound a run (1.91.0).
 _RUN_LIMITS = ("timeout_seconds", "max_total_tokens", "max_cost_usd")
 #: ``AgentConfig.output_mode`` values (1.91.0, 2G).
@@ -571,7 +596,7 @@ class Agent:
                 f"Agent(llm=...) expects a fastaiagent LLMClient, got {type(llm).__name__}.{hint}"
             )
         self.llm = llm or LLMClient()
-        self.tools: list[Tool] = list(tools) if tools else []
+        self.tools: list[Tool] = _checked_tools(tools)
         self.guardrails: list[Guardrail] = list(guardrails) if guardrails else []
         self.memory = memory
         self.config = config or AgentConfig()

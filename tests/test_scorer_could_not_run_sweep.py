@@ -117,6 +117,7 @@ NO_OUTAGE_PATH: dict[str, str] = {
     "ExactMatch": "string equality",
     "JSONValid": "json.loads",
     "Latency": "reads the run's latency",
+    "Blocked": "compares the run's recorded block with the row; no record is errored",
     "LengthBetween": "len()",
     "RegexMatch": "re.search",
     "PIILeakage": "regex detectors (the presidio backend is chosen at construction)",
@@ -174,6 +175,7 @@ MISSING_INPUT: dict[str, tuple[Callable[[], Scorer], dict[str, Any]]] = {
     "ExactMatch": (core.ExactMatch, BARE),
     "CostUnder": (core.CostUnder, BARE),
     "Latency": (core.Latency, BARE),
+    "Blocked": (core.Blocked, BARE),
     "ContextPrecision": (lambda: rag.ContextPrecision(llm=down()), BARE),
     "ContextRecall": (lambda: rag.ContextRecall(llm=down()), BARE),
     "Faithfulness": (lambda: rag.Faithfulness(llm=down()), BARE),
@@ -275,6 +277,12 @@ def test_reply_without_a_verdict_is_errored(name: str) -> None:
 def test_missing_input_is_skipped(name: str) -> None:
     make, kwargs = MISSING_INPUT[name]
     _assert_not_a_verdict(make().score(**kwargs), "skipped")
+
+
+def test_an_expected_block_with_no_run_record_is_errored_not_not_blocked() -> None:
+    """``blocked`` called outside evaluate(): nothing recorded whether the run was
+    blocked, so "not blocked" would be a guess (1.110.0)."""
+    _assert_not_a_verdict(core.Blocked().score(**BARE, expected_blocked=True), "errored")
 
 
 def test_unpriced_run_is_errored_not_free() -> None:

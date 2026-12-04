@@ -70,6 +70,7 @@ def main() -> None:
         "\nTo render the topology view, register the chain with the UI server:\n"
         "    from fastaiagent.ui.server import build_app\n"
         "    app = build_app(runners=[chain])\n"
+        "    uvicorn.run(app, host='127.0.0.1', port=7843)\n"
         "Then visit http://127.0.0.1:7843/workflows/chain/research-then-summarise"
     )
 

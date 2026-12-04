@@ -242,6 +242,9 @@ async def bootstrap_demos(
             )
             for case in results.cases:
                 per = case.per_scorer or {}
+                if getattr(case, "blocked_by", None):
+                    # A blocked run gave no answer (1.110.0): nothing to demo.
+                    continue
                 if per and all(d.get("passed") for d in per.values()):
                     _add(case.input, case.actual_output)
 

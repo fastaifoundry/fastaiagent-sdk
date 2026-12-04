@@ -23,14 +23,39 @@ Every recipe in this section exposes the **same HTTP surface**, so you can switc
 |---|---|---|
 | `GET`  | `/health` | Liveness probe — returns `{"status": "ok"}` |
 | `POST` | `/run` | Synchronous run. Body: `{"input": "..."}`. Response: `{"output": "...", "latency_ms": ..., "tokens_used": ..., "trace_id": ...}` |
-| `POST` | `/run/stream` | Server-Sent Events stream of tokens. Body: `{"input": "..."}`. Each event is a JSON object with `{"type": "delta"\|"tool_call"\|"paused"\|"done", ...}` (`paused` from `fastaiagent agent serve` since 1.77.0, when the run stops for a decision) |
+| `POST` | `/run/stream` | Server-Sent Events stream of tokens. Body: `{"input": "..."}`. Each event is a JSON object with `{"type": "delta"\|"tool_call"\|"paused"\|"error"\|"done", ...}` (`paused` from `fastaiagent agent serve` since 1.77.0, when the run stops for a decision; `error` since 1.110.0, see [Status codes](#status-codes)) |
 | `POST` | `/resume` | Resume a paused run. Body: `{"execution_id": "...", "approved": true, "metadata": {}}`. Same response as `/run`. Provided by `fastaiagent agent serve` since 1.92.0; see the [CLI reference](../cli/index.md#fastaiagent-agent-serve) |
 | `POST` | `/cancel` | Stop a run in progress. Body: `{"execution_id": "..."}` (pass the same `execution_id` in the `/run` body). The `/run` request answers `status="cancelled"`. Provided by `fastaiagent agent serve` since 1.93.0 |
 
 Use this contract as a template; extend it freely for your needs. A chat endpoint needs two
 things it leaves out: the conversation so far and the user. The [FastAPI recipe](fastapi.md#conversations-and-users)
 adds both: `messages` in the body and the response, and the user passed to the agent as `context=`.
-`fastaiagent agent serve` takes `input` only.
+`fastaiagent agent serve` takes `input` only, so it cannot serve an agent whose tools or memory
+need a `RunContext` (a signed-in user, a database client). When you need that, move to the
+[FastAPI recipe](fastapi.md): it is the same contract in a file you own.
+
+`/health` is a liveness probe. `agent serve` builds the agent before it accepts a request, so
+there is no separate readiness route; a probe that must also check a database the agent uses
+belongs in your own server.
+
+### Status codes
+
+How `fastaiagent agent serve` answers a run that ends without an answer (1.110.0; each of these
+was a bare 500 before). The body names the guardrail and the trace, never the blocked content.
+
+| Status | When | Body |
+|---|---|---|
+| `200` | The run finished, paused (`status: "paused"`) or was cancelled | `RunResponse` |
+| `401` | `--auth-token` is set and the bearer token is missing or wrong | `{"detail": ...}` |
+| `413` | The body is larger than `--max-body-bytes` | `{"detail": ...}` |
+| `422` | A guardrail blocked the run | `{"error": "guardrail_blocked", "guardrail": "<name>", "trace_id": "...", "detail": ...}` |
+| `504` | The run passed `AgentConfig.timeout_seconds` | `{"error": "timeout", "detail": ...}` |
+| `500` | `max_cost_usd` could not be checked (an unpriced model) | `{"error": "run_limit_unchecked", "detail": ...}` |
+| `500` | Anything else; the exception goes to the server log, not the response | `{"detail": "Internal server error."}` |
+
+On `/run/stream` the `200` is already sent, so the same failures end the stream with an
+`{"type": "error", "error": "guardrail_blocked" | "timeout" | "run_limit_unchecked" | "internal_error", ...}`
+event instead of `done`.
 
 ## What about observability?
 

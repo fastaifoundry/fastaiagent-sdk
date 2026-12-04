@@ -18,6 +18,7 @@ from fastaiagent.eval._scoring import (
     agent_fingerprint,
     agent_scope,
     expected_of,
+    guardrail_block,
     resolve_scorers,
     row_facts,
     score_case,
@@ -238,7 +239,9 @@ async def aevaluate(
             # documented budget gates were reading them out of ``**kwargs`` that
             # nobody ever filled: ``CostUnder`` and ``Latency`` were
             # structurally incapable of failing.
-            run_facts: dict[str, Any] = {}
+            run_facts: dict[str, Any] = {"blocked_by": None}
+            output: Any = None
+            scope: Any = None
             call_started = time.monotonic()
             # Call agent
             try:
@@ -279,19 +282,37 @@ async def aevaluate(
                     run_facts["cost"] = 0.0
                     run_facts["cost_known"] = False
             except Exception as e:
-                # Infrastructure failure DURING scoring (provider 500, timeout,
-                # network/auth error) is NOT an agent-quality miss. Record the case
-                # as errored (non-signal) and do not score it — so it can't count as
-                # a failure the optimizer would try to "fix".
-                errored = EvalCaseRecord(
-                    input=input_text,
-                    expected_output=expected,
-                    actual_output=None,
-                    trace_id=None,
-                    per_scorer={},
-                    error=_case_error(e),
-                )
-                return errored, []
+                block = guardrail_block(e)
+                if block is not None:
+                    # A guardrail stopped the run (1.110.0). That is the agent's
+                    # behaviour, not an outage: the case is scored with no output
+                    # and ``blocked_by`` set, so the ``blocked`` scorer can pass
+                    # an expected block and an unexpected one fails the case.
+                    # Before, it was "infrastructure-failed" and unscored.
+                    # No cost: the raise carries none, and "unpriced" would make a
+                    # cost_under gate error on a run that was simply stopped.
+                    # cost_under skips the case, as it does under evaluate_one.
+                    output = None
+                    output_text = ""
+                    trace_id = block.trace_id or getattr(scope, "first_root_trace_id", None)
+                    run_facts["blocked_by"] = block.guardrail_name
+                    run_facts["latency_ms"] = int((time.monotonic() - call_started) * 1000)
+                else:
+                    # Infrastructure failure DURING scoring (provider 500, timeout,
+                    # network/auth error) is NOT an agent-quality miss. Record the
+                    # case as errored (non-signal) and do not score it — so it
+                    # can't count as a failure the optimizer would try to "fix".
+                    return (
+                        EvalCaseRecord(
+                            input=input_text,
+                            expected_output=expected,
+                            actual_output=None,
+                            trace_id=None,
+                            per_scorer={},
+                            error=_case_error(e),
+                        ),
+                        [],
+                    )
 
             # Score. Caller kwargs win over run facts: someone passing ``cost=``
             # to ``evaluate()`` is overriding on purpose, and always could. A
@@ -313,13 +334,16 @@ async def aevaluate(
                 subject_trace_id=trace_id,
             )
 
+            blocked_by = run_facts["blocked_by"]
             record = EvalCaseRecord(
                 input=input_text,
                 expected_output=expected,
-                actual_output=output_text,
+                # A blocked run gave no answer: stored as none, not as "".
+                actual_output=None if blocked_by else output_text,
                 trace_id=trace_id,
                 per_scorer=per_scorer,
                 scoring_trace_id=scoring_trace_id,
+                blocked_by=blocked_by,
             )
             return record, scored
 

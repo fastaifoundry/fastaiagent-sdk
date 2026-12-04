@@ -208,6 +208,15 @@ One `Memory` serves every user, each in their own compartment (see
 [Memory boundaries](../agents/memory-boundaries.md)). A request without a user gets
 no personal memory and writes none.
 
+!!! danger "Never `AgentMemory` on a server"
+    `AgentMemory(...)` is one conversation window for every run on the `Agent`
+    instance. A server shares that instance between requests, so user B's model call
+    carries user A's messages: card numbers, addresses, anything they said. Key
+    memory by user with `Memory(user_id=...)`, and take the user from a verified
+    token, not the request body. The
+    [customer-support example](https://github.com/fastaifoundry/fastaiagent-sdk/tree/main/examples/customer-support-agent)
+    tests this with two users (`tests/test_server.py`).
+
 With `Memory` attached, the server keeps the conversation, so:
 
 - **Send `messages` or keep a window, not both.** `Memory` adds the recent turns to
@@ -226,6 +235,27 @@ With `Memory` attached, the server keeps the conversation, so:
 
 - **Concurrency.** Uvicorn defaults to a single worker. For real traffic, use `uvicorn server:app --workers 4` or put it behind gunicorn: `gunicorn server:app -k uvicorn.workers.UvicornWorker -w 4`. Each worker holds its own agent instance — that's fine because LLMClient is pooled per worker.
 - **Workers and memory.** The server above keeps no state, so `--workers` is safe. With `Memory` attached, each worker holds its own recent turns; see [Let the server remember users](#let-the-server-remember-users-memory).
+- **Guardrail blocks and errors.** A blocking guardrail raises `GuardrailBlockedError`, which the server above turns into a bare 500. Answer it as a client error instead, naming the guardrail but never the blocked content, and keep exception text out of other responses (it can quote a provider's reply or a path):
+
+    ```python
+    from fastapi.responses import JSONResponse
+
+    from fastaiagent import AgentTimeoutError, GuardrailBlockedError
+
+
+    @app.exception_handler(GuardrailBlockedError)
+    async def blocked(_request, exc: GuardrailBlockedError) -> JSONResponse:
+        return JSONResponse(
+            {"error": "guardrail_blocked", "guardrail": exc.guardrail_name}, status_code=422
+        )
+
+
+    @app.exception_handler(AgentTimeoutError)
+    async def timed_out(_request, exc: AgentTimeoutError) -> JSONResponse:
+        return JSONResponse({"error": "timeout"}, status_code=504)
+    ```
+
+    `fastaiagent agent serve` does this for you; see [its status codes](index.md#status-codes).
 - **Graceful shutdown.** Uvicorn handles `SIGTERM` cleanly out of the box; Kubernetes will wait for in-flight requests to finish.
 - **Timeouts.** An agent that loops on tool calls can run for minutes. Set a per-route timeout on your ingress (nginx/ALB/Cloud Run) to something generous (`300s`) and handle the truncation server-side via a [middleware-enforced `ToolBudget`](../agents/middleware.md#toolbudgetmax_calls10-message).
 - **Observability.** Call `fa.connect(api_key=os.environ["FASTAIAGENT_API_KEY"])` inside `build_agent()` (or at module import time) and production traces land in the same dashboard you use for dev. Set `FASTAIAGENT_TARGET` to your program address (shown in the console when you create an API key) or pass `target=`; with neither, `connect()` raises.

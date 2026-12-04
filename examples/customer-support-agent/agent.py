@@ -1,12 +1,12 @@
 """
-Customer Support Agent — FastAIAgent SDK Template (v1.6.0)
+Customer Support Agent — FastAIAgent SDK Template (1.110.0)
 
-A production-shaped support agent demonstrating the v1.6.0 capability surface:
+A production-shaped support agent demonstrating:
 
   * Tools + LocalKB hybrid search (FAISS + BM25)
   * RunContext[Deps] dependency injection
   * Built-in guardrails (PII output filter, toxicity input filter)
-  * AgentMemory across REPL turns                       (v0.x)
+  * Memory, one conversation window per user            (1.110.0)
   * Middleware: ToolBudget + TrimLongMessages           (v0.x / hardened in v1.5.0)
   * PromptRegistry-backed system prompt (editable in Local UI Playground, v1.3.0)
   * SQLiteCheckpointer + interrupt()/aresume()          (v1.0)
@@ -32,7 +32,6 @@ from dotenv import load_dotenv
 load_dotenv()  # must run before SDK/local imports so env vars are available
 
 import fastaiagent as fa
-from fastaiagent.agent.memory import AgentMemory
 from fastaiagent.agent.middleware import ToolBudget, TrimLongMessages
 
 from context import Deps, create_deps
@@ -41,7 +40,7 @@ from tools import check_order_status, create_ticket, lookup_account, search_kb
 
 # ─── System Prompt (PromptRegistry-backed) ───────────────────────────────────
 # Stored in `.fastaiagent/local.db` so the prompt is editable from the Local
-# UI Playground at http://localhost:8765/playground (v1.3.0). On first run we
+# UI Playground at http://localhost:7842/playground (v1.3.0). On first run we
 # register the default; subsequent runs read the latest version.
 
 _DEFAULT_SYSTEM_PROMPT = """You are a friendly, professional customer support agent for TechCorp.
@@ -76,9 +75,14 @@ SYSTEM_PROMPT = _load_system_prompt()
 
 # ─── Agent Definition ────────────────────────────────────────────────────────
 
-# AgentMemory persists across every arun() on this Agent instance — so the REPL
-# now remembers prior turns within a session. Cleared at process exit.
-_memory = AgentMemory(max_messages=20)
+# Conversation memory, one window per user. The user comes from the run's
+# RunContext (Deps.user_email), so the REPL remembers its own turns and the HTTP
+# server in server.py keeps each caller's conversation apart.
+#
+# Do NOT use AgentMemory(...) on an agent that serves more than one user: it is
+# one window for every run on this Agent instance, so user B's model call would
+# carry user A's messages.
+_memory = fa.Memory(user_id=lambda ctx: ctx.state.user_email, window=20)
 
 # SQLiteCheckpointer enables interrupt()/aresume(). The default DB path lives
 # under `.fastaiagent/local.db` alongside traces.

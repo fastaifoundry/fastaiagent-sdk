@@ -1,11 +1,11 @@
 # Customer Support Agent
 
-A production-shaped customer support agent built with [FastAIAgent SDK](https://github.com/fastaifoundry/fastaiagent-sdk) v1.6.0. Answers questions from a knowledge base, creates support tickets with human-in-the-loop approval, enforces PII guardrails, streams responses, accepts screenshots, and ships with an evaluation suite covering both LLM-judge and RAG metrics.
+A production-shaped customer support agent built with [FastAIAgent SDK](https://github.com/fastaifoundry/fastaiagent-sdk) 1.110.0. Answers questions from a knowledge base, creates support tickets with human-in-the-loop approval, enforces PII guardrails, streams responses, accepts screenshots, and ships with an evaluation suite covering both LLM-judge and RAG metrics.
 
 **Capabilities demonstrated**
 
 - `Agent` with tools, `LocalKB`, guardrails, and `RunContext[Deps]` dependency injection
-- **Multi-turn memory** via `AgentMemory` so the REPL remembers prior turns
+- **Multi-turn memory** via `Memory(user_id=...)`: one conversation per user, so the REPL remembers prior turns and the HTTP server keeps callers apart
 - **Middleware** — `ToolBudget` + `TrimLongMessages` for cost and context-window control
 - **PromptRegistry**-backed system prompt (editable from the Local UI Playground)
 - **HITL approval** via `interrupt()` + `SQLiteCheckpointer` + `agent.aresume()` on high-impact tickets
@@ -40,7 +40,7 @@ First run takes ~10 seconds to ingest the sample knowledge base. Subsequent runs
 customer-support-agent/
 ├── README.md               # You are here
 ├── .env.example            # Environment variable template
-├── requirements.txt        # fastaiagent>=1.6.0
+├── requirements.txt        # fastaiagent>=1.110.0
 ├── agent.py                # Main agent + REPL (memory, HITL loop, middleware)
 ├── tools.py                # Tool functions (interrupt + @idempotent on create_ticket)
 ├── context.py              # RunContext deps (mock CRM/Ticket/Order clients)
@@ -62,7 +62,6 @@ customer-support-agent/
 
 ```python
 import fastaiagent as fa
-from fastaiagent.agent.memory import AgentMemory
 from fastaiagent.agent.middleware import ToolBudget, TrimLongMessages
 
 agent = fa.Agent(
@@ -71,7 +70,8 @@ agent = fa.Agent(
     system_prompt=SYSTEM_PROMPT,                        # loaded from PromptRegistry
     tools=[search_kb, create_ticket, lookup_account, check_order_status],
     guardrails=[pii_filter, toxicity_check],
-    memory=AgentMemory(max_messages=20),                # multi-turn memory
+    # One conversation window per user, keyed by the run's RunContext.
+    memory=fa.Memory(user_id=lambda ctx: ctx.state.user_email, window=20),
     middleware=[
         ToolBudget(max_calls=10),                       # cap tool invocations
         TrimLongMessages(keep_last=20),                 # trim history
@@ -192,7 +192,9 @@ async for event in agent.astream("How do I upgrade my plan?", context=ctx):
         print(event.text, end="", flush=True)
 ```
 
-`astream()` reaches parity with `arun()` for middleware, guardrails, tool calls, and checkpoint writes. Suspensions during streaming propagate as exceptions rather than returning a paused result — the main REPL uses `arun` for that reason.
+`astream()` reaches parity with `arun()` for middleware, guardrails, tool calls, and checkpoint writes. A run that pauses for approval ends the stream with a `fa.Paused` event carrying the `execution_id`; resume it with `agent.aresume(...)` as in the REPL.
+
+> **One agent, many users.** `memory=` must be keyed by user (`Memory(user_id=...)`) on any agent that serves more than one person. `AgentMemory(...)` is a single window shared by every run on the instance: user B's model call would carry user A's messages. `server.py` relies on the per-user key and takes the user from a bearer token, never from the request body.
 
 ### Multimodal — screenshots ([multimodal_demo.py](multimodal_demo.py))
 
@@ -282,7 +284,10 @@ python -m pytest tests/
 
 # Production-shape HITL deployment over HTTP (FastAPI)
 pip install fastapi uvicorn
+export SUPPORT_API_TOKENS="alice-token=alice@acme.com,bob-token=bob@startup.io"
 python server.py                     # serves http://127.0.0.1:8080
+curl -X POST http://127.0.0.1:8080/chat -H "Authorization: Bearer alice-token" \
+     -H "Content-Type: application/json" -d '{"query": "Where is order ORD-9912?"}'
 
 # Image + text
 python multimodal_demo.py path/to/screenshot.png "What does this error mean?"

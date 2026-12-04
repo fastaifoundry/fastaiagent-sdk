@@ -851,7 +851,10 @@ def test_a_split_where_every_case_errored_scores_zero_without_a_warning():
 
 def test_a_candidate_cannot_win_by_crashing_on_its_hard_cases():
     """A prompt whose hard cases a guardrail blocked scored 1.0 on what was left
-    and beat a prompt that answered every case."""
+    and beat a prompt that answered every case.
+
+    Since 1.110.0 a blocked case is scored, not errored: with an expected answer
+    it fails, so the blocks count against the candidate as plain failures."""
     from fastaiagent.guardrail import no_pii
 
     cfg = OptimizeConfig(max_iterations=1, patience=1)
@@ -879,11 +882,11 @@ def test_a_candidate_cannot_win_by_crashing_on_its_hard_cases():
     )
     points = {p.rationale: p for p in report.trajectory if p.iteration == 1}
     n = len(dev)
-    assert points["EVASIVE: city only"].errored == 2
+    assert points["EVASIVE: city only"].errored == 0
     assert points["EVASIVE: city only"].dev_score == pytest.approx((n - 2) / n, abs=1e-3)
     assert points["HONEST: city only"].dev_score == pytest.approx((n - 1) / n, abs=1e-3)
     assert report.best_candidate.system_prompt == "HONEST: city only"
-    assert "[2 errored]" in report.summary()
+    assert "errored]" not in report.summary()
 
 
 def test_a_proposer_that_cannot_run_is_reported_not_taken_for_no_improvement(caplog):

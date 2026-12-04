@@ -341,6 +341,13 @@ Exposes:
 - `POST /cancel`      — `{"execution_id": "..."}` → `{"execution_id", "cancelled": true}` (since 1.93.0). Stops a run in progress; its own `/run` request then answers `status="cancelled"`. Name the run by passing `"execution_id"` in the `/run` or `/run/stream` body. A run not in progress answers `404`.
 - `GET /openapi.json` and `/docs` — the API description (it answered `500` before 1.93.0).
 
+A run that ends without an answer gets its own status code (1.110.0; each was a
+bare `500`): a guardrail block is `422` with `{"error": "guardrail_blocked",
+"guardrail": "<name>", "trace_id": ...}`, a timeout is `504`, and any other error is
+a `500` whose exception text stays in the server log. On `/run/stream` the same
+failures end the stream with a `{"type": "error", ...}` event. The full table is in
+[Status codes](../deployment/index.md#status-codes).
+
 A `/run` whose client hangs up is cancelled within half a second (since 1.93.0;
 before, an abandoned run kept calling the model and its tools to the end). A
 `/run/stream` whose client stops reading ends `failed`, as before.

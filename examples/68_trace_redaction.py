@@ -65,12 +65,13 @@ def _show_stored_attrs(trace_id: str) -> dict:
 
 
 if __name__ == "__main__":
-    # Make the local trace.db scoped to this example (so we don't pollute
-    # the user's main ~/.fastaiagent/local.db). ``.fastaiagent-demo/`` is
+    # Keep this example's traces out of the project's ./.fastaiagent/local.db.
+    # FASTAIAGENT_LOCAL_DB is read on the first SDK call that stores something,
+    # so it must be set before the agent runs. ``.fastaiagent-demo/`` is
     # already gitignored.
     demo_root = Path(".fastaiagent-demo/redaction")
     demo_root.mkdir(parents=True, exist_ok=True)
-    os.environ["FASTAIAGENT_HOME"] = str(demo_root.resolve())
+    os.environ["FASTAIAGENT_LOCAL_DB"] = str((demo_root / "local.db").resolve())
 
     secret_response = (
         "Here is your one-time API key: sk-DEMO12345678901234567890ABCDEFGH. "

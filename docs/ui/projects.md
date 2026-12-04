@@ -53,13 +53,15 @@ SDK call that actually writes a record.
 
 ## Opt out
 
-To skip local storage entirely:
+To skip local storage entirely, turn tracing off before the first run:
 
-```python
-agent = fa.Agent(name="support", llm=llm, trace=False)
+```bash
+export FASTAIAGENT_TRACE_ENABLED=false
 ```
 
-No spans are written, no `.fastaiagent/` directory is created.
+No spans are written, no `.fastaiagent/` directory is created. (`agent.run(..., trace=False)`
+is not the same: it skips only the agent's own root span, and the model and tool
+spans are still recorded. See [Disabling Tracing](../tracing/index.md#disabling-tracing).)
 
 ## What gets stamped
 

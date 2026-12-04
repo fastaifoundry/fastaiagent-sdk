@@ -72,6 +72,7 @@ you can see how your values were read.
 | `FASTAIAGENT_UI_HOST` | `127.0.0.1` | UI bind host, used when `fastaiagent ui` is started without `--host`. Non-loopback needs `--insecure-bind`. |
 | `FASTAIAGENT_UI_PORT` | `7842` | UI bind port, used when `fastaiagent ui` is started without `--port`. |
 | `FASTAIAGENT_UI_ALLOWED_HOSTS` | loopback only | 🔒 Comma-separated extra `Host` values to accept (anti DNS-rebinding). Add your proxy hostname when fronting the UI. |
+| `FASTAIAGENT_UI_PROVIDER_ERRORS` | `detail` | 🔒 `redacted` hides a model provider's error reason in the Playground and shows only that the call failed. Use it when the UI is reachable by people who should not see provider responses. See [Playground](../ui/playground.md). |
 | `FASTAIAGENT_UI_TRUST_PROXY` | `0` | 🔒 On makes the login/LLM rate limiters trust the first `X-Forwarded-For` hop. Set **only** behind a real reverse proxy; otherwise clients could spoof it to dodge throttling. |
 
 ## Replay
