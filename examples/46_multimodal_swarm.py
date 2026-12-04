@@ -130,6 +130,7 @@ def main() -> None:
         "Swarm with build_app:\n"
         "    from fastaiagent.ui.server import build_app\n"
         "    app = build_app(runners=[swarm])\n"
+        "    uvicorn.run(app, host='127.0.0.1', port=7843)\n"
         "Then visit http://127.0.0.1:7843/workflows/swarm/claims_swarm"
     )
 

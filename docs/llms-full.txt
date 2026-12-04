@@ -1067,7 +1067,7 @@ fastaiagent.Agent(name, system_prompt=, llm=, tools=, guardrails=, memory=, conf
 - `name` is the only required parameter. There is no `model=`, `instructions=`, `max_iterations=` or `temperature=` on `Agent`. Put the model on `llm=LLMClient(...)` and the loop knobs on `config=AgentConfig(...)`. Passing an unknown keyword raises `TypeError`.
 - `system_prompt` takes a `str`, a registry `Prompt`, or a callable `(RunContext | None) -> str` (dynamic instructions, below).
 - `llm` must be an `LLMClient` (or `TestModel`/`FunctionModel`). A raw `openai.OpenAI` client raises `TypeError`; wrap it with `LLMClient(openai_client=...)`. Omitting `llm` silently builds `LLMClient()`, which is OpenAI `gpt-4o-mini` and needs `OPENAI_API_KEY`. That default is old: pick a current model yourself (for example `gpt-5-mini`) unless the user named one, and do not change a model id the user gave you or one that already runs (`SKILL.md` rule 10).
-- `tools=` takes `Tool` objects (`FunctionTool`, `RESTTool`, `MCPTool`...), not bare functions. A plain `def` in the list fails; wrap it with `@tool` or `FunctionTool` (see `tools.md`).
+- `tools=` takes `Tool` objects (`FunctionTool`, `RESTTool`, `MCPTool`...), not bare functions. A plain `def` in the list raises `TypeError` at `Agent(...)` naming the function; wrap it with `@tool` or `FunctionTool` (see `tools.md`).
 - `checkpointer=` (for example `SQLiteCheckpointer`) enables `resume`/`fork` and pausing via `interrupt()`.
 
 ## Run it
@@ -1644,12 +1644,13 @@ fastaiagent.eval.Dataset.to_jsonl(path, append=)
 ```
 
 - `agent_fn` is any callable taking the input and returning a string or an `AgentResult` (`agent.run` is the usual value). Sync callables run on a worker thread; async callables are awaited. `dataset` is a `Dataset`, a list of dicts, or a `.jsonl` / `.csv` path (anything else is read as JSONL).
-- Row keys: `input` (required), `expected_output` or `expected`, and the per-row scorer inputs `expected_trajectory`, `expected_tool_calls`, `expected_steps`, `context`, `contexts`. Other keys are ignored. Extra `**kwargs` to `evaluate()` go to every scorer for every row; a row's own value wins.
+- Row keys: `input` (required), `expected_output` or `expected`, and the per-row scorer inputs `expected_trajectory`, `expected_tool_calls`, `expected_steps`, `context`, `contexts`, `expected_blocked`. Other keys are ignored. Extra `**kwargs` to `evaluate()` go to every scorer for every row; a row's own value wins.
 - `scorers` defaults to `["exact_match"]`. Names are strings or `Scorer` instances. An unknown name, a name needing constructor arguments (`regex_match`), or two scorers with the same `name` raises `EvalError` before any agent call.
 - `persist=True` (default) writes the run to `./.fastaiagent/local.db`. Pass `persist=False` in tests and one-off scripts. The async twin is `from fastaiagent.eval.evaluate import aevaluate`.
 - An agent that raises or pauses (approval, `interrupt()`) makes the case **errored**: it is not scored and not counted as a quality failure. A scorer that raises is recorded as errored for that case; it does not abort the run.
+- A guardrail block is not an error (1.110.0): the case is scored with no output and `case.blocked_by` names the guardrail. To test guardrails, put `expected_blocked` on the row (`True`, `False`, or the guardrail name) and add the `"blocked"` scorer. Do not write an adapter that catches `GuardrailBlockedError` yourself.
 
-Every scorer verdict has an `outcome`: `passed`, `failed`, `errored` (could not run: judge outage, unparseable reply, scorer bug) or `skipped` (does not apply: no expected output, no trajectory). Rates exclude errored and skipped. Never read an errored check as a failure or as a pass.
+Every scorer verdict has an `outcome`: `passed`, `failed`, `errored` (could not run: judge outage, unparseable reply, scorer bug) or `skipped` (does not apply: no expected output, no trajectory). Rates exclude errored and skipped. Never read an errored check as a failure or as a pass. In a stored verdict dict (`case.per_scorer[name]`) read the `"outcome"` key, never `"passed"`: `passed` is `False` for skipped and errored checks too. Rows written before 1.110.0 have no `"outcome"`; `fastaiagent.eval.scorer.verdict_outcome(entry)` reads both.
 
 ```python
 from fastaiagent import Agent

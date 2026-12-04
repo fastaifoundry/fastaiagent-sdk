@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.110.0] - 2026-12-04 — What a training course found
+
+Building a RAG-to-production training course on 1.109.0 turned up fourteen issues. Three were
+things a student or customer would hit in production: the flagship server shared one
+conversation between all its users, `agent serve` answered a guardrail block with a 500, and a
+knowledge base without the `kb` extra silently embedded with a test hasher.
+
+### Changed (behaviour)
+
+- **A guardrail block inside `evaluate()` / `evaluate_one` is scored, not errored.** It was
+  recorded as "infrastructure-failed and were NOT scored", so a safety eval could not count a
+  correct block as a pass and every block raised the error rate (and could make a gate
+  invalid). The case now records `blocked_by` (the guardrail's name) and is scored with no
+  output. A case with an `expected` answer that gets blocked now **fails** instead of erroring;
+  one with nothing that applies is unscored. Stored in a new `eval_cases.blocked_by` column
+  (schema v31) and shown on the case in the Local UI. Knock-on effects: `max_error_rate`
+  no longer counts blocks; `harden()` sees a failed blocked case as a failure, labelled with
+  the guardrail; AutoLLM counts a blocked dev case as a failure instead of errored and never
+  uses one as a few-shot example; `cost_under` skips a blocked case.
+- **`fastaiagent agent serve` gives a run that ends without an answer its own status code.**
+  A guardrail block is `422` (`{"error": "guardrail_blocked", "guardrail", "trace_id"}`, never
+  the blocked content), a timeout `504`, an unpriceable `max_cost_usd` a `500` with
+  `"error": "run_limit_unchecked"`. Each was a bare `500`. Any other error is still a `500`, and
+  its text goes to the server log only. On `/run/stream` the same failures end the stream with
+  a `{"type": "error", ...}` event; the connection used to drop.
+- **`Agent(tools=[...])` refuses a plain function with a `TypeError` that says to add
+  `@tool`.** It failed later with `AttributeError: 'function' object has no attribute 'name'`.
+- **Falling back to `SimpleEmbedder` logs a warning** (once per process). With neither
+  fastembed nor an OpenAI key, `LocalKB`, semantic memory and the similarity scorer quietly
+  used a hashing embedder meant for tests.
+
+### Added
+
+- **The `blocked` scorer** and the `expected_blocked` row key (`True`, `False`, or the guardrail
+  name(s) that must block). `evaluate_one(..., expected_blocked=)` and `@case(...,
+  expected_blocked=)` for pytest. In the UI's scorer catalogue.
+- **`"outcome"` in every stored verdict dict** (`case.per_scorer[name]` and
+  `eval_cases.per_scorer`): `passed`, `failed`, `errored` or `skipped`. A reader of `passed`
+  counted a skipped check as a failure. Local only: the plane receives verdicts without it,
+  as before. Older rows: `verdict_outcome()`.
+
+### Fixed (examples and docs)
+
+- **The customer-support example leaked conversations across users.** It used `AgentMemory`, one
+  window per Agent instance, behind a server shared by every caller, so user B's model call
+  carried user A's messages. It now uses `Memory(user_id=...)`, takes the user from a bearer
+  token instead of the request body, answers a block with `422` and keeps exception text out of
+  responses. `tests/test_server.py` drives it as two users. Its README no longer says 1.6.0 or
+  that a streamed pause raises.
+- `docs/deployment/fastapi.md` warns against `AgentMemory` on a server and shows the error
+  handlers; `docs/deployment/index.md` has a status-code table and says when to move from
+  `agent serve` to your own FastAPI app.
+- `docs/ui/projects.md` showed `Agent(trace=False)`, which raises `TypeError`. And
+  `run(trace=False)` does not keep a call out of `local.db`: it skips only the agent's root
+  span. Both pages now point at `FASTAIAGENT_TRACE_ENABLED=false`, which writes nothing.
+  With it off, `result.trace_id` is `None`, not the all-zero id the page said.
+- `docs/security.md` named a storage location (`~/.fastaiagent/`) and a variable
+  (`FASTAIAGENT_HOME`) that the SDK does not use, and said `RESTTool` does not restrict
+  destinations, contradicting its own SSRF section. Example 68 set the dead variable; it now
+  sets `FASTAIAGENT_LOCAL_DB`.
+- `docs/deployment/docker.md` pinned `fastaiagent[kb]>=0.6.0`.
+- `FASTAIAGENT_UI_PROVIDER_ERRORS` is listed with the other environment variables.
+- Six examples said to visit the UI on port 7843 without saying to serve it there.
+
 ## [1.109.0] - 2026-12-01 — The skill covers the whole eval loop
 
 A check of the SDK skill against the evaluation API found that it taught one half of it well

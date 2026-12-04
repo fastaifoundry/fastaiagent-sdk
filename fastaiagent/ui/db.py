@@ -17,7 +17,7 @@ from pathlib import Path
 from fastaiagent._internal.config import get_config
 from fastaiagent._internal.storage import SQLiteHelper
 
-CURRENT_SCHEMA_VERSION = 30
+CURRENT_SCHEMA_VERSION = 31
 
 # A migration step is either a SQL string or a callable that takes the
 # ``SQLiteHelper`` and runs whatever logic it needs (e.g., gated
@@ -659,6 +659,19 @@ def _v30_keep_unconfirmed_spans(db: SQLiteHelper) -> None:
     rows = db.fetchall("SELECT name FROM sqlite_master WHERE type='table' AND name='spans'")
     if rows:
         db.execute("UPDATE spans SET synced = 2 WHERE synced = 1")
+
+
+def _v31_add_eval_case_blocked_by(db: SQLiteHelper) -> None:
+    """Record which guardrail blocked an eval case's run (1.110.0).
+
+    A guardrail block was stored as an ``error`` ("infrastructure-failed",
+    unscored), so a safety eval could not count a correct block as a pass. The
+    case is now scored and ``blocked_by`` names the guardrail. Existing rows stay
+    as they were: an old block is still an errored case.
+    """
+    rows = db.fetchall("SELECT name FROM sqlite_master WHERE type='table' AND name='eval_cases'")
+    if rows:
+        _add_column_if_missing(db, "eval_cases", "blocked_by", "TEXT")
 
 
 def _v22_add_legacy_imports(db: SQLiteHelper) -> None:
@@ -1419,6 +1432,10 @@ _MIGRATIONS: dict[int, list[_Step]] = {
     30: [
         # 1.97.0: spans the plane never confirmed are kept by ``traces prune``.
         _v30_keep_unconfirmed_spans,
+    ],
+    31: [
+        # 1.110.0: the guardrail that blocked an eval case's run.
+        _v31_add_eval_case_blocked_by,
     ],
 }
 

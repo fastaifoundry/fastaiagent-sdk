@@ -30,7 +30,29 @@ ROW_KEYS: tuple[str, ...] = (
     "expected_steps",
     "context",
     "contexts",
+    "expected_blocked",
 )
+
+
+def guardrail_block(exc: BaseException) -> Any:
+    """The :class:`~fastaiagent.GuardrailBlockedError` behind ``exc``, or ``None``.
+
+    A blocked run is the agent's own answer, not an infrastructure failure
+    (1.110.0): the case is scored, with ``blocked_by`` naming the guardrail.
+    Follows ``__cause__`` (``raise X from block``), so a block re-raised as
+    another error is still found. Not ``__context__``: an outage raised while
+    some handler dealt with a block is an outage.
+    """
+    from fastaiagent._internal.errors import GuardrailBlockedError
+
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        if isinstance(cur, GuardrailBlockedError):
+            return cur
+        seen.add(id(cur))
+        cur = cur.__cause__
+    return None
 
 
 def resolve_scorers(scorers: list[Scorer | str] | None) -> list[Scorer]:

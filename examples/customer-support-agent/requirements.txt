@@ -1,4 +1,4 @@
-fastaiagent>=1.6.0
+fastaiagent>=1.110.0
 
 # Optional — only needed for the FastAPI HITL deployment in server.py.
 # fastapi>=0.110.0

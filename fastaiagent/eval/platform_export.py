@@ -195,6 +195,11 @@ def _exportable_per_scorer(per: Any) -> Any:
     for name, entry in per.items():
         if isinstance(entry, dict) and "reason" in entry:
             entry = {**entry, "reason": exportable_reason(entry.get("reason"))}
+        if isinstance(entry, dict) and "outcome" in entry:
+            # Local only (1.110.0): ``outcome`` restates ``passed`` / ``errored``
+            # / ``skipped``, which the plane already reads, so the wire is
+            # unchanged.
+            entry = {k: v for k, v in entry.items() if k != "outcome"}
         out[name] = entry
     return out or None
 

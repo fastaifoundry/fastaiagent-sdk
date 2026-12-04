@@ -7,16 +7,17 @@ to production.
 ## Local data storage
 
 The SDK writes all trace, checkpoint, eval-run, and project data to a
-local SQLite database under `~/.fastaiagent/` by default
-(`FASTAIAGENT_HOME` overrides the location). Nothing leaves your
-machine unless you explicitly:
+local SQLite database at `./.fastaiagent/local.db`, relative to the
+working directory, by default (`FASTAIAGENT_LOCAL_DB` overrides the path;
+see [Environment variables](configuration/environment-variables.md)).
+Nothing leaves your machine unless you explicitly:
 
 * Call `fastaiagent.connect(...)` to push artifacts to the platform.
 * Register a custom OTel `SpanExporter` via
   `fastaiagent.trace.add_exporter(...)`.
 
 The local database is kept readable and writable **only by the owning OS
-user**: the SDK tightens `~/.fastaiagent/` to `0700` and `local.db` to
+user**: the SDK tightens the database's directory to `0700` and `local.db` to
 `0600` on every open, removing any group/other access (it never touches
 owner bits, and never loosens perms that are already stricter). This also
 repairs databases created by older versions that left them world-readable.
@@ -397,9 +398,10 @@ environment. Anything that is neither a true nor a false value is treated as a
 CA-bundle path, with `~` and `$VARS` expanded. Platform / control-plane
 calls always verify and cannot be disabled.
 
-`RESTTool` requests and `WebFetch`-style tools do not currently
-restrict destination IPs — if you wrap a public-internet-touching
-tool around your agent, run it under an egress proxy.
+`RESTTool`, `MCPTool` and URL media ingestion refuse private and
+internal destinations (see [SSRF posture](#ssrf-posture)). A tool you
+write yourself with its own HTTP client gets none of that: if it fetches
+URLs the model chooses, run it under an egress proxy.
 
 ## Credentials in traces and pushed definitions
 

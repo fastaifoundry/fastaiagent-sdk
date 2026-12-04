@@ -177,6 +177,11 @@ def _entries() -> tuple[CatalogEntry, ...]:
             params=(Param("max_usd", "number", default=0.1, minimum=0),),
             needs_agent=True,
         ),
+        _det(
+            "blocked",
+            "A guardrail blocked the run when the case's expected_blocked says it should.",
+            needs_agent=True,
+        ),
         _det("bleu", "BLEU overlap with the expected output.", exp),
         _det("rouge", "ROUGE overlap with the expected output.", exp),
         _det("levenshtein", "Edit-distance similarity to the expected output.", exp),

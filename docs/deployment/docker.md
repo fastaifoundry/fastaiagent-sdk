@@ -39,12 +39,17 @@ CMD exec uvicorn server:app --host 0.0.0.0 --port ${PORT}
 `requirements.txt`:
 
 ```
-fastaiagent[kb]>=0.6.0
+fastaiagent[kb]>=1.110.0
 fastapi>=0.115
 uvicorn>=0.32
 ```
 
 Adjust extras to match what your agent uses — `[openai]`, `[anthropic]`, `[qdrant]`, `[chroma]`, `[mcp]`, etc.
+
+Keep `[kb]` if the agent uses a `LocalKB` or semantic memory. Without it (and without
+`OPENAI_API_KEY`) the default embedder falls back to `SimpleEmbedder`, a hashing embedder
+for tests, and retrieval quality drops. Since 1.110.0 that fallback logs a warning at
+startup; check the container log for it after a build.
 
 ## Build and test locally
 

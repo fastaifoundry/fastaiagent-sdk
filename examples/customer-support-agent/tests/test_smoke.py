@@ -20,7 +20,7 @@ What's covered:
 What's NOT covered (by design):
   * full agent.arun loop — that's eval_suite.py's job; needs OPENAI_API_KEY
   * astream tokenization — same
-  * UI HTTP endpoints — exercised manually
+  * server.py's HTTP routes — see test_server.py (two users, auth, error bodies)
 """
 
 from __future__ import annotations

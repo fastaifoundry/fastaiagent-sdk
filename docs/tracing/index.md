@@ -571,8 +571,7 @@ export FASTAIAGENT_TRACE_ENABLED=false   # 0 / no / off all work too
 This is the **master switch**: the SDK hands out OpenTelemetry's no-op tracer,
 so no span is built, nothing is written to `local.db`, no attachment bytes are
 stored, and there is nothing to export. The Local UI and Replay go with it —
-there is no trace to read. `result.trace_id` becomes the all-zero id rather than
-raising.
+there is no trace to read. `result.trace_id` is `None` rather than raising.
 
 !!! warning "This started working in 1.67.0"
     The variable was parsed and documented from the beginning but read by
@@ -583,11 +582,14 @@ To keep local traces while stopping content from leaving the machine, use
 `FASTAIAGENT_TRACE_PAYLOADS=0` instead — see
 [Security Posture](../security.md).
 
-Or pass `trace=False` to agent/chain execution, which suppresses tracing for
-that call only:
+`trace=False` on agent/chain execution is narrower: it skips that call's own
+root span (`agent.<name>` / `chain.<name>`), for a run inside a workflow that
+already owns the root. The model and tool spans the call makes are still
+recorded, under the caller's span or as their own roots. It is not a way to
+keep a call out of `local.db`; the master switch above is.
 
 ```python
-result = agent.run("Hello", trace=False)
+result = agent.run("Hello", trace=False)  # no agent.<name> span; llm.* spans still written
 ```
 
 In code, the same switch is `fastaiagent.config.trace_enabled` — set it before

@@ -64,10 +64,21 @@ class ScorerResult(BaseModel):
         return cls(skipped=True, reason=reason, details=details or None)
 
     def stored(self) -> dict[str, Any]:
-        """The per-case record: ``{passed, score, reason}``, plus ``errored``,
-        ``skipped`` and ``details`` only when they are not at their defaults,
-        so a run with none of them stores exactly what 1.88.0 did."""
-        out: dict[str, Any] = {"passed": self.passed, "score": self.score, "reason": self.reason}
+        """The per-case record: ``{outcome, passed, score, reason}``, plus
+        ``errored``, ``skipped`` and ``details`` only when they are not at their
+        defaults.
+
+        ``outcome`` (1.110.0) is :attr:`outcome`, so a reader of the dict does
+        not have to know that ``passed: False`` also marks a check that was
+        skipped or could not run. Rows written before 1.110.0 have no
+        ``outcome``: read those with :func:`verdict_outcome`, which handles both.
+        """
+        out: dict[str, Any] = {
+            "outcome": self.outcome,
+            "passed": self.passed,
+            "score": self.score,
+            "reason": self.reason,
+        }
         if self.errored:
             out["errored"] = True
         if self.skipped:

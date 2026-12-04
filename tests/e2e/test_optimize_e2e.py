@@ -209,7 +209,10 @@ def test_optimize_persists_run_to_local_db(tmp_path, monkeypatch):
 
 def test_a_live_case_that_raises_counts_against_the_candidate():
     """A guardrail-blocked case left the score's denominator, so a candidate
-    scored only on the cases it managed to answer."""
+    scored only on the cases it managed to answer.
+
+    Since 1.110.0 a blocked case is scored (no output, ``blocked_by`` set), not
+    errored: it fails its check, so it still counts against the candidate."""
     import asyncio
 
     from fastaiagent.eval.evaluate import aevaluate
@@ -232,7 +235,10 @@ def test_a_live_case_that_raises_counts_against_the_candidate():
     correct = sum(
         1 for c in res.cases if not c.error and all(d["passed"] for d in c.per_scorer.values())
     )
-    assert cs.errored == res.errored_count >= 2  # Japan and Egypt were blocked
+    blocked_cases = [c for c in res.cases if c.blocked_by == "no_tokyo_cairo"]
+    assert len(blocked_cases) >= 2  # Japan and Egypt were blocked
+    assert all(c.per_scorer and not c.error for c in blocked_cases)
+    assert cs.errored == res.errored_count == 0
     assert cs.n == len(_CASES)
     assert cs.score == pytest.approx(correct / len(_CASES), abs=1e-3)
 

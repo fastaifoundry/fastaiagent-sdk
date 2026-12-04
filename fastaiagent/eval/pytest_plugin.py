@@ -85,6 +85,7 @@ def case(
     input: Any,
     expected: Any | None = None,
     name: str | None = None,
+    expected_blocked: bool | str | list[str] | None = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Tag a pytest function as a single fastaiagent eval case.
 
@@ -95,13 +96,21 @@ def case(
         input: Whatever you'd pass to your agent's ``run()``.
         expected: Reference answer used by scorers like ``exact_match``.
         name: Optional case name (defaults to the test function name).
+        expected_blocked: For the ``blocked`` scorer (1.110.0): ``True`` when a
+            guardrail must block the run, ``False`` when none may, or the
+            guardrail name(s) that must.
     """
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         setattr(
             fn,
             _CASE_ATTR,
-            {"input": input, "expected": expected, "name": name or fn.__name__},
+            {
+                "input": input,
+                "expected": expected,
+                "name": name or fn.__name__,
+                "expected_blocked": expected_blocked,
+            },
         )
         return fn
 
@@ -155,8 +164,10 @@ def _format_failure(case_record: EvalCaseRecord) -> str:
         f"  input:    {case_record.input!r}",
         f"  expected: {case_record.expected_output!r}",
         f"  actual:   {case_record.actual_output!r}",
-        "  scorers:",
     ]
+    if case_record.blocked_by:
+        lines.append(f"  blocked by guardrail: {case_record.blocked_by}")
+    lines.append("  scorers:")
     from fastaiagent._internal.scrub import known_credential_values, scrub_secrets
     from fastaiagent.eval.scorer import verdict_outcome
 
@@ -610,10 +621,14 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
         assert_pass: bool = True,
         case_name: str | None = None,
         persist: bool = True,
+        expected_blocked: bool | str | list[str] | None = None,
     ) -> EvalCaseRecord:
         # Resolve input / expected: explicit args > @case tag > @dataset row.
         in_text = input
         exp = expected
+        want_block = expected_blocked
+        if want_block is None and case_meta:
+            want_block = case_meta.get("expected_blocked")
         if in_text is None and case_meta:
             in_text = case_meta.get("input")
         if exp is None and case_meta:
@@ -643,20 +658,30 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
             else None
         )
         from fastaiagent._internal.scripted import scripted_model_recorder
+        from fastaiagent.eval._scoring import guardrail_block
 
         sig = inspect.signature(agent_fn)
         error: str | None = None
         output: Any = None
+        blocked_by: str | None = None
+        block_trace_id: str | None = None
         if collector is not None:
             collector.begin_case()
         try:
             with agent_scope(span_ctx), scripted_model_recorder() as answered_by_script:
                 output = agent_fn(in_text) if len(sig.parameters) >= 1 else agent_fn()
         except Exception as e:
-            # Infra failure: the agent never produced an output. Recorded as
-            # errored (unscored) so it can't masquerade as a quality miss in
-            # the aggregated run — and the test still fails loudly below.
-            error = (describe_pause(e) or str(e))[:500]
+            block = guardrail_block(e)
+            if block is not None:
+                # A guardrail stopped the run (1.110.0): the agent's behaviour,
+                # scored with no output, as in ``evaluate()``.
+                blocked_by = block.guardrail_name
+                block_trace_id = block.trace_id
+            else:
+                # Infra failure: the agent never produced an output. Recorded as
+                # errored (unscored) so it can't masquerade as a quality miss in
+                # the aggregated run — and the test still fails loudly below.
+                error = (describe_pause(e) or str(e))[:500]
         else:
             # A paused run (approval policy / interrupt()) has no output either:
             # scoring its "" graded a run that never finished as a wrong answer.
@@ -684,13 +709,25 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
                 f"fastaiagent eval case errored (infra, not scored): {error}\n  input: {in_text!r}"
             )
 
-        if hasattr(output, "output"):
+        if blocked_by is not None:
+            output_text = ""
+            trace_id = block_trace_id
+        elif hasattr(output, "output"):
             output_text = output.output
+            trace_id = getattr(output, "trace_id", None)
         else:
             output_text = str(output)
-        trace_id = getattr(output, "trace_id", None)
+            trace_id = getattr(output, "trace_id", None)
 
         from fastaiagent.eval._scoring import row_facts, score_case, trajectory_facts
+
+        facts: dict[str, Any] = {
+            "blocked_by": blocked_by,
+            **trajectory_facts(output),
+            **row_facts(eval_case),
+        }
+        if want_block is not None:
+            facts["expected_blocked"] = want_block
 
         scorer_objs = _resolve_scorers(scorers)
         # The shared guard (1.89.0): a scorer that raises is recorded as errored
@@ -703,7 +740,7 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
                 input=str(in_text),
                 output=output_text,
                 expected=exp,
-                score_kwargs={**trajectory_facts(output), **row_facts(eval_case)},
+                score_kwargs=facts,
                 span_context=span_ctx,
                 subject_trace_id=trace_id,
             )
@@ -712,10 +749,11 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
         record = EvalCaseRecord(
             input=in_text,
             expected_output=exp,
-            actual_output=output_text,
+            actual_output=None if blocked_by else output_text,
             trace_id=trace_id,
             per_scorer=per_scorer,
             scoring_trace_id=scoring_trace_id,
+            blocked_by=blocked_by,
         )
         if collector is not None:
             collector.add_case(

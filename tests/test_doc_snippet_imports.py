@@ -251,7 +251,7 @@ _UNPARSEABLE_ALLOWLIST: dict[str, str] = {
     "docs/testing/index.md:5986e4cce414": "FunctionModel() signature listing",
     "docs/internals/evaluation-system.md:4f74fd7b5845": "evaluate() signature listing",
     "docs/internals/evaluation-system.md:27fefff8a1db": "LLMJudge() signature listing",
-    "docs/evaluation/pytest.md:39b10283161d": "evaluate_one() signature listing",
+    "docs/evaluation/pytest.md:3d290ff47a0e": "evaluate_one() signature listing",
 }
 
 

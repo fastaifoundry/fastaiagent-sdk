@@ -78,4 +78,19 @@ def get_default_embedder() -> Embedder:
         return OpenAIEmbedder()
     except (ImportError, Exception):
         logger.debug("OpenAI embedder not available, falling back to SimpleEmbedder", exc_info=True)
+    # Loud since 1.110.0: an image built without the ``kb`` extra (and with no
+    # OpenAI key) quietly retrieved with a hashing embedder. Once per process.
+    global _warned_simple_fallback
+    if not _warned_simple_fallback:
+        _warned_simple_fallback = True
+        logger.warning(
+            "No real embedder is available (fastembed is not installed and the OpenAI "
+            "embedder could not be built), so SimpleEmbedder is used: a hashing "
+            "embedder for tests, NOT suitable for production retrieval or semantic "
+            "memory. Install the extra (pip install 'fastaiagent[kb]'), set "
+            "OPENAI_API_KEY, or pass embedder= explicitly."
+        )
     return SimpleEmbedder()
+
+
+_warned_simple_fallback = False

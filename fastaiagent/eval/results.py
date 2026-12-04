@@ -216,6 +216,10 @@ class EvalCaseRecord:
     error: str | None = None
     # The trace of this case's judge calls: one ``eval.score`` root (1.89.0).
     scoring_trace_id: str | None = None
+    # The guardrail that stopped this case's run (1.110.0). A block is the
+    # agent's behaviour, not an infra failure: the case IS scored (with no
+    # output), and the ``blocked`` scorer checks it against ``expected_blocked``.
+    blocked_by: str | None = None
 
 
 def _scrubbed_reason(reason: str | None) -> str | None:
@@ -425,6 +429,16 @@ class EvalResults:
                 f"{cc['case_error_count']} errored"
                 + (f" (pass_rate={rate:.0%})" if rate is not None else "")
             )
+        blocked: dict[str, int] = {}
+        for case in self.cases:
+            if case.blocked_by:
+                blocked[case.blocked_by] = blocked.get(case.blocked_by, 0) + 1
+        if blocked:
+            by = ", ".join(f"{n} by {name}" for name, n in sorted(blocked.items()))
+            lines.append(
+                f"guardrail blocks: {sum(blocked.values())}/{len(self.cases)} cases stopped by a "
+                f"guardrail ({by}); scored, with no output"
+            )
         if self.errored_count:
             lines.append(
                 f"errored: {self.errored_count}/{len(self.cases)} cases "
@@ -590,8 +604,8 @@ class EvalResults:
                     """INSERT INTO eval_cases
                        (case_id, run_id, ordinal, input, expected_output,
                         actual_output, trace_id, per_scorer, error, project_id,
-                        scoring_trace_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        scoring_trace_id, blocked_by)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         case_id,
                         run_id,
@@ -604,6 +618,7 @@ class EvalResults:
                         _without_credentials(case.error),
                         pid,
                         case.scoring_trace_id,
+                        case.blocked_by,
                     ),
                 )
                 for idx, item in enumerate(media):

@@ -504,7 +504,12 @@ function CaseRow({
           className="max-w-[200px] truncate font-mono text-xs"
           title={caseValueText(case_.actual_output, 2000)}
         >
-          {caseValueText(case_.actual_output)}
+          {case_.blocked_by ? (
+            // A blocked run has no output (1.110.0); say why instead of "—".
+            <span className="text-muted-foreground">blocked by {case_.blocked_by}</span>
+          ) : (
+            caseValueText(case_.actual_output)
+          )}
         </TableCell>
         {agentErrored && (
           <TableCell

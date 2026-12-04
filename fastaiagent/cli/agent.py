@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import importlib.util
+import logging
 import sys
 import uuid
 from pathlib import Path
@@ -63,6 +64,8 @@ except ImportError:  # pragma: no cover - pydantic is a required fastaiagent dep
     CancelRequest = None  # type: ignore[assignment, misc]
     ResumeRequest = None  # type: ignore[assignment, misc]
     RunResponse = None  # type: ignore[assignment, misc]
+
+_log = logging.getLogger(__name__)
 
 agent_app = typer.Typer(
     name="agent",
@@ -140,7 +143,12 @@ def _build_app(
             "Install with: pip install fastapi 'uvicorn[standard]'"
         ) from err
 
-    from fastaiagent._internal.errors import ChainCheckpointError
+    from fastaiagent._internal.errors import (
+        AgentTimeoutError,
+        ChainCheckpointError,
+        GuardrailBlockedError,
+        RunLimitError,
+    )
     from fastaiagent.agent.agent import Agent
     from fastaiagent.chain.chain import Chain
     from fastaiagent.chain.interrupt import AlreadyResumed, Resume
@@ -213,6 +221,48 @@ def _build_app(
 
     app.add_middleware(_LimitBody)
 
+    # How a run that ended without an answer is reported (1.110.0). Each of these
+    # was a bare 500. A body names the guardrail and the trace, never the content
+    # that was blocked; the same bodies end a stream as an ``error`` event.
+    def _run_failure(exc: BaseException) -> tuple[int, dict[str, Any]] | None:
+        from fastaiagent.eval._scoring import guardrail_block
+
+        block = guardrail_block(exc)
+        if block is not None:
+            return 422, {
+                "detail": f"Blocked by guardrail {block.guardrail_name!r}.",
+                "error": "guardrail_blocked",
+                "guardrail": block.guardrail_name,
+                "trace_id": block.trace_id,
+            }
+        if isinstance(exc, AgentTimeoutError):
+            return 504, {"detail": "The run timed out.", "error": "timeout"}
+        if isinstance(exc, RunLimitError):
+            _log.error("Run limit could not be checked: %s", exc)
+            return 500, {
+                "detail": "A run limit could not be checked; see the server log.",
+                "error": "run_limit_unchecked",
+            }
+        return None
+
+    async def _on_run_failure(request: Any, exc: Exception) -> Any:
+        known = _run_failure(exc)
+        if known is None:
+            # Anything else stays a 500 with no detail: the exception text can
+            # quote internals (paths, SQL, a provider's reply). Starlette
+            # re-raises it after this response, so the server logs it once.
+            return JSONResponse({"detail": "Internal server error."}, status_code=500)
+        code, body = known
+        return JSONResponse(body, status_code=code)
+
+    # Handlers for the error classes themselves answer and stop there. The
+    # catch-all (``Exception``) runs in Starlette's ServerErrorMiddleware, which
+    # re-raises after answering: an expected 422 would be logged as a crash. It
+    # is kept for a block another error wraps (``raise ... from``) and for the
+    # generic 500.
+    for _cls in (GuardrailBlockedError, AgentTimeoutError, RunLimitError, Exception):
+        app.add_exception_handler(_cls, _on_run_failure)
+
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
@@ -274,6 +324,23 @@ def _build_app(
             raise HTTPException(400, "Streaming is only supported for Agent targets")
 
         async def events() -> Any:
+            # The 200 is already sent when a run fails mid-stream, so the failure
+            # is the last event (1.110.0); before, the connection just dropped.
+            try:
+                async for line in _stream_lines():
+                    yield line
+            except Exception as exc:
+                known = _run_failure(exc)
+                if known is None:
+                    _log.exception("Unhandled error streaming a run")
+                    body: dict[str, Any] = {"error": "internal_error"}
+                else:
+                    body = {k: v for k, v in known[1].items() if k != "detail"}
+                yield f"data: {json.dumps({'type': 'error', **body})}\n\n"
+                return
+            yield "data: " + json.dumps({"type": "done"}) + "\n\n"
+
+        async def _stream_lines() -> Any:
             async for event in target.astream(req.input, execution_id=req.execution_id):
                 if isinstance(event, TextDelta):
                     yield f"data: {json.dumps({'type': 'delta', 'text': event.text})}\n\n"
@@ -294,7 +361,6 @@ def _build_app(
                         "context": event.context,
                     }
                     yield f"data: {json.dumps(paused, default=str)}\n\n"
-            yield "data: " + json.dumps({"type": "done"}) + "\n\n"
 
         return StreamingResponse(events(), media_type="text/event-stream")
 

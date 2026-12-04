@@ -695,6 +695,11 @@ export interface EvalCaseRow {
   /** The trace of this case's judge calls (1.89.0). */
   scoring_trace_id?: string | null;
   /**
+   * The guardrail that blocked this case's run (1.110.0). The case was still
+   * scored, with no output; the `blocked` scorer checks it was expected.
+   */
+  blocked_by?: string | null;
+  /**
    * What the case's agent run took and cost, read from its trace (1.108.0).
    * Null when the case has no trace. `cost_known` false means a model call
    * could not be priced, so `cost_usd` is a lower bound.

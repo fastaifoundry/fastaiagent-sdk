@@ -155,6 +155,7 @@ _NOT_BOOLEAN_ALLOWLIST: dict[str, str] = {
     "FASTAIAGENT_UI_HOST": "host",
     "FASTAIAGENT_UI_PORT": "port",
     "FASTAIAGENT_UI_ALLOWED_HOSTS": "comma-separated host list",
+    "FASTAIAGENT_UI_PROVIDER_ERRORS": "'detail' (default) or 'redacted'",
     "FASTAIAGENT_SERVE_TOKEN": "bearer token",
     "FASTAIAGENT_LOG_LEVEL": "log level name",
     "FASTAIAGENT_DEFAULT_TIMEOUT": "seconds",
