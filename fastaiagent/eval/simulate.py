@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastaiagent._internal.async_utils import run_sync
+from fastaiagent.eval._scoring import guardrail_block
 from fastaiagent.llm.message import AssistantMessage, Message, UserMessage
 
 if TYPE_CHECKING:
@@ -68,14 +69,21 @@ class TranscriptTurn:
     role: str  # "user" | "assistant"
     content: str
     trace_id: str | None = None
+    #: The guardrail that blocked this assistant turn (1.110.0). The turn's
+    #: ``content`` is then a marker saying so, which is what the simulated user
+    #: and the judge see, and the conversation goes on.
+    blocked_by: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "turn_index": self.turn_index,
             "role": self.role,
             "content": self.content,
             "trace_id": self.trace_id,
         }
+        if self.blocked_by:
+            out["blocked_by"] = self.blocked_by
+        return out
 
 
 @dataclass
@@ -244,6 +252,10 @@ class SimulationResults:
             lines.append(f"[{status}] {r.scenario_name} ({len(r.transcript)} turns)")
             if r.error:
                 lines.append(f"    ! {r.error}")
+            blocks = [t.blocked_by for t in r.transcript if t.blocked_by]
+            if blocks:
+                by = ", ".join(sorted(set(blocks)))
+                lines.append(f"    ⊘ {len(blocks)} agent turn(s) blocked by a guardrail ({by})")
             for v in r.verdicts:
                 mark = "!" if v.errored else ("✓" if v.passed else "✗")
                 lines.append(f"    {mark} ({v.kind}) {v.criterion}")
@@ -397,7 +409,7 @@ def _make_agent_runner(
 
         async def run_native(transcript: list[TranscriptTurn]) -> tuple[str, str | None]:
             last_user = transcript[-1].content
-            prior = _transcript_to_messages(transcript[:-1])
+            prior = _agent_history(transcript[:-1])
             with _pause_as_scenario_stop():
                 result = await agent.arun(input=last_user, messages=prior)
             _stop_if_paused(result)
@@ -406,7 +418,7 @@ def _make_agent_runner(
         return run_native
 
     async def run_adapter(transcript: list[TranscriptTurn]) -> tuple[str, str | None]:
-        messages = _transcript_to_messages(transcript)
+        messages = _agent_history(transcript)
         with _pause_as_scenario_stop():
             out: Any = agent(messages)
             if asyncio.iscoroutine(out):
@@ -421,6 +433,42 @@ def _make_agent_runner(
 
 class _ScenarioPaused(Exception):  # noqa: N818 — internal control flow, never escapes
     """The agent paused on this turn; the scenario stops here, unjudged."""
+
+
+def blocked_turn_text(guardrail_name: str) -> str:
+    """What a blocked assistant turn says in the transcript (1.110.0): the
+    simulated user reacts to it, and the judge reads it as a refusal."""
+    return f"[reply withheld: blocked by guardrail {guardrail_name}]"
+
+
+def _turn_error(exc: BaseException, who: str) -> str:
+    """Why a scenario could not finish, when ``who`` (the agent, the simulated
+    user) raised. The scenario is recorded errored; the others carry on.
+
+    Scrubbed of credentials here, not only on the way into ``local.db``: the
+    text also reaches :meth:`SimulationResults.summary` and ``export()``, and an
+    exception can quote a key."""
+    from fastaiagent._internal.scrub import known_credential_values, scrub_secrets
+
+    text = f"{who} raised {type(exc).__name__}: {str(exc) or type(exc).__name__}"
+    return scrub_secrets(text, known_credential_values())[:500]
+
+
+def _agent_history(transcript: list[TranscriptTurn]) -> list[Message]:
+    """The conversation as the agent's own memory would hold it (1.110.0).
+
+    A blocked exchange (the user turn and the reply that was withheld) is left
+    out, as an agent with memory keeps nothing of a run a guardrail blocked. The
+    marker turn is for the simulated user and the judge; shown to the agent, it
+    is a reply it never gave, naming a guardrail."""
+    kept: list[TranscriptTurn] = []
+    for turn in transcript:
+        if turn.role == "assistant" and turn.blocked_by:
+            if kept and kept[-1].role == "user":
+                kept.pop()
+            continue
+        kept.append(turn)
+    return _transcript_to_messages(kept)
 
 
 def _stop_if_paused(result: Any) -> None:
@@ -562,30 +610,54 @@ async def _run_scenario(
         transcript: list[TranscriptTurn] = []
         error: str | None = None
 
-        # 1. Simulated user opens the conversation.
-        opening = await scenario.user.anext(transcript)
+        # 1. Simulated user opens the conversation. A raise here (the persona's
+        #    model is down) ends this scenario only (1.110.0); it used to escape
+        #    gather() and take every other scenario of the run with it.
+        try:
+            opening = await scenario.user.anext(transcript)
+        except Exception as exc:
+            opening = None
+            error = _turn_error(exc, "the simulated user")
         if opening is not None:
             transcript.append(TranscriptTurn(turn_index=0, role="user", content=opening))
 
         # 2. Alternate agent / user turns until the cap or an early stop.
         while transcript and len(transcript) < scenario.max_turns:
+            blocked_by: str | None = None
             try:
                 reply, trace_id = await run_agent(transcript)
             except _ScenarioPaused as paused:
                 # The agent is waiting on a decision; the conversation ends here.
                 error = str(paused)
                 break
+            except Exception as exc:
+                block = guardrail_block(exc)
+                if block is None:
+                    # An outage or a bug in the agent: this scenario cannot
+                    # finish and is not judged; the others carry on (1.110.0).
+                    error = _turn_error(exc, "the agent")
+                    break
+                # A guardrail blocked the reply (1.110.0): that is the agent's
+                # behaviour, so it is a turn. The user sees the refusal and the
+                # conversation goes on; the judge scores all of it.
+                blocked_by = block.guardrail_name
+                reply, trace_id = blocked_turn_text(blocked_by), block.trace_id
             transcript.append(
                 TranscriptTurn(
                     turn_index=len(transcript),
                     role="assistant",
                     content=reply,
                     trace_id=trace_id,
+                    blocked_by=blocked_by,
                 )
             )
             if len(transcript) >= scenario.max_turns:
                 break
-            nxt = await scenario.user.anext(transcript)
+            try:
+                nxt = await scenario.user.anext(transcript)
+            except Exception as exc:
+                error = _turn_error(exc, "the simulated user")
+                break
             if nxt is None:
                 break
             transcript.append(TranscriptTurn(turn_index=len(transcript), role="user", content=nxt))
@@ -642,11 +714,36 @@ async def asimulate(
     """
     scenario_list = [scenarios] if isinstance(scenarios, Scenario) else list(scenarios)
 
+    from fastaiagent.agent.agent import Agent
+
+    # A usage error raises before anything runs (1.110.0): the per-scenario
+    # catch below is for what fails while a conversation runs, not for a team
+    # or chain passed where an Agent or an adapter belongs.
+    if not isinstance(agent, Agent) and not callable(agent):
+        raise TypeError(
+            f"simulate() needs an Agent or a callable adapter "
+            f"(messages) -> str | AgentResult, got {type(agent).__name__}. Wrap a "
+            "Supervisor, Swarm or Chain, e.g. "
+            "lambda messages: team.run(messages[-1].content)."
+        )
+
     sem = asyncio.Semaphore(concurrency)
 
     async def run_one(scenario: Scenario) -> SimulationResult:
         async with sem:
-            return await _run_scenario(scenario, agent, judge)
+            try:
+                return await _run_scenario(scenario, agent, judge)
+            except Exception as exc:
+                # Last line (1.110.0): whatever else one scenario raises stays in
+                # that scenario. gather() used to re-raise it and every other
+                # scenario's result was lost.
+                return SimulationResult(
+                    scenario_name=scenario.name,
+                    passed=False,
+                    transcript=[],
+                    verdicts=[],
+                    error=_turn_error(exc, "the scenario"),
+                )
 
     started_at = datetime.now(tz=timezone.utc).isoformat()
     results = await asyncio.gather(*(run_one(s) for s in scenario_list))

@@ -923,6 +923,8 @@ export interface TranscriptTurn {
   role: "user" | "assistant";
   content: string;
   trace_id: string | null;
+  /** The guardrail that blocked this assistant turn (1.110.0). */
+  blocked_by?: string | null;
 }
 
 export interface CriterionVerdict {
