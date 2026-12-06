@@ -28,6 +28,7 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from fastaiagent._internal.errors import LLMProviderError
+from fastaiagent._internal.scrub import RedactedHeaders
 from fastaiagent.llm.client import _augment_system_for_response_format
 from fastaiagent.llm.message import Message, MessageRole, ToolCall
 from fastaiagent.llm.stream import (
@@ -391,7 +392,6 @@ def _build_request(
     parameter (1.89.0): a URL is written to logs — httpx's own INFO line
     ``HTTP Request: POST …`` included — and into connection-error messages.
     """
-    api_key = _api_key(client)
     system_text, contents = _convert_messages(messages)
 
     response_format = kwargs.get("response_format")
@@ -450,7 +450,12 @@ def _build_request(
     method = "streamGenerateContent" if stream else "generateContent"
     suffix = "?alt=sse" if stream else ""
     url = f"{_base_url(client)}/models/{client.model}:{method}{suffix}"
-    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+    # The key is never a variable of this frame, and the headers hide it in their
+    # repr (1.111.0): the frame that raises on a failed call holds them, and a
+    # 402's pytest traceback printed the key.
+    headers = RedactedHeaders(
+        {"Content-Type": "application/json", "x-goog-api-key": _api_key(client)}
+    )
     client._apply_extras(body, headers, kwargs)  # extra_body / extra_headers (1.91.0)
     return url, body, headers
 

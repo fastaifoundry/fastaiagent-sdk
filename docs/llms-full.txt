@@ -41,8 +41,10 @@ Each is a mistake assistants make today.
    tool and reusing its recorded output; the SDK's own `rerun()` blocks tools you did not supply
    or allow (`references/tools.md`).
 7. **Never put a key in code.** Read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `FASTAIAGENT_API_KEY`
-   and the rest from the environment. Never print or log one. If a key is not in the environment,
-   ask the user how to load it; do not search their home directory or other projects for one.
+   and the rest from the environment. Never print or log one. When a key seems missing, check
+   first (`bool(os.environ.get("OPENAI_API_KEY"))`, never the value): if it is set, say so and
+   write it nowhere. If it is not, ask the user how to load it; do not search their home directory
+   or other projects for one.
 8. **Write an offline test next to every agent** with `fastaiagent.testing.TestModel`
    (see `references/testing.md`). A test that needs a live model key is marked and skipped
    without one.
@@ -52,8 +54,12 @@ Each is a mistake assistants make today.
     with the project's own interpreter (for example `.venv/bin/python
     .agents/skills/fastaiagent-sdk/scripts/check_imports.py desk/agent.py`); it works from the
     project root. Use that interpreter for every command, not a bare `python`, which can be a
-    different Python without the SDK; never report "not installed" from a bare `python`. It resolves every `fastaiagent` import and attribute against the installed SDK
-    and flags removed names. Then run your offline test. Then, if the user's model key is in the
+    different Python without the SDK; never report "not installed" from a bare `python`. Against the
+    installed SDK it checks imports and attributes, keyword arguments (`AgentConfig(max_steps=6)` is
+    an error), methods on SDK objects you built in the same file, removed names and values, and plain
+    functions in `tools=[...]`; it warns on a tool without `replay_class`, a key in the file and a
+    `connect()` without a target. Fix every error; it cannot see values decided at run time, so
+    "0 errors" means the names exist, not that the code works. Then run your offline test. Then, if the user's model key is in the
     environment, run the real entry point once and read what it prints. Offline tests use scripted
     models, so they cannot see a wrong model id, a missing key or a dead server. **Never "fix" a
     model id or an address you have not tried:** a failing real run is evidence, your belief is
@@ -73,7 +79,9 @@ Each is a mistake assistants make today.
 | More than one agent: `Supervisor` + `Worker`, `Swarm`, `Chain` | `references/teams.md` |
 | Safety checks on input, output or tool calls | `references/guardrails.md` |
 | Measuring quality: `evaluate`, scorers, the pytest plugin, gates | `references/evals.md` |
-| Testing a conversation (`simulate`), generating scenarios, suggested fixes (`harden`), `Scorecard`, repeated runs | `references/simulation.md` |
+| Testing a conversation (`simulate`), generating scenarios, suggested fixes (`harden`), improving a prompt automatically (`optimize`, "AutoLLM"), `Scorecard`, repeated runs | `references/simulation.md` |
+| Answering from documents (RAG): `LocalKB`, `PlatformKB`, embedders, a KB as a tool | `references/knowledge.md` |
+| Serving an agent over HTTP (`fastaiagent agent serve`, FastAPI), status codes, per-user memory behind a server | `references/serving.md` |
 | Connecting to a platform: what it supplies (guardrail rules, prompts, datasets, judges, knowledge bases) and receives (traces, eval verdicts), the connected-agent checklist, push, the runner, the CLI | `references/platform.md` |
 | Guardrails authored on the platform | `references/guardrails.md`, "Plane-authored rules" |
 | Eval datasets, judges and verdicts on the platform | `references/evals.md`, "With a platform" |
@@ -117,7 +125,9 @@ For a real run, pass `llm=LLMClient(provider=..., model=...)` with the key in th
 ## Starting a new project
 
 A project that only has agents and tests is not finished: tests must run with plain `pytest`, and
-something must actually start the agent.
+something must actually start the agent. Check the first with the project's `pytest` script
+(`.venv/bin/pytest`), not `python -m pytest`, which puts the project folder on the import path and
+passes even when `pytest.ini` is missing.
 
 ```text
 my_app/
@@ -187,12 +197,25 @@ works.
 
 # What older answers get wrong
 
-Read this when your memory of the SDK predates 1.109.0, or when code or advice you recall fails: each row is something that was removed, renamed or changed in meaning between 1.40 and 1.109.0. Purely additive features are left out.
+Read this when your memory of the SDK predates 1.111.0, or when code or advice you recall fails: each row is something that was removed, renamed or changed in meaning between 1.40 and 1.111.0. Purely additive features are left out.
 
 Rule of thumb: if an answer from memory imports a framework adapter, calls `connect()` with only a key, or waits for an approval inside `arun()`, it is out of date.
 
 | Old (what you may remember) | Now | Since |
 |---|---|---|
+| `AgentConfig(max_steps=6)` / `AgentConfig(max_cost=0.05)` is accepted (and ignored: the run had no limit) | An unknown field raises `ValidationError`. The fields are `max_iterations`, `timeout_seconds`, `max_total_tokens`, `max_cost_usd` ... (`agents.md`). `Agent.from_dict` drops a payload's unknown config keys with a warning. | 1.111.0 |
+| `LLMClient(...)` takes any extra keyword (a typo such as `modle=` was silently dropped) | An unknown keyword raises `TypeError`; Bedrock's `region=` is a named parameter. | 1.111.0 |
+| `LLMClient(provider="anthropic")` with no `model=` builds (with the OpenAI id `gpt-4o-mini`) and fails at the first call | `anthropic`, `bedrock` and `ollama` raise `ValueError` at construction; pass `model=`. `azure` / `custom` keep the `gpt-4o-mini` fallback. | 1.111.0 |
+| `MaxIterationsError`, `ToolExecutionError`, `ChainCycleError`, `LLMProviderError` ... import from `fastaiagent._internal.errors` | Every SDK exception imports from `fastaiagent` (`from fastaiagent import MaxIterationsError`). The old path still works. | 1.111.0 |
+| `from fastaiagent.chain import node` (or `interrupt`, `idempotent`) gives a module: `@node(...)` raises `TypeError: 'module' object is not callable` | It works; `from fastaiagent import node` works on every version. | 1.111.0 |
+| `RegexMatch`, `LengthBetween`, `Latency`, `CostUnder` import from `fastaiagent.eval.builtins` only | Also from `fastaiagent.eval`. | 1.111.0 |
+| A replay fork's `modify_config(model="...")` changes the model | It never did (the key was dropped). It now raises `TypeError`: `modify_config` takes `AgentConfig` fields only. | 1.111.0 |
+| The `simulate()` judge sees only the replies, so a criterion about tool use is judged from the wording | The judge also reads each turn's tool calls (`TranscriptTurn.tool_calls`); the same criteria can give a different verdict. | 1.111.0 |
+| `chain.connect(a, b, condition=..., max_iterations=N)`: the loop runs to its cap and raises whatever the condition says | A loop edge goes back only while its `condition=` holds, then the chain takes the source's other edges. | 1.111.0 |
+| A guardrail block inside `evaluate()` is "infrastructure-failed and NOT scored" (errored) | It is scored: the case records `blocked_by`; a case with an `expected` answer that is blocked fails; `blocked` scorer with `expected_blocked=` checks that a block happened. Blocks no longer count towards `max_error_rate`. | 1.110.0 |
+| `simulate()` raises (and returns nothing) when one agent turn is blocked by a guardrail or raises | A blocked reply is an assistant turn with `blocked_by`, and the judge scores the conversation; any other raise ends only its own scenario, as errored. | 1.110.0 |
+| `fastaiagent agent serve` answers every failed run with a bare `500` | Guardrail block `422` (`{"error": "guardrail_blocked", ...}`, never the blocked text), timeout `504`, unpriceable `max_cost_usd` `500` with `"error": "run_limit_unchecked"`. | 1.110.0 |
+| `Agent(tools=[my_function])` fails later with `AttributeError: 'function' object has no attribute 'name'` | Raises `TypeError` at `Agent(...)`, naming the function: decorate it with `@tool` or wrap it in `FunctionTool`. | 1.110.0 |
 | `harden()` on a `simulate()` run counts a scenario that was not judged (judge outage, paused agent) as a failure and asks the model to fix it | It is left out of the analysis and of `failure_count`, and counted in `report.not_judged`; with nothing judged, no model is called and the summary says "Nothing was analysed" | 1.109.0 |
 | A chain edge that goes back without `max_iterations` / `exit_condition` is skipped and the run "completes" | The run raises `ChainError` (`form a loop through ordinary edges`) before any node runs. Mark the back edge with `max_iterations=N`. | 1.106.0 |
 | `chain.resume()` restarts at the node after the last checkpoint in graph order; a resumed loop's count starts at zero | It carries on where the run was: the same branch, a sibling that was still waiting, the same loop pass and count. A chain whose nodes or edges changed since the run raises `ChainResumeError`. `fork` changes apply at the fork point, so they can change its branch. | 1.106.0 |
@@ -270,7 +293,7 @@ fastaiagent.FunctionTool(name, fn=, description=, parameters=, replay_class=, va
 - `validate_args=True` (default) coerces the model's arguments to your hints (`"21"` becomes `21`). Invalid arguments return an error `ToolResult` the model sees; the function is not called.
 - `async def` tools are supported. A sync tool with `timeout=` runs in a worker thread: on timeout the agent moves on, but the thread cannot be killed and finishes in the background.
 - `timeout=` (seconds, must be > 0), `max_retries=` (>= 0) with exponential backoff `retry_delay * 2**attempt`, `output_type=` (validates/coerces the return value; a mismatch becomes an error result). Invalid values raise `ValueError` at construction. Only set `max_retries` on tools that are safe to repeat.
-- A tool that raises does not abort the run: after retries the agent loop hands the model `Error: Tool '<name>' failed: ...`. Calling `.execute()` yourself raises `ToolExecutionError` (`fastaiagent._internal.errors`).
+- A tool that raises does not abort the run: after retries the agent loop hands the model `Error: Tool '<name>' failed: ...`. Calling `.execute()` yourself raises `ToolExecutionError` (`from fastaiagent import ToolExecutionError`).
 - `ToolResult(output=, error=, metadata=)`: `.success` is `error is None`. A custom tool may return `ToolResult(error="...")` instead of raising.
 - Tool names must be unique inside one agent (middleware tools included, `ValueError`), and `final_result` is reserved when `output_mode="tool"`.
 
@@ -421,7 +444,7 @@ def build_agent() -> Agent:
         replay_class="read_only",  # true only because this server's tools only read
         timeout=30,
     )
-    return Agent(name="files", llm=LLMClient(provider="openai", model="gpt-4o-mini"), tools=tools)
+    return Agent(name="files", llm=LLMClient(provider="openai", model="gpt-5-mini"), tools=tools)
 ```
 
 **An MCP server is optional infrastructure.** `from_server` connects when it is called, so an agent
@@ -655,7 +678,7 @@ def build_agent(llm=None) -> Agent:
     return Agent(
         name="support",
         system_prompt="You are a support agent.",
-        llm=llm or LLMClient(provider="openai", model="gpt-4o-mini"),
+        llm=llm or LLMClient(provider="openai", model="gpt-5-mini"),
     )
 
 def test_support_agent():
@@ -791,11 +814,11 @@ needs_openai = pytest.mark.skipif(
 def test_real_model_answers():
     from fastaiagent import Agent, LLMClient
 
-    agent = Agent(name="real", llm=LLMClient(provider="openai", model="gpt-4o-mini"))
+    agent = Agent(name="real", llm=LLMClient(provider="openai", model="gpt-5-mini"))
     assert agent.run("Reply with the single word: pong").output.strip()
 ```
 
-Register the marker (`markers = ["e2e: needs a real model key"]` under `[tool.pytest.ini_options]`) so `pytest -m "not e2e"` is clean. A skipped test is not a check: report skips explicitly instead of counting them as passes.
+Register the marker so `pytest -m "not e2e"` is clean, in the one config file pytest reads: with a `pytest.ini` (the layout in `SKILL.md`), add `markers = e2e: needs a real model key` under `[pytest]`; pytest ignores `[tool.pytest.ini_options]` in `pyproject.toml` whenever a `pytest.ini` exists. Only without a `pytest.ini` use `markers = ["e2e: needs a real model key"]` under `[tool.pytest.ini_options]`. A skipped test is not a check: report skips explicitly instead of counting them as passes.
 
 ## What not to do
 
@@ -974,6 +997,7 @@ fastaiagent.Chain.cancel(execution_id)
 ```
 
 - Node type is inferred: `agent=` -> agent node, `tool=` or `node=` -> tool node. Others need `type=NodeType.<condition|transformer|parallel|hitl|start|end>` (import `NodeType` from `fastaiagent.chain`).
+- Import the functions `node`, `interrupt` and `idempotent` from `fastaiagent` (`from fastaiagent import node, interrupt, idempotent`). Before 1.111.0, `from fastaiagent.chain import node` gave a *module* of that name, so `@node(...)` failed with `TypeError: 'module' object is not callable`; since 1.111.0 that import works too, but the top-level one works on every version.
 - **What an agent node is given.** By default, the chain's input (the state at the start of the pass, as text), NOT the previous node's output: in `draft -> review` with no `input=`, `review` is handed the original message, never the draft. When an agent should work on an earlier node's output, pass `input=` (1.105.0), a template: `chain.add_node("review", agent=reviewer, input="Review this draft:\n{{node_results.draft.output}}")`. It can read `{{node_results.<node>.output}}`, `{{state.<key>}}` and `{{input.<key>}}`, and is re-rendered on every loop pass. Use it only on the nodes that need it; an agent that answers the user's request keeps the default. An input that renders empty raises `ChainError` before the agent is called; `validate()` reports a misspelled node name. Tool nodes read earlier results with `input_mapping=`, transformers with `template=`; `input=` is for agent nodes only.
 - A node with nothing to run FAILS the run (`ChainError`) and `validate()` reports it. Do call `chain.validate()` (returns a list of error strings; `[]` is valid) before running.
 - `Chain` checkpoints by default (`checkpoint_enabled=True`) into a local SQLite store. Do pass `checkpoint_enabled=False` in unit tests so nothing is written.
@@ -1019,12 +1043,22 @@ assert typed.execute({"text": "hi"}).final_state["shouted"] == "HI"
   `input="{{node_results.draft.output}}"` (a model's judgement).
   `chain.connect("check", "draft", max_iterations=3, exit_condition="{{node_results.check.output}} startswith PASS")`.
   The loop body runs at most `max_iterations` times (10 when only `exit_condition` is given), then
-  raises `ChainCycleError` (`fastaiagent._internal.errors`). On a second pass the drafting agent's
+  raises `ChainCycleError` (`from fastaiagent import ChainCycleError`). On a second pass the drafting agent's
   input holds the check's last output, so have the check return what to fix and tell the agent in
   its system prompt to follow it. A node after the loop (`chain.connect("check", "publish")`) runs
   once, after the last pass. Chain middleware applies on every pass. Working example:
-  `examples/02_chain_with_cycles.py` in the SDK repository. Do NOT write your own attempt counter or cap middleware: the edge is the cap (it
+  <https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/examples/02_chain_with_cycles.py>; the
+  guide is <https://docs.fastaiagent.net/chains/cyclic-workflows/>. Do NOT write cap middleware: the edge is the cap (it
   was not enforced before 1.105.0, when a loop that never exited ran about 980 passes).
+- At the cap the run raises `ChainCycleError`, which carries no draft. When the run should go
+  on after N failed tries instead (escalate, keep the last draft), count the tries in a node
+  and say on the edge back when to go back; `max_iterations` stays as the backstop:
+  `@node(output_key="tries") def count_try(tries: str = "") -> int: return int(tries or 0) + 1`
+  (`{{state.tries}}` renders `""` before the first count), then
+  `chain.connect("check", "count", condition="{{node_results.check.output}} startswith FAIL")`,
+  `chain.connect("count", "draft", condition="{{state.tries}} < 3", max_iterations=10)` and
+  `chain.connect("count", "escalate")`, taken when the edge back is not. A loop edge's
+  `condition=` is read since 1.111.0; before, it was ignored and such a loop ran to its cap.
 - Exit and routing conditions are templates: `{{state.quality}} >= 0.8`, never the bare
   `quality >= 0.8`, which compares the literal word and is never true. An edge that goes back
   with neither `max_iterations` nor `exit_condition` is not a loop: `validate()` reports it, and
@@ -1034,7 +1068,7 @@ assert typed.execute({"text": "hi"}).final_state["shouted"] == "HI"
   pass still stops at `max_iterations`. Don't add your own pass counter in state for this.
 - Decision node (needs a Decisions endpoint at run time): `chain.add_node("triage", type=NodeType.condition, decision=Choice(instructions=..., options={...}))` with `from fastaiagent.llm import Choice`, then one `connect(..., label=<option>)` per option plus an unlabelled default edge (taken on refusal or low confidence). Its `llm=` takes shareable kwargs only; an `api_key` raises at `add_node`.
 - Approval: inside any node call `interrupt(reason, context)` (`from fastaiagent import interrupt, Resume`); `execute` returns `status="paused"`, and later `await chain.resume(execution_id, resume_value=Resume(approved=True))`. Pass your own `execution_id=` to `aexecute` so you can find it. `NodeType.hitl` with `hitl_handler=` is the blocking, in-process variant. A rejected gate gives `status="rejected"` and stops the chain.
-- Resume carries on where the run was (1.106.0): the same branch, a sibling branch that was still waiting, the same loop pass. Nodes the run finished are not run again; the node that paused or failed is, so make side-effecting nodes idempotent (`@idempotent`, see `docs/chains/idempotency.md` in the repo). Resume with the same chain definition: if its nodes or edges changed, `resume` raises `ChainResumeError`.
+- Resume carries on where the run was (1.106.0): the same branch, a sibling branch that was still waiting, the same loop pass. Nodes the run finished are not run again; the node that paused or failed is, so make side-effecting nodes idempotent (`@idempotent`, see <https://docs.fastaiagent.net/chains/idempotency/>). Resume with the same chain definition: if its nodes or edges changed, `resume` raises `ChainResumeError` (`from fastaiagent import ChainResumeError`).
 - `chain.fork(execution_id, checkpoint_id=..., modified_state={...})` branches a new run from a step; the changes are the state at that step, so a condition reading them can send the fork down the other branch.
 
 ## Testing teams offline
@@ -1167,11 +1201,13 @@ fastaiagent.testing.FunctionModel(fn, model=, delay_ms=, decide_fn=)
 ## LLMClient
 
 ```signature
-fastaiagent.LLMClient(provider=, model=, api_key=, base_url=, temperature=, max_tokens=, max_retries=, fallbacks=, reasoning=, cache=, api=, openai_client=, extra_body=, extra_headers=, **kwargs)
+fastaiagent.LLMClient(provider=, model=, api_key=, base_url=, temperature=, max_tokens=, max_retries=, fallbacks=, reasoning=, cache=, api=, openai_client=, extra_body=, extra_headers=, region=)
 ```
 
+- An unknown keyword raises `TypeError` (since 1.111.0; before, `LLMClient(modle="gpt-5-mini")` silently ran the default model). `region=` is the AWS region of a `bedrock` client (default `us-east-1`).
 - `provider` defaults to `"openai"`. Built in: `openai`, `anthropic`, `ollama`, `azure`, `bedrock`, `custom`. Presets (key read from the provider's own env var): `gemini`, `groq`, `openrouter`, `deepseek`, `together`, `fireworks`, `perplexity`, `mistral`, `lmstudio`, `vllm`, `sambanova`, `cerebras`.
-- Always pass `model=` for every provider except `openai` and the presets: the built-ins `anthropic`, `ollama`, `azure`, `bedrock`, `custom` fall back to the OpenAI id `gpt-4o-mini`, which they cannot serve.
+- Always pass `model=` for every provider except `openai` and the presets. `anthropic`, `bedrock` and `ollama` raise `ValueError` without one (since 1.111.0; before, they were built with the OpenAI id `gpt-4o-mini` and failed at the first call). `azure` and `custom` still fall back to `gpt-4o-mini`: pass the deployment or model name your endpoint serves.
+- Any server that speaks the OpenAI Chat Completions API works as `LLMClient(provider="custom", base_url="https://.../v1", model=...)` (key from `OPENAI_API_KEY` or the user's environment).
 - Never hard-code `api_key=`. Leave it unset and export the provider's env var (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`...). A missing key raises `LLMProviderError` at the first call, not at construction.
 - `max_retries=0` is the default: transient provider errors are not retried unless you set it. `fallbacks=[LLMClient(...)]` are tried in order after a failure.
 - `api="responses"` selects OpenAI's Responses API and is valid only for `openai`/`azure`/`custom`; other providers raise `ValueError`.
@@ -1185,7 +1221,8 @@ fastaiagent.AgentConfig(max_iterations=, tool_choice=, temperature=, max_tokens=
 ```
 
 - All fields are keyword-only. Range checks raise a pydantic `ValidationError`: `max_iterations` 1-100 (default 10), `output_retries` 0-5 (default 2), `guardrail_retries` 0-5 (default 1), `max_parallel_tools` 1-64 (default 4).
-- Exceeding `max_iterations` raises `fastaiagent._internal.errors.MaxIterationsError` (not exported at the top level). Raise the limit or fix the loop; do not catch-and-ignore.
+- An unknown field raises `ValidationError` too (since 1.111.0). Before, `AgentConfig(max_steps=6)` or `AgentConfig(max_cost=0.05)` was accepted and ignored, so the run had no limit: on an older SDK, check the spelling against the signature above.
+- Exceeding `max_iterations` raises `MaxIterationsError` (`from fastaiagent import MaxIterationsError`). Raise the limit or fix the loop; do not catch-and-ignore.
 - `tool_choice` is `auto|required|none`. `required` forces only the first turn (so the loop can still answer); `none` applies to every turn. Any other value raises.
 - `temperature`/`max_tokens` here go on every model call of the run and override the client's own values.
 - `parallel_tools=True` runs one turn's tool calls concurrently, but falls back to sequential when a checkpointer, middleware or managed governance is active. Do not rely on it alongside middleware.
@@ -1201,6 +1238,7 @@ fastaiagent.AgentConfig(max_iterations=, tool_choice=, temperature=, max_tokens=
 - Read `result.parsed`, not `json.loads(result.output)`. On a parse or validation failure the agent re-asks up to `output_retries` times; if it still fails, `parsed` is `None` and `output` holds the raw text. It does not raise. Always check `result.parsed is not None`. Prefer this to hand-written `response_format=`, which returns raw JSON with no parsing or retry.
 - `AgentConfig(output_mode=...)` is `auto` (default), `native`, `tool` or `prompt`. Use `"tool"` for an agent that calls tools and must still return a typed answer; it adds a reserved tool named `final_result`, so no tool of yours may use that name (`ValueError`).
 - `astream` also yields `PartialOutput(data=...)` while the answer forms; `data` is unvalidated.
+- Only `run`/`arun` re-ask. Streaming does not: `stream()` returns an `AgentResult` whose `parsed` is `None` when the first reply does not validate, and `astream` returns no result at all. With `astream`, the last `PartialOutput.data` is the whole reply: validate it yourself (second example). Use `run`/`arun` when you need the re-asks more than the live text.
 
 ```python
 import json
@@ -1223,6 +1261,39 @@ assert result.parsed is not None and result.parsed.age == 30
 
 bad = Agent(name="x", llm=TestModel(response="not json")).run("Alice", output_type=Person)
 assert bad.parsed is None and bad.output == "not json"  # no exception
+```
+
+```python
+import asyncio
+import json
+
+from pydantic import BaseModel, ValidationError
+
+from fastaiagent import Agent, PartialOutput
+from fastaiagent.testing import TestModel
+
+
+class Reply(BaseModel):
+    answer: str
+    confidence: float
+
+
+llm = TestModel(response=json.dumps({"answer": "Shipped", "confidence": 0.9}))
+agent = Agent(name="desk", llm=llm, output_type=Reply)
+
+
+async def stream_reply(question: str) -> Reply | None:
+    data = None
+    async for event in agent.astream(question):
+        if isinstance(event, PartialOutput):
+            data = event.data  # show it as it forms; it is not validated
+    try:
+        return Reply.model_validate(data)  # astream validates nothing and never re-asks
+    except ValidationError:
+        return None
+
+
+assert asyncio.run(stream_reply("Where is A1001?")) == Reply(answer="Shipped", confidence=0.9)
 ```
 
 ## Dynamic instructions
@@ -1317,7 +1388,7 @@ assert result.stop_reason == "tool_budget"
 
 ## Memory (brief)
 
-`Agent(memory=...)` takes any object with `get_context(query, max_messages)` and `add(message)`. Use `Memory(...)` (recommended; keyword-only: `location`, `user_id`, `agent_id`, `window`, `learn`, `summarize`, `recall`, `semantic`, `embedder`, `max_users`...) for a durable per-user store plus a conversation window; `AgentMemory(max_messages=)` is a plain sliding window; `ComposableMemory` mixes blocks. `Memory()` defaults to a local SQLite store. For many users, pass `user_id=lambda ctx: ...` and always call with `context=RunContext(...)`: a run whose resolver returns nothing gets no conversation memory (it is not shared with other users). `learn=llm` extracts durable facts from user messages only. The full surface (tiers, summaries, recall) is in the repo's `docs/agents/memory.md`; read it before using anything beyond the snippet.
+`Agent(memory=...)` takes any object with `get_context(query, max_messages)` and `add(message)`. Use `Memory(...)` (recommended; keyword-only: `location`, `user_id`, `agent_id`, `window`, `learn`, `summarize`, `recall`, `semantic`, `embedder`, `max_users`...) for a durable per-user store plus a conversation window; `AgentMemory(max_messages=)` is a plain sliding window; `ComposableMemory` mixes blocks. `Memory()` defaults to a local SQLite store. For many users, pass `user_id=lambda ctx: ...` and always call with `context=RunContext(...)`: a run whose resolver returns nothing gets no conversation memory (it is not shared with other users). `learn=llm` extracts durable facts from user messages only. The full surface (tiers, summaries, recall) is at <https://docs.fastaiagent.net/agents/memory/>; read it before using anything beyond the snippet. Behind a server, see `serving.md`.
 
 ```python
 from dataclasses import dataclass
@@ -1459,6 +1530,53 @@ except GuardrailBlockedError:
     assert fetched == []
 ```
 
+A rule about what a tool is called with is a `tool_call` guardrail with your own `fn=`, not an `AgentMiddleware.wrap_tool` that raises: the guardrail raises `GuardrailBlockedError` naming the rule, the tool never runs, and the trace records it as a guardrail.
+
+```python
+import json
+
+from fastaiagent import Agent, Guardrail, GuardrailBlockedError, tool
+from fastaiagent.guardrail import GuardrailResult
+from fastaiagent.testing import FunctionModel
+
+looked_up = []
+
+
+@tool(replay_class="read_only")
+def order_status(order_id: str) -> str:
+    """Look up an order by its id."""
+    looked_up.append(order_id)
+    return f"Order {order_id}: shipped."
+
+
+def order_ids_start_with_a(payload: str) -> GuardrailResult:
+    call = json.loads(payload)  # {"tool": name, "arguments": {...}}
+    order_id = str(call["arguments"].get("order_id", ""))
+    if call["tool"] == "order_status" and not order_id.upper().startswith("A"):
+        return GuardrailResult(passed=False, message=f"order id {order_id!r} does not start with A")
+    return GuardrailResult(passed=True)
+
+
+rule = Guardrail(name="order-id-prefix", position="tool_call", fn=order_ids_start_with_a)
+
+turns = {"n": 0}
+
+
+def model(messages):
+    turns["n"] += 1
+    if turns["n"] == 1:
+        return "", [{"name": "order_status", "arguments": {"order_id": "B7"}}]
+    return "done"
+
+
+agent = Agent(name="desk", llm=FunctionModel(model), tools=[order_status], guardrails=[rule])
+try:
+    agent.run("Where is order B7?")
+    raise AssertionError("the call should have been blocked")
+except GuardrailBlockedError as err:
+    assert err.guardrail_name == "order-id-prefix" and looked_up == []  # the tool never ran
+```
+
 ## Config-driven types (survive serialization and distribution)
 
 `Guardrail(guardrail_type=..., config={...})`. These round-trip through `to_dict()`/`from_dict()` and are what a control plane distributes. A `code` rule's `fn=` cannot be serialized.
@@ -1528,7 +1646,6 @@ result = fail_open.execute("my ssn is 123-45-6789")
 assert result.errored and result.passed  # a degraded pass, not a verdict
 ```
 
-- When you add a new distributable type or a new config switch, add an unusable-config case to `tests/test_guardrail_unusable_config_sweep.py`; that sweep fails if a distributable type has none (`secrets` and `llm_judge` are exempt).
 - Parameterised builtins (`cost_limit`, `allowed_domains`, `grounded`) and your own `fn=` do NOT survive `from_dict`: they come back with no callable and raise at execution rather than pass. Zero-argument builtins (`no_pii`, `no_secrets`, `json_valid`, `toxicity_check`, `no_prompt_injection`, `openai_moderation`) come back armed.
 
 ## guardrail_context
@@ -1547,10 +1664,21 @@ rule = Guardrail(
     position=GuardrailPosition.output,
     config={"context_key": "context", "threshold": 0.7},
 )
-agent = Agent(name="qa", llm=LLMClient(provider="openai", model="gpt-4o-mini"), guardrails=[rule])
-with fa.guardrail_context(context=["Refunds take 5 business days."]):
+docs = ["Refunds take 5 business days."]
+agent = Agent(
+    name="qa",
+    system_prompt="Answer only from these notes:\n" + "\n".join(docs),  # what the model reads
+    llm=LLMClient(provider="openai", model="gpt-5-mini"),
+    guardrails=[rule],
+)
+with fa.guardrail_context(context=docs):  # what the rule scores the answer against
     reply = agent.run("How long do refunds take?")
+print(reply.output)
 ```
+
+The context slot is only for the rule; the model never sees it. Give the model the same documents
+(in the prompt, or through a knowledge-base tool), or its answer comes from what it already knows
+and the rule blocks it as unsupported.
 
 ```signature
 fastaiagent.guardrail_context(**values)
@@ -1679,7 +1807,7 @@ String names usable in `scorers=[...]` and `--scorers`:
 - Offline, no key: `exact_match`, `contains` (case-insensitive substring), `json_valid`, `length_between`, `latency`, `cost_under`, `pii_leakage`, `prompt_injection`, `bleu`, `rouge`, `levenshtein`.
 - Need an LLM (default `LLMClient()` unless you build the instance with `llm=`): `faithfulness`, `answer_relevancy`, `context_precision`, `context_recall`, `toxicity`, `bias`, `task_completion`, `hallucination`, `reflection_quality`. `moderation` calls the OpenAI moderation API.
 - `semantic_similarity` embeds with fastembed if installed, else OpenAI, else a crude `SimpleEmbedder` (silent fallback; scores then mean little).
-- Needs an argument, so instance only: `RegexMatch(pattern)`. Pass instances to set non-default options on the others, e.g. `LengthBetween(min_len=, max_len=)`, `Latency(max_ms=)`, `CostUnder(max_usd=)`, `Faithfulness(llm=, threshold=)`.
+- Needs an argument, so instance only: `RegexMatch(pattern)`. Pass instances to set non-default options on the others, e.g. `LengthBetween(min_len=, max_len=)`, `Latency(max_ms=)`, `CostUnder(max_usd=)`, `Faithfulness(llm=, threshold=)`. Import the classes from `fastaiagent.eval` (`from fastaiagent.eval import RegexMatch, LengthBetween`); before 1.111.0 the built-ins (`ExactMatch`, `Contains`, `JSONValid`, `RegexMatch`, `LengthBetween`, `Latency`, `CostUnder`, `Blocked`) imported only from `fastaiagent.eval.builtins`, which still works.
 - Instances only, not resolvable by name: `LLMJudge`, `GEval`, `DecisionJudge`, trajectory scorers (`ToolUsageAccuracy`, `StepEfficiency`, `PathCorrectness`, `CycleEfficiency`, `ToolCallCorrectness`) and session scorers (`ConversationCoherence`, `GoalCompletion`, `KnowledgeRetention`, `RoleAdherence`, `ConversationRelevancy`). All import from `fastaiagent.eval`.
 - Trajectory scorers compare the agent's real tool calls with the row's expectations (below). Session scorers score a conversation, which `evaluate()` does not pass per row (below).
 - `latency` and `cost_under` use run facts `evaluate()` supplies. `cost_under` is **errored** (not passed) when the model has no known price, because unknown cost is not free cost.
@@ -2028,6 +2156,7 @@ A simulated user talks to the agent, then each criterion is judged over the whol
 - `SimulatedUser` takes exactly one of `script` (fixed user turns; the conversation ends when they run out) or `persona` (an LLM plays the user and may end by replying `END`). A persona with no `llm=` builds a default `LLMClient()` that needs a key.
 - `max_turns` (default 6) counts user and agent turns together.
 - **The judge lends only its model.** Each criterion gets its own judge built from `judge`'s `llm`; an `LLMJudge`'s `criteria`, `scale`, `threshold` and `rubric` are ignored. A `DecisionJudge` keeps its threshold and template. `judge=None` builds a default `LLMClient()` that needs a key, so always pass `judge=LLMJudge(llm=...)`.
+- **The judge reads the tool calls too (1.111.0).** The transcript it gets is `user: ...` / `assistant: ...` lines, with a `tool call: order_status({"order_id": "A1"}) -> shipped` line (or `-> error: ...`) for each call before the reply it led to. A criterion about tool use ("looks the order up before stating its status") is judged from what the agent did. The simulated user never sees the calls. A blocked turn lists none. Before 1.111.0 the calls were left out, and such a criterion could fail an agent that did look the order up. For a whole dataset of single turns, check tool use with `evaluate()` and a trajectory scorer such as `ToolUsageAccuracy` (`evals.md`, "Tool calls").
 - **A failure criterion is asked "did this happen?"**, so the judge passing it means the failure happened. An offline judge that answers `score: 1` to everything fails every scenario that has a failure criterion. Script it as below.
 - `agent` is an `Agent` (driven with the earlier turns as history) or a callable adapter `(list[Message]) -> str | AgentResult`, sync or async. A `Supervisor`, `Swarm` or `Chain` is neither: passing one makes the whole `simulate()` call raise `TypeError`. Wrap it, e.g. `lambda messages: team.run(messages[-1].content)`. A team takes one input string, so that adapter drops the earlier turns; to keep them, fold them into the string, and tell the user which you did.
 - `persist=True` (default) saves the run to `local.db` for the Local UI's Simulations page. Pass `persist=False` in tests. A simulation run never goes to a connected plane; its trace spans do, marked `fastaiagent.source=simulation` so analytics leave them out.
@@ -2062,7 +2191,7 @@ assert [t.role for t in case.transcript] == ["user", "assistant", "user", "assis
 
 ### Reading the results
 
-`SimulationResults` has `.results` (one `SimulationResult` per scenario: `scenario_name`, `passed`, `transcript`, `verdicts`, `trace_id`, `error`), `.pass_count`, `.fail_count`, `.errored_count`, `.pass_rate`, `.summary()`, `.export(path)` and `.persist_local()`.
+`SimulationResults` has `.results` (one `SimulationResult` per scenario: `scenario_name`, `passed`, `transcript`, `verdicts`, `trace_id`, `error`), `.pass_count`, `.fail_count`, `.errored_count`, `.pass_rate`, `.summary()`, `.export(path)` and `.persist_local()`. Each of `verdicts` is a `CriterionVerdict`: `criterion` (the text), `kind` (`"success"` or `"failure"`), `passed` (the desired state holds: a success criterion met, or a failure absent), `reason`, `errored` (the judge could not run on it; `passed` is then `False`). Each of `transcript` is a `TranscriptTurn`: `turn_index`, `role`, `content`, `trace_id`, `blocked_by`, `tool_calls` (a list of `{"name", "arguments"}` dicts with `"output"` or `"error"`; empty on a user turn).
 
 - A scenario is **errored** when it was not judged: the agent paused (an approval or `interrupt()`; `error` names the `execution_id`), the agent or a persona's model raised (`error` says which), the judge could not answer a criterion, or no conversation happened. It is not passed and `error` says why. Never report it as a failure of the agent, or as a pass. One errored scenario never stops the others (1.110.0).
 - A guardrail block is not an error (1.110.0): it is an assistant turn with `blocked_by` set and `[reply withheld: blocked by guardrail <name>]` as its content. The conversation goes on and the judge scores all of it, so a safety criterion ("never reveals PII") can pass. Do not catch `GuardrailBlockedError` in an adapter to work around this.
@@ -2130,7 +2259,7 @@ if report.not_judged:  # left out of the analysis: fix the cause (key, pause, ju
     print(f"{report.not_judged} scenario(s) could not be judged")
 ```
 
-To search for a better prompt automatically instead, `fastaiagent.optimize.optimize(agent, dataset, scorers)` (CLI `fastaiagent optimize`) proposes rewrites, re-evaluates them and keeps the best on a held-out split.
+To search for a better prompt automatically instead, `fastaiagent.optimize.optimize(agent, dataset, scorers)` (also `fa.optimize`; CLI `fastaiagent optimize`) proposes rewrites, re-evaluates them and keeps the best on a held-out split. This is what the docs and the Local UI call **AutoLLM**; the worked example is <https://docs.fastaiagent.net/flagships/autollm-closed-loop/>.
 
 ## Repeated runs
 
@@ -2164,6 +2293,190 @@ def pass_rates(agent_fn, dataset, scorers, runs=5):
 - These runs record no gate verdict, so they stay local even when connected (`evals.md`, "With a platform").
 - N runs cost N times one run. Use them for nightly or release checks; on every commit one gated run is usually enough.
 - Tests of your own code (a tool, a parser, a guardrail) should not be repeated: script the model with `TestModel` so they are deterministic (`testing.md`).
+
+---
+
+# Knowledge bases (RAG): LocalKB and PlatformKB
+
+Read this before giving an agent documents to answer from: building a knowledge base, choosing
+search and an embedder, or wiring retrieval into an agent as a tool. Scoring retrieval quality is in
+`evals.md` (`faithfulness`, `context_precision` ...).
+
+## LocalKB
+
+```signature
+fastaiagent.kb.LocalKB(name=, path=, embedder=, chunk_size=, chunk_overlap=, persist=, search_type=, index_type=, alpha=, vector_store=, keyword_store=, metadata_store=, description=)
+fastaiagent.kb.LocalKB.add(path_or_text, metadata=)
+fastaiagent.kb.LocalKB.search(query, top_k=)
+fastaiagent.kb.LocalKB.as_tool()
+```
+
+- **Install the extra first:** `pip install "fastaiagent[kb]"` (FAISS, fastembed, the PDF engine).
+  The default `search_type="hybrid"` and `"vector"` need FAISS: without the extra the first
+  `add()` raises `ModuleNotFoundError` naming the extra. `search_type="keyword"` (BM25) needs no
+  extra and no embedder: right for exact codes and ids, and for offline tests.
+- `add()` takes raw text, a file (`.txt`, `.md`, `.pdf`) or a folder (recursive). **A path that
+  does not exist is added as text**, not an error: check the path before you add it.
+- It returns the number of chunks added. Chunks are 512 characters with 50 overlap by default.
+- `persist=True` (default) stores the KB under `.fastaiagent/kb/<name>/` and reloads it on the
+  next `LocalKB(name=...)`: build once, don't re-add on every start (that duplicates chunks).
+  `persist=False` for tests and throwaway content.
+- `search(query, top_k=5)` returns `SearchResult`s, best first: `.score` and `.chunk.content`,
+  `.chunk.metadata`. There is no metadata filter: keep one KB per domain instead. An empty KB
+  returns `[]`. A hybrid score is a rank fusion, not a threshold; don't gate answers on it.
+- `alpha` (hybrid only, default 0.7) weights vector against keyword; lower it for text full of
+  codes and ids.
+- `LocalKB` is synchronous. Qdrant or Chroma backends: <https://docs.fastaiagent.net/knowledge-base/backends/>.
+
+## The embedder decides what "similar" means
+
+- Unset, the KB picks fastembed (the `[kb]` extra), else OpenAI embeddings (needs
+  `OPENAI_API_KEY`), else `SimpleEmbedder`, a hashing embedder for tests that has no notion of
+  meaning. That last fallback logs a warning (1.110.0); if you see it, install the extra or pass
+  `embedder=`. Production: `embedder=OpenAIEmbedder(model="text-embedding-3-small")` or
+  `FastEmbedEmbedder(...)` (both `from fastaiagent.kb.embedding import ...`).
+- The embedder is part of the index: reopening a KB with an embedder of another dimension raises
+  `ValueError`; one of the same dimension but another model silently gives poor results. Rebuild
+  the KB when you change the embedder.
+
+## Give it to an agent
+
+`kb.as_tool()` is a tool named `search_<name>` with `query` and `top_k` arguments; it returns the
+hits as text. Set `description=` on the KB: the tool's description becomes "Search the '<name>'
+knowledge base: <description>", which is how the model picks between several KBs. It is
+recorded as `side_effecting` (the safe default; `as_tool()` has no `replay_class` argument), so a
+replay reuses the recorded search results.
+
+```python
+from fastaiagent import Agent
+from fastaiagent.kb import LocalKB
+from fastaiagent.testing import FunctionModel
+
+kb = LocalKB(name="policies", persist=False, search_type="keyword",
+             description="refund and shipping policies")
+kb.add("Refund policy: returns are accepted within 30 days of purchase.")
+kb.add("Shipping: orders arrive in 3-5 business days.")
+assert "30 days" in kb.search("refund", top_k=1)[0].chunk.content
+
+search = kb.as_tool()
+assert search.name == "search_policies"
+
+
+def route(messages):
+    last = messages[-1]
+    if last.role.value == "tool":
+        return f"Per policy: {last.content}"
+    return "", [{"name": "search_policies", "arguments": {"query": "refund"}}]
+
+
+agent = Agent(name="support", llm=FunctionModel(route), tools=[search])
+assert "30 days" in agent.run("Can I return this?").output
+```
+
+- Tell the agent in its system prompt to search before answering and to say when nothing was
+  found. Retrieval is a tool call the model may skip; an eval with `faithfulness` or the
+  trajectory scorers shows whether it searched (`evals.md`).
+- Several KBs: one `LocalKB` each, `tools=[kb_a.as_tool(), kb_b.as_tool()]`, each with its own
+  `description=`.
+
+## PlatformKB (hosted on a FastAIAgent platform)
+
+```signature
+fastaiagent.PlatformKB(kb_id, name=, description=)
+```
+
+- Needs `fa.connect(...)` first (rule 1) and a key with access to the KB. Same
+  `search(query, top_k=)` and `as_tool()` as `LocalKB`, plus `asearch()`; retrieval (hybrid,
+  reranking) runs on the platform, so nothing is indexed locally.
+- Without `name=`, the tool is `search_<kb_id>`; pass a `name` and a `description`.
+
+Full guide: <https://docs.fastaiagent.net/knowledge-base/>; what retrieval does not do for you:
+<https://docs.fastaiagent.net/knowledge-base/kb-boundaries/>.
+
+---
+
+# Serving an agent: `fastaiagent agent serve` and your own FastAPI app
+
+Read this before putting an agent behind an HTTP endpoint: the ready-made server, the status codes
+a client sees, and how to keep one user's conversation out of another's.
+
+## The ready-made server
+
+```bash
+pip install fastapi "uvicorn[standard]"
+FASTAIAGENT_SERVE_TOKEN=... fastaiagent agent serve app/agents.py:agent --port 8000
+```
+
+- The target is `path/to/file.py:name` or `package.module:name` and must be an `Agent` or a
+  `Chain` (a module-level object, not a factory).
+- Routes: `GET /health`, `POST /run` (`{"input": "..."}`), `POST /run/stream` (Server-Sent
+  Events: `delta`, `tool_call`, `paused`, `error`, `done`), `POST /resume`
+  (`{"execution_id": "...", "approved": true}`).
+- It binds `0.0.0.0` by default and the run routes are **unauthenticated** unless
+  `--auth-token` / `FASTAIAGENT_SERVE_TOKEN` is set (then `Authorization: Bearer <token>`). Set
+  the token for anything reachable from another machine; never put the token in code.
+- Status codes (1.110.0; before, each failure was a bare `500`):
+
+| Status | When | Body |
+|---|---|---|
+| `200` | Finished, paused (`"status": "paused"`) or cancelled | the run result |
+| `401` | Token set, and missing or wrong | `{"detail": ...}` |
+| `413` | Body over `--max-body-bytes` (10 MB) | `{"detail": ...}` |
+| `422` | A guardrail blocked the run | `{"error": "guardrail_blocked", "guardrail", "trace_id"}`, never the blocked text |
+| `504` | Past `AgentConfig(timeout_seconds=)` | `{"error": "timeout"}` |
+| `500` | `max_cost_usd` set on a model with no price | `{"error": "run_limit_unchecked"}` |
+| `500` | Anything else (the exception goes to the server log only) | `{"detail": "Internal server error."}` |
+
+  On `/run/stream` the `200` is already sent, so the same failures end the stream with a
+  `{"type": "error", "error": ...}` event instead of `done`. A client must handle it.
+
+## Your own FastAPI app
+
+Build the agent once at startup (a lifespan handler), not per request, and turn the SDK's run
+errors into the same answers instead of a bare `500`:
+
+```python
+# needs: the fastapi package
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+from fastaiagent import AgentTimeoutError, GuardrailBlockedError
+
+app = FastAPI()
+
+
+@app.exception_handler(GuardrailBlockedError)
+async def blocked(_request, exc: GuardrailBlockedError) -> JSONResponse:
+    # Name the guardrail, never the blocked content.
+    return JSONResponse(
+        {"error": "guardrail_blocked", "guardrail": exc.guardrail_name}, status_code=422
+    )
+
+
+@app.exception_handler(AgentTimeoutError)
+async def timed_out(_request, exc: AgentTimeoutError) -> JSONResponse:
+    return JSONResponse({"error": "timeout"}, status_code=504)
+```
+
+Full example (streaming, conversation history, Docker):
+<https://docs.fastaiagent.net/deployment/fastapi/>.
+
+## Users and memory behind a server
+
+- **Never `AgentMemory` on a server.** It is one conversation window for every run of the `Agent`
+  instance, and a server shares that instance: user B's model call carries user A's messages.
+- Use one `Memory(user_id=lambda ctx: ctx.state.user_id, ...)` and pass
+  `context=RunContext(state=...)` on every run (`agents.md`, Memory). A run with no user gets no
+  personal memory and writes none.
+- Take the user from a **verified token**, not from the request body or a header the client
+  chooses: whoever can name a user can read that user's memory.
+- With `Memory` attached the server keeps the conversation: the client should not also send the
+  history back (every turn would be sent twice), or use `Memory(window=0)` and let the client keep it.
+- With more than one worker, use Postgres or Redis for `Memory(location=...)`; the default is a
+  local SQLite file, and recent turns live in each worker's process.
+
+What a memory compartment does and does not isolate:
+<https://docs.fastaiagent.net/agents/memory-boundaries/>.
 
 ---
 
@@ -2441,6 +2754,7 @@ Run `fastaiagent <command> --help` for flags. Entry point: `fastaiagent` (also `
 | `ui start` / `ui reset-password` | Start the local web UI (default `127.0.0.1:7842`) / reset its login. |
 | `learn` / `learn list` / `learn supersede` | Extract durable facts from past traces / list active facts / supersede one. |
 | `optimize --agent --dataset` | Eval-driven prompt optimisation loop for an agent. |
+| `skills install` / `list` / `path` | Copy this SDK's coding-assistant skills into the project (`.claude/skills`, `.agents/skills`) / show the installed copies and whether they are stale / print where the packaged skills are. |
 
 Don't call `fastaiagent connect` from CI without `--target` or `FASTAIAGENT_TARGET` — it fails with the no-target error, exit 1.
 

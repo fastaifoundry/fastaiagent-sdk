@@ -447,6 +447,17 @@ traceback.
 `?key=` query parameter, so the key no longer appears in request URLs, httpx's
 request log line or connection errors.
 
+**Tracebacks do not show the key** (*1.111.0*). A failed provider call raises from
+a frame that holds its request headers, and whatever prints a frame's variables
+prints them: pytest's default traceback shows the raising frame's arguments, and
+more of its variables when the function takes `**kwargs`; error trackers that
+record local variables do the same. Before 1.111.0 a Gemini 402 printed the key
+that way. The request headers of the LLM providers, MCP tools and the runner now
+show `[REDACTED]` for `Authorization`, `x-api-key`, `x-goog-api-key` and `api-key`
+when printed, and are sent unchanged. A key you pass as `LLMClient(api_key=...)`
+is still an argument of that call, and a traceback through it shows it like any
+other argument; the environment variable keeps it out of your frames.
+
 **Rows written before 1.89.0** may still hold a key, locally and on the plane.
 Find local ones with `fastaiagent traces scrub-secrets --dry-run` and clean them
 with `fastaiagent traces scrub-secrets`. A span that was already sent to the

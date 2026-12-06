@@ -290,7 +290,7 @@ llm = LLMClient(
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import LLMError, LLMProviderError
+from fastaiagent import LLMError, LLMProviderError
 
 try:
     response = llm.complete(messages)

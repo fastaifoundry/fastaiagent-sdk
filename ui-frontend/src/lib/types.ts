@@ -925,6 +925,18 @@ export interface TranscriptTurn {
   trace_id: string | null;
   /** The guardrail that blocked this assistant turn (1.110.0). */
   blocked_by?: string | null;
+  /**
+   * The tools the agent called on this turn, in order (1.111.0). The judge
+   * reads them with the reply. Absent when the turn called none.
+   */
+  tool_calls?: TranscriptToolCall[];
+}
+
+export interface TranscriptToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+  output?: string;
+  error?: string;
 }
 
 export interface CriterionVerdict {

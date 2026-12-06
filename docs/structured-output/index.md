@@ -147,7 +147,13 @@ is part of `Agent.to_dict()` when it is not `"auto"`.
 While a structured run streams, `agent.astream()` also yields `PartialOutput(data=...)`:
 the reply so far, parsed as incomplete JSON. Keys and values appear as they arrive,
 and a string can be partway through. `data` changes with each event and is not
-validated; the finished reply is, on the result.
+validated.
+
+`astream` returns no result, so nothing validates the finished reply for you: the
+last `PartialOutput.data` is the whole reply, and `Model.model_validate(data)` is
+how you get the typed answer. Streaming also never re-asks. Only `run` / `arun`
+re-ask a reply that does not validate (`output_retries`); `stream()` returns an
+`AgentResult` whose `parsed` is `None` when the first reply does not validate.
 
 ```python
 from fastaiagent import PartialOutput
@@ -274,7 +280,7 @@ The `response_format` structure matches the FastAIAgent Platform's `ResponseForm
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import LLMProviderError
+from fastaiagent import LLMProviderError
 
 try:
     response = llm.complete(
@@ -481,7 +487,7 @@ llm = LLMClient(
   (1.91.0) — see [When a model fails](../llm/providers.md#when-a-model-fails-retries-rate-limits-fallbacks)
 
 ```python
-from fastaiagent._internal.errors import LLMProviderError, LLMRateLimitError
+from fastaiagent import LLMProviderError, LLMRateLimitError
 
 try:
     response = llm.complete(messages)

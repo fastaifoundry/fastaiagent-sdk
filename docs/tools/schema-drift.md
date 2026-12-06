@@ -59,7 +59,7 @@ print(report.summary)           # "Drift detected for 'product_api': 1 violation
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import SchemaDriftError
+from fastaiagent import SchemaDriftError
 
 try:
     result = tool.execute({"query": "test"})

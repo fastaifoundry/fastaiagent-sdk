@@ -120,6 +120,42 @@ exit_condition="{{state.done}} == true"
 The condition is checked against what the loop's source node just wrote, so a node that sets
 `state.quality` can end the loop in the same pass.
 
+## Stopping after N tries without an error
+
+At `max_iterations` the run raises `ChainCycleError`, and the error carries no draft. When the
+run should instead go on with the last draft (send it to a person, mark it unapproved), count
+the tries in state and say on the edge back when to go back. Keep `max_iterations` as the
+backstop:
+
+```python
+from fastaiagent import node
+
+
+@node(output_key="tries")
+def count_try(tries: str = "") -> int:
+    return int(tries or 0) + 1  # {{state.tries}} renders "" before the first count
+
+
+chain.add_node("count", node=count_try, input_mapping={"tries": "{{state.tries}}"})
+chain.add_node("escalate", type=NodeType.transformer, template="{{node_results.draft.output}}")
+
+chain.connect("draft", "check")
+chain.connect("check", "publish", condition="{{node_results.check.output}} startswith PASS")
+chain.connect("check", "count", condition="{{node_results.check.output}} startswith FAIL")
+chain.connect("count", "draft", condition="{{state.tries}} < 3", max_iterations=10)
+chain.connect("count", "escalate")  # taken when the edge back is not
+```
+
+The edge back is followed only while its `condition=` holds; when it does not, the chain takes
+`count`'s other edge, so the third failed check ends at `escalate` with the third draft.
+`exit_condition="{{state.tries}} >= 3"` on the same edge does the same.
+
+!!! warning "Changed in 1.111.0"
+    A loop edge ignored its `condition=`: only `max_iterations` and `exit_condition` were read.
+    A loop meant to stop on it ran to `max_iterations` and raised `ChainCycleError`. If a chain of
+    yours passes `condition=` together with `max_iterations` or `exit_condition`, it now goes back
+    only while that condition holds.
+
 ## What runs inside a loop
 
 - The chain's middleware applies on every pass, with one state for the whole run, so a budget or
@@ -164,7 +200,7 @@ The cap counts every pass of the run, however the run is continued:
 ## Error handling
 
 ```python
-from fastaiagent._internal.errors import ChainCycleError
+from fastaiagent import ChainCycleError
 
 try:
     result = chain.execute({"input": "data"})

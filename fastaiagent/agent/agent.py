@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, overload
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing_extensions import TypeVar as TypeVarWithDefault
 
 from fastaiagent._internal.async_utils import run_sync
@@ -343,7 +343,15 @@ FINAL_RESULT = "final_result"
 
 
 class AgentConfig(BaseModel):
-    """Agent execution configuration."""
+    """Agent execution configuration.
+
+    An unknown keyword raises (1.111.0). Before, pydantic dropped it without a
+    word, so ``AgentConfig(max_steps=6)`` or ``AgentConfig(max_cost=0.05)`` ran
+    with no limit at all. A payload from ``Agent.from_dict`` (the plane, an older
+    or newer SDK) is the exception: its unknown keys are dropped with a warning.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     max_iterations: int = Field(default=10, ge=1, le=100)
     # Sent to the model since 1.90.0; before, all three were read by nothing.
@@ -420,6 +428,24 @@ class AgentConfig(BaseModel):
         if value not in TOOL_CHOICES:
             raise ValueError(f"tool_choice must be one of {TOOL_CHOICES}, got {value!r}")
         return value
+
+    @classmethod
+    def _from_payload(cls, data: dict[str, Any] | None) -> AgentConfig:
+        """Build the config of a serialized agent (``Agent.from_dict``).
+
+        Keeps the fields this SDK knows. ``response_format`` (which ``to_dict``
+        adds when ``output_type`` is set) is informational and dropped quietly;
+        any other key, from a newer SDK or the plane, is dropped with a warning
+        rather than failing the pull."""
+        data = dict(data or {})
+        data.pop("response_format", None)
+        unknown = sorted(k for k in data if k not in cls.model_fields)
+        if unknown:
+            logger.warning(
+                "Agent config keys %s are not known to this SDK version and were ignored.",
+                unknown,
+            )
+        return cls(**{k: v for k, v in data.items() if k in cls.model_fields})
 
     def _llm_kwargs(self) -> dict[str, Any]:
         """The per-call LLM options this config sets (only the ones set)."""
@@ -3382,5 +3408,5 @@ class Agent:
             llm=LLMClient.from_dict(data.get("llm_endpoint", {})),
             tools=[Tool.from_dict(t) for t in data.get("tools", [])],
             guardrails=[Guardrail.from_dict(g) for g in data.get("guardrails", [])],
-            config=AgentConfig(**data.get("config", {})),
+            config=AgentConfig._from_payload(data.get("config")),
         )

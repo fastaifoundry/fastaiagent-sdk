@@ -196,7 +196,7 @@ print(f"Steps executed: {result.steps_executed}")
 |--------|----------------|
 | `modify_prompt(new_prompt)` | System prompt for the LLM call at the fork point |
 | `modify_input(new_input)` | Input data passed to the step |
-| `modify_config(**kwargs)` | Agent/LLM configuration (temperature, max_tokens, etc.) |
+| `modify_config(**kwargs)` | `AgentConfig` fields (`temperature`, `max_tokens`, `max_iterations` ...). Any other key raises `TypeError` (1.111.0; before, it was dropped, so `modify_config(model=...)` reran on the recorded model) |
 | `with_determinism(mode, on_miss=)` | How the model is called: `live`, `recorded`, `deterministic` |
 | `with_tool_override(name, fn_or_tool)` | Replace one tool; never registered globally |
 | `with_tool_stub(name, returns=)` | Replace one tool with a stub returning `returns` (1.89.0) |
@@ -501,7 +501,7 @@ print(f"Diverged at step {comparison.diverged_at}")
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import ReplayError
+from fastaiagent import ReplayError
 
 try:
     step = replay.inspect(99)

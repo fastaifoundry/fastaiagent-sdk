@@ -144,7 +144,11 @@ def test_factories_round_trip_and_never_run_locally() -> None:
     assert result.error and "provider" in result.error
     with pytest.raises(ValueError, match="at least one store"):
         file_search([])
-    agent = Agent(name="a", llm=LLMClient(provider="anthropic"), tools=[web_search(), WEATHER])
+    agent = Agent(
+        name="a",
+        llm=LLMClient(provider="anthropic", model="claude-haiku-4-5"),
+        tools=[web_search(), WEATHER],
+    )
     rebuilt = Agent.from_dict(agent.to_dict())
     assert [type(t).__name__ for t in rebuilt.tools] == ["ProviderTool", "FunctionTool"]
 
@@ -153,7 +157,11 @@ def test_an_mcp_server_does_not_expose_them() -> None:
     pytest.importorskip("mcp")
     from fastaiagent.tool.mcp_server import FastAIAgentMCPServer
 
-    agent = Agent(name="a", llm=LLMClient(provider="anthropic"), tools=[web_search(), WEATHER])
+    agent = Agent(
+        name="a",
+        llm=LLMClient(provider="anthropic", model="claude-haiku-4-5"),
+        tools=[web_search(), WEATHER],
+    )
     server = FastAIAgentMCPServer(agent, expose_tools=True)
     assert [t.name for t in server._inner_tools] == ["get_weather"]
 
@@ -186,11 +194,15 @@ def test_bedrock_refuses_too() -> None:
 @pytest.mark.parametrize(
     ("client_kw", "tool", "match"),
     [
-        ({"provider": "anthropic"}, file_search(["vs_1"]), "no hosted file_search"),
+        (
+            {"provider": "anthropic", "model": "claude-haiku-4-5"},
+            file_search(["vs_1"]),
+            "no hosted file_search",
+        ),
         ({"provider": "gemini"}, web_search(allowed_domains=["a.org"]), "allowed_domains"),
         ({"provider": "openai", "api": "responses"}, web_search(max_uses=1), "max_uses"),
         (
-            {"provider": "anthropic"},
+            {"provider": "anthropic", "model": "claude-haiku-4-5"},
             web_search(allowed_domains=["a"], blocked_domains=["b"]),
             "not both",
         ),

@@ -26,6 +26,7 @@ A simulated user talks to the agent, then each criterion is judged over the whol
 - `SimulatedUser` takes exactly one of `script` (fixed user turns; the conversation ends when they run out) or `persona` (an LLM plays the user and may end by replying `END`). A persona with no `llm=` builds a default `LLMClient()` that needs a key.
 - `max_turns` (default 6) counts user and agent turns together.
 - **The judge lends only its model.** Each criterion gets its own judge built from `judge`'s `llm`; an `LLMJudge`'s `criteria`, `scale`, `threshold` and `rubric` are ignored. A `DecisionJudge` keeps its threshold and template. `judge=None` builds a default `LLMClient()` that needs a key, so always pass `judge=LLMJudge(llm=...)`.
+- **The judge reads the tool calls too (1.111.0).** The transcript it gets is `user: ...` / `assistant: ...` lines, with a `tool call: order_status({"order_id": "A1"}) -> shipped` line (or `-> error: ...`) for each call before the reply it led to. A criterion about tool use ("looks the order up before stating its status") is judged from what the agent did. The simulated user never sees the calls. A blocked turn lists none. Before 1.111.0 the calls were left out, and such a criterion could fail an agent that did look the order up. For a whole dataset of single turns, check tool use with `evaluate()` and a trajectory scorer such as `ToolUsageAccuracy` (`evals.md`, "Tool calls").
 - **A failure criterion is asked "did this happen?"**, so the judge passing it means the failure happened. An offline judge that answers `score: 1` to everything fails every scenario that has a failure criterion. Script it as below.
 - `agent` is an `Agent` (driven with the earlier turns as history) or a callable adapter `(list[Message]) -> str | AgentResult`, sync or async. A `Supervisor`, `Swarm` or `Chain` is neither: passing one makes the whole `simulate()` call raise `TypeError`. Wrap it, e.g. `lambda messages: team.run(messages[-1].content)`. A team takes one input string, so that adapter drops the earlier turns; to keep them, fold them into the string, and tell the user which you did.
 - `persist=True` (default) saves the run to `local.db` for the Local UI's Simulations page. Pass `persist=False` in tests. A simulation run never goes to a connected plane; its trace spans do, marked `fastaiagent.source=simulation` so analytics leave them out.
@@ -60,7 +61,7 @@ assert [t.role for t in case.transcript] == ["user", "assistant", "user", "assis
 
 ### Reading the results
 
-`SimulationResults` has `.results` (one `SimulationResult` per scenario: `scenario_name`, `passed`, `transcript`, `verdicts`, `trace_id`, `error`), `.pass_count`, `.fail_count`, `.errored_count`, `.pass_rate`, `.summary()`, `.export(path)` and `.persist_local()`.
+`SimulationResults` has `.results` (one `SimulationResult` per scenario: `scenario_name`, `passed`, `transcript`, `verdicts`, `trace_id`, `error`), `.pass_count`, `.fail_count`, `.errored_count`, `.pass_rate`, `.summary()`, `.export(path)` and `.persist_local()`. Each of `verdicts` is a `CriterionVerdict`: `criterion` (the text), `kind` (`"success"` or `"failure"`), `passed` (the desired state holds: a success criterion met, or a failure absent), `reason`, `errored` (the judge could not run on it; `passed` is then `False`). Each of `transcript` is a `TranscriptTurn`: `turn_index`, `role`, `content`, `trace_id`, `blocked_by`, `tool_calls` (a list of `{"name", "arguments"}` dicts with `"output"` or `"error"`; empty on a user turn).
 
 - A scenario is **errored** when it was not judged: the agent paused (an approval or `interrupt()`; `error` names the `execution_id`), the agent or a persona's model raised (`error` says which), the judge could not answer a criterion, or no conversation happened. It is not passed and `error` says why. Never report it as a failure of the agent, or as a pass. One errored scenario never stops the others (1.110.0).
 - A guardrail block is not an error (1.110.0): it is an assistant turn with `blocked_by` set and `[reply withheld: blocked by guardrail <name>]` as its content. The conversation goes on and the judge scores all of it, so a safety criterion ("never reveals PII") can pass. Do not catch `GuardrailBlockedError` in an adapter to work around this.
@@ -128,7 +129,7 @@ if report.not_judged:  # left out of the analysis: fix the cause (key, pause, ju
     print(f"{report.not_judged} scenario(s) could not be judged")
 ```
 
-To search for a better prompt automatically instead, `fastaiagent.optimize.optimize(agent, dataset, scorers)` (CLI `fastaiagent optimize`) proposes rewrites, re-evaluates them and keeps the best on a held-out split.
+To search for a better prompt automatically instead, `fastaiagent.optimize.optimize(agent, dataset, scorers)` (also `fa.optimize`; CLI `fastaiagent optimize`) proposes rewrites, re-evaluates them and keeps the best on a held-out split. This is what the docs and the Local UI call **AutoLLM**; the worked example is <https://docs.fastaiagent.net/flagships/autollm-closed-loop/>.
 
 ## Repeated runs
 

@@ -104,6 +104,53 @@ except GuardrailBlockedError:
     assert fetched == []
 ```
 
+A rule about what a tool is called with is a `tool_call` guardrail with your own `fn=`, not an `AgentMiddleware.wrap_tool` that raises: the guardrail raises `GuardrailBlockedError` naming the rule, the tool never runs, and the trace records it as a guardrail.
+
+```python
+import json
+
+from fastaiagent import Agent, Guardrail, GuardrailBlockedError, tool
+from fastaiagent.guardrail import GuardrailResult
+from fastaiagent.testing import FunctionModel
+
+looked_up = []
+
+
+@tool(replay_class="read_only")
+def order_status(order_id: str) -> str:
+    """Look up an order by its id."""
+    looked_up.append(order_id)
+    return f"Order {order_id}: shipped."
+
+
+def order_ids_start_with_a(payload: str) -> GuardrailResult:
+    call = json.loads(payload)  # {"tool": name, "arguments": {...}}
+    order_id = str(call["arguments"].get("order_id", ""))
+    if call["tool"] == "order_status" and not order_id.upper().startswith("A"):
+        return GuardrailResult(passed=False, message=f"order id {order_id!r} does not start with A")
+    return GuardrailResult(passed=True)
+
+
+rule = Guardrail(name="order-id-prefix", position="tool_call", fn=order_ids_start_with_a)
+
+turns = {"n": 0}
+
+
+def model(messages):
+    turns["n"] += 1
+    if turns["n"] == 1:
+        return "", [{"name": "order_status", "arguments": {"order_id": "B7"}}]
+    return "done"
+
+
+agent = Agent(name="desk", llm=FunctionModel(model), tools=[order_status], guardrails=[rule])
+try:
+    agent.run("Where is order B7?")
+    raise AssertionError("the call should have been blocked")
+except GuardrailBlockedError as err:
+    assert err.guardrail_name == "order-id-prefix" and looked_up == []  # the tool never ran
+```
+
 ## Config-driven types (survive serialization and distribution)
 
 `Guardrail(guardrail_type=..., config={...})`. These round-trip through `to_dict()`/`from_dict()` and are what a control plane distributes. A `code` rule's `fn=` cannot be serialized.
@@ -173,7 +220,6 @@ result = fail_open.execute("my ssn is 123-45-6789")
 assert result.errored and result.passed  # a degraded pass, not a verdict
 ```
 
-- When you add a new distributable type or a new config switch, add an unusable-config case to `tests/test_guardrail_unusable_config_sweep.py`; that sweep fails if a distributable type has none (`secrets` and `llm_judge` are exempt).
 - Parameterised builtins (`cost_limit`, `allowed_domains`, `grounded`) and your own `fn=` do NOT survive `from_dict`: they come back with no callable and raise at execution rather than pass. Zero-argument builtins (`no_pii`, `no_secrets`, `json_valid`, `toxicity_check`, `no_prompt_injection`, `openai_moderation`) come back armed.
 
 ## guardrail_context
@@ -192,10 +238,21 @@ rule = Guardrail(
     position=GuardrailPosition.output,
     config={"context_key": "context", "threshold": 0.7},
 )
-agent = Agent(name="qa", llm=LLMClient(provider="openai", model="gpt-4o-mini"), guardrails=[rule])
-with fa.guardrail_context(context=["Refunds take 5 business days."]):
+docs = ["Refunds take 5 business days."]
+agent = Agent(
+    name="qa",
+    system_prompt="Answer only from these notes:\n" + "\n".join(docs),  # what the model reads
+    llm=LLMClient(provider="openai", model="gpt-5-mini"),
+    guardrails=[rule],
+)
+with fa.guardrail_context(context=docs):  # what the rule scores the answer against
     reply = agent.run("How long do refunds take?")
+print(reply.output)
 ```
+
+The context slot is only for the rule; the model never sees it. Give the model the same documents
+(in the prompt, or through a knowledge-base tool), or its answer comes from what it already knows
+and the rule blocks it as unsupported.
 
 ```signature
 fastaiagent.guardrail_context(**values)

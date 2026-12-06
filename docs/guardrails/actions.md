@@ -219,6 +219,12 @@ with fa.guardrail_context(context=docs):
     reply = agent.run(question)
 ```
 
+The slot is read by the rule only; the model never sees it. Give the model the
+same documents, in its prompt or through a knowledge-base tool. An agent that is
+not given them answers from what it already knows, and the rule blocks that
+answer as unsupported (`Groundedness 0.00 is below the 0.70 threshold`), which
+is the rule working, not failing.
+
 The slot is backed by a `ContextVar`, so it is per-task: concurrent runs never
 see each other's context. `config.context_key` names the key the rule wants, so
 the retrieval step and the rule never have to know about each other.

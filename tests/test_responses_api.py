@@ -96,7 +96,7 @@ def test_api_is_validated_and_only_for_openai_endpoints() -> None:
     with pytest.raises(ValueError, match="api must be one of"):
         LLMClient(provider="openai", api="assistants")
     with pytest.raises(ValueError, match="does not serve it"):
-        LLMClient(provider="anthropic", api="responses")
+        LLMClient(provider="anthropic", model="claude-haiku-4-5", api="responses")
     for provider in ("openai", "azure", "custom"):
         assert LLMClient(provider=provider, model="m", api="responses").api == "responses"
 

@@ -30,15 +30,25 @@ Set the matching env var (e.g. `export GROQ_API_KEY=…`) and you're done.
 
 The default model is what `LLMClient(provider=...)` uses when `model=` is
 omitted — since 1.91.0. Before, every provider fell back to `gpt-4o-mini`, an
-OpenAI id no preset provider serves, so an omitted model could never work. The
-built-in providers above still default to `gpt-4o-mini`, so pass `model=` for
-every built-in except `openai`.
+OpenAI id no preset provider serves, so an omitted model could never work.
 
-The "(specify)" cells in the built-in table do **not** mean an error is raised.
-`LLMClient(provider="anthropic")` (likewise `ollama`, `azure`, `bedrock`,
-`custom`) constructs without complaint and `client.model` is silently
-`"gpt-4o-mini"`; that id is what the call sends, so the mistake surfaces as an error from the provider on the first request (a
-provider that does not serve that id), not at construction.
+For the built-in providers, "(specify)" means pass `model=`:
+
+- `anthropic`, `bedrock` and `ollama` raise `ValueError` at `LLMClient(...)`
+  without one (since 1.111.0). Before, the client was built with the OpenAI id
+  `gpt-4o-mini`, which none of them serves, and the mistake surfaced only on
+  the first request, as the provider's "model not found".
+- `azure` and `custom` still fall back to `gpt-4o-mini`, because an Azure
+  deployment or an OpenAI-compatible gateway can serve that name. Pass the
+  deployment or model name your endpoint serves.
+
+`LLMClient.from_dict()` of a payload with no `model` follows the same rules
+(since 1.111.0; before, it always filled in `gpt-4o-mini`, even for a preset).
+
+A keyword `LLMClient` does not have raises `TypeError` (since 1.111.0). Before,
+the constructor took any keyword and dropped it: `LLMClient(modle="gpt-5-mini")`
+ran the default model, and `tempature=0` changed nothing. Bedrock's `region=` is
+a named parameter now; it was the one keyword that catch-all was for.
 
 | Key | Wire | Default model | API key env var | Tools | Streaming | `response_format` |
 |---|---|---|---|---|---|---|
@@ -188,7 +198,7 @@ llm = LLMClient(
   existing handlers still catch it) with `retry_after`: the wait the provider
   asked for in `Retry-After` or `retry-after-ms`. A retry waits exactly that
   (capped at 60 s) instead of the blind 1 s, 2 s, 4 s… backoff. Import it with
-  `from fastaiagent._internal.errors import LLMRateLimitError`.
+  `from fastaiagent import LLMRateLimitError`.
 - **`fallbacks`** are tried in order once a client's own retries are spent, on a
   rate limit, a server error, a connection error, a timeout, or a **context
   overflow** (the prompt is too long for that model — OpenAI's

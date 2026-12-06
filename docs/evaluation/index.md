@@ -577,7 +577,7 @@ print(results.summary())
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import EvalError
+from fastaiagent import EvalError
 
 try:
     results = evaluate(

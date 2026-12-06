@@ -162,7 +162,8 @@ def _pointer_text(tools: list[str]) -> str:
         "## FastAIAgent SDK\n"
         f"This project uses the fastaiagent SDK. Before writing agent code, read "
         f"`{where}/fastaiagent-sdk/SKILL.md`, and run "
-        f"`python {where}/fastaiagent-sdk/scripts/check_imports.py <file>` on what you write.\n"
+        f"`{where}/fastaiagent-sdk/scripts/check_imports.py <file>` on what you write, with "
+        f"the project's own Python (for example `.venv/bin/python`), not a bare `python`.\n"
     )
 
 

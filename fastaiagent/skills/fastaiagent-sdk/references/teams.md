@@ -164,6 +164,7 @@ fastaiagent.Chain.cancel(execution_id)
 ```
 
 - Node type is inferred: `agent=` -> agent node, `tool=` or `node=` -> tool node. Others need `type=NodeType.<condition|transformer|parallel|hitl|start|end>` (import `NodeType` from `fastaiagent.chain`).
+- Import the functions `node`, `interrupt` and `idempotent` from `fastaiagent` (`from fastaiagent import node, interrupt, idempotent`). Before 1.111.0, `from fastaiagent.chain import node` gave a *module* of that name, so `@node(...)` failed with `TypeError: 'module' object is not callable`; since 1.111.0 that import works too, but the top-level one works on every version.
 - **What an agent node is given.** By default, the chain's input (the state at the start of the pass, as text), NOT the previous node's output: in `draft -> review` with no `input=`, `review` is handed the original message, never the draft. When an agent should work on an earlier node's output, pass `input=` (1.105.0), a template: `chain.add_node("review", agent=reviewer, input="Review this draft:\n{{node_results.draft.output}}")`. It can read `{{node_results.<node>.output}}`, `{{state.<key>}}` and `{{input.<key>}}`, and is re-rendered on every loop pass. Use it only on the nodes that need it; an agent that answers the user's request keeps the default. An input that renders empty raises `ChainError` before the agent is called; `validate()` reports a misspelled node name. Tool nodes read earlier results with `input_mapping=`, transformers with `template=`; `input=` is for agent nodes only.
 - A node with nothing to run FAILS the run (`ChainError`) and `validate()` reports it. Do call `chain.validate()` (returns a list of error strings; `[]` is valid) before running.
 - `Chain` checkpoints by default (`checkpoint_enabled=True`) into a local SQLite store. Do pass `checkpoint_enabled=False` in unit tests so nothing is written.
@@ -209,12 +210,22 @@ assert typed.execute({"text": "hi"}).final_state["shouted"] == "HI"
   `input="{{node_results.draft.output}}"` (a model's judgement).
   `chain.connect("check", "draft", max_iterations=3, exit_condition="{{node_results.check.output}} startswith PASS")`.
   The loop body runs at most `max_iterations` times (10 when only `exit_condition` is given), then
-  raises `ChainCycleError` (`fastaiagent._internal.errors`). On a second pass the drafting agent's
+  raises `ChainCycleError` (`from fastaiagent import ChainCycleError`). On a second pass the drafting agent's
   input holds the check's last output, so have the check return what to fix and tell the agent in
   its system prompt to follow it. A node after the loop (`chain.connect("check", "publish")`) runs
   once, after the last pass. Chain middleware applies on every pass. Working example:
-  `examples/02_chain_with_cycles.py` in the SDK repository. Do NOT write your own attempt counter or cap middleware: the edge is the cap (it
+  <https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/examples/02_chain_with_cycles.py>; the
+  guide is <https://docs.fastaiagent.net/chains/cyclic-workflows/>. Do NOT write cap middleware: the edge is the cap (it
   was not enforced before 1.105.0, when a loop that never exited ran about 980 passes).
+- At the cap the run raises `ChainCycleError`, which carries no draft. When the run should go
+  on after N failed tries instead (escalate, keep the last draft), count the tries in a node
+  and say on the edge back when to go back; `max_iterations` stays as the backstop:
+  `@node(output_key="tries") def count_try(tries: str = "") -> int: return int(tries or 0) + 1`
+  (`{{state.tries}}` renders `""` before the first count), then
+  `chain.connect("check", "count", condition="{{node_results.check.output}} startswith FAIL")`,
+  `chain.connect("count", "draft", condition="{{state.tries}} < 3", max_iterations=10)` and
+  `chain.connect("count", "escalate")`, taken when the edge back is not. A loop edge's
+  `condition=` is read since 1.111.0; before, it was ignored and such a loop ran to its cap.
 - Exit and routing conditions are templates: `{{state.quality}} >= 0.8`, never the bare
   `quality >= 0.8`, which compares the literal word and is never true. An edge that goes back
   with neither `max_iterations` nor `exit_condition` is not a loop: `validate()` reports it, and
@@ -224,7 +235,7 @@ assert typed.execute({"text": "hi"}).final_state["shouted"] == "HI"
   pass still stops at `max_iterations`. Don't add your own pass counter in state for this.
 - Decision node (needs a Decisions endpoint at run time): `chain.add_node("triage", type=NodeType.condition, decision=Choice(instructions=..., options={...}))` with `from fastaiagent.llm import Choice`, then one `connect(..., label=<option>)` per option plus an unlabelled default edge (taken on refusal or low confidence). Its `llm=` takes shareable kwargs only; an `api_key` raises at `add_node`.
 - Approval: inside any node call `interrupt(reason, context)` (`from fastaiagent import interrupt, Resume`); `execute` returns `status="paused"`, and later `await chain.resume(execution_id, resume_value=Resume(approved=True))`. Pass your own `execution_id=` to `aexecute` so you can find it. `NodeType.hitl` with `hitl_handler=` is the blocking, in-process variant. A rejected gate gives `status="rejected"` and stops the chain.
-- Resume carries on where the run was (1.106.0): the same branch, a sibling branch that was still waiting, the same loop pass. Nodes the run finished are not run again; the node that paused or failed is, so make side-effecting nodes idempotent (`@idempotent`, see `docs/chains/idempotency.md` in the repo). Resume with the same chain definition: if its nodes or edges changed, `resume` raises `ChainResumeError`.
+- Resume carries on where the run was (1.106.0): the same branch, a sibling branch that was still waiting, the same loop pass. Nodes the run finished are not run again; the node that paused or failed is, so make side-effecting nodes idempotent (`@idempotent`, see <https://docs.fastaiagent.net/chains/idempotency/>). Resume with the same chain definition: if its nodes or edges changed, `resume` raises `ChainResumeError` (`from fastaiagent import ChainResumeError`).
 - `chain.fork(execution_id, checkpoint_id=..., modified_state={...})` branches a new run from a step; the changes are the state at that step, so a condition reading them can send the fork down the other branch.
 
 ## Testing teams offline

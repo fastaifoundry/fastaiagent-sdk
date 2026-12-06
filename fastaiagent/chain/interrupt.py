@@ -20,6 +20,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from fastaiagent._internal.callable_module import make_module_callable
+
 # Set by the chain executor at the start of execute_chain / Chain.resume so
 # interrupt() and (Phase 3) @idempotent can read the active execution id.
 _execution_id: ContextVar[str | None] = ContextVar("_execution_id", default=None)
@@ -81,3 +83,7 @@ def interrupt(reason: str, context: dict[str, Any]) -> Resume:
     if v is not None:
         return v
     raise InterruptSignal(reason, context)
+
+
+# ``from fastaiagent.chain import interrupt`` gives this module; calling it calls interrupt().
+make_module_callable(__name__, "interrupt")

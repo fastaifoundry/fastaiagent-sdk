@@ -3,10 +3,16 @@ import { ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { TranscriptTurn } from "@/lib/types";
 
+/** A tool call's arguments or result, shortened as the judge is shown it. */
+function clip(text: string, limit = 500): string {
+  return text.length <= limit ? text : `${text.slice(0, limit)}…`;
+}
+
 /**
  * Linear chat-bubble view of a simulated conversation. Plain Tailwind divs —
  * the transcript is always linear (user ↔ assistant), so no graph library is
- * needed. Each assistant turn deep-links to its trace.
+ * needed. Each assistant turn deep-links to its trace and lists the tools it
+ * called (1.111.0), as the judge reads them.
  */
 export function SimulationTranscriptView({
   transcript,
@@ -59,6 +65,21 @@ export function SimulationTranscriptView({
                   </Link>
                 )}
               </div>
+              {turn.tool_calls && turn.tool_calls.length > 0 && (
+                <ul
+                  className="mb-1 space-y-0.5 font-mono text-[11px] text-muted-foreground"
+                  data-testid={`turn-tool-calls-${turn.turn_index}`}
+                >
+                  {turn.tool_calls.map((call, i) => (
+                    <li key={i} className="break-words">
+                      {call.name}({clip(JSON.stringify(call.arguments ?? {}))}) →{" "}
+                      {call.error !== undefined
+                        ? `error: ${clip(call.error)}`
+                        : clip(call.output ?? "")}
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div className="whitespace-pre-wrap break-words">
                 {turn.content}
               </div>

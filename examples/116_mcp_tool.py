@@ -35,9 +35,12 @@ def main() -> None:
 
     # A stdio server gets a minimal environment (PATH, HOME, ...); ``env`` adds to
     # it. Example 32 needs the key, so pass it on.
+    # ``replay_class`` applies to every tool on the server. Example 32's tools only
+    # read (a cached fact, and an agent that answers), so a replay may call them live.
     tools = MCPTool.from_server(
         command=[sys.executable, str(SERVER)],
         env={"OPENAI_API_KEY": os.environ["OPENAI_API_KEY"]},
+        replay_class="read_only",
     )
     print("Tools on the server:", [t.name for t in tools])
 

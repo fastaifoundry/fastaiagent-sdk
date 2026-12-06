@@ -10,7 +10,8 @@
   ``gemini-3.8-flash``.
 * **X9** — ``LLMClient.to_dict()`` dropped a Bedrock client's ``region``, so a
   replayed or plane-dispatched Bedrock agent silently ran in us-east-1. Only that
-  one allowlisted key is serialized; other constructor extras stay local.
+  one allowlisted key is serialized; other constructor extras stay local (and since
+  1.111.0 are refused: ``region`` is a real parameter, ``**kwargs`` is gone).
 """
 
 from __future__ import annotations
@@ -82,7 +83,7 @@ def test_bedrock_region_survives_a_round_trip() -> None:
     client = LLMClient(provider="bedrock", model="anthropic.claude-3-haiku", region="eu-west-1")
     data = client.to_dict()
     assert data["region"] == "eu-west-1"
-    assert LLMClient.from_dict(data)._extra.get("region") == "eu-west-1"
+    assert LLMClient.from_dict(data).region == "eu-west-1"
 
 
 def test_a_client_without_a_region_serializes_exactly_as_before() -> None:
@@ -90,10 +91,11 @@ def test_a_client_without_a_region_serializes_exactly_as_before() -> None:
     assert "region" not in LLMClient(provider="openai", model="gpt-5-mini", api_key="k").to_dict()
 
 
-def test_other_constructor_extras_are_not_serialized() -> None:
-    """Allowlist, not denylist: an arbitrary extra may be a credential."""
-    data = LLMClient(
-        provider="bedrock", model="m", region="eu-west-1", aws_secret_access_key="SECRET"
-    ).to_dict()
-    assert "SECRET" not in repr(data)
+def test_other_constructor_extras_are_refused() -> None:
+    """An arbitrary extra may be a credential. Until 1.111.0 ``**kwargs`` took it
+    and dropped it (boto3 never saw it either); now it is refused outright, so it
+    can neither be serialized nor silently ignored."""
+    with pytest.raises(TypeError, match="aws_secret_access_key"):
+        LLMClient(provider="bedrock", model="m", region="eu-west-1", aws_secret_access_key="SECRET")
+    data = LLMClient(provider="bedrock", model="m", region="eu-west-1").to_dict()
     assert set(data) == {"provider", "model", "region"}

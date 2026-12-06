@@ -272,6 +272,7 @@ Run `fastaiagent <command> --help` for flags. Entry point: `fastaiagent` (also `
 | `ui start` / `ui reset-password` | Start the local web UI (default `127.0.0.1:7842`) / reset its login. |
 | `learn` / `learn list` / `learn supersede` | Extract durable facts from past traces / list active facts / supersede one. |
 | `optimize --agent --dataset` | Eval-driven prompt optimisation loop for an agent. |
+| `skills install` / `list` / `path` | Copy this SDK's coding-assistant skills into the project (`.claude/skills`, `.agents/skills`) / show the installed copies and whether they are stale / print where the packaged skills are. |
 
 Don't call `fastaiagent connect` from CI without `--target` or `FASTAIAGENT_TARGET` — it fails with the no-target error, exit 1.
 

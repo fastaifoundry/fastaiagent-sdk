@@ -449,6 +449,10 @@ class Chain:
         ``max_iterations`` times (10 when only an exit condition is given), then
         raises ``ChainCycleError``. Before 1.105.0 an exit condition without
         ``max_iterations`` was dropped and the edge was not a loop at all.
+
+        ``condition`` on a loop edge is read as on any edge (1.111.0): the chain
+        goes back only while it holds, and when it does not, carries on to the
+        source's other edges. Before, it was ignored on a loop edge.
         """
         is_cyclic = max_iterations is not None or exit_condition is not None
         cycle_config: dict[str, Any] = {}

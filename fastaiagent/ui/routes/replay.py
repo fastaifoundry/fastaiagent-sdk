@@ -243,7 +243,12 @@ def modify_fork(
         log.warning(msg)
         deprecation_warnings.append(msg)
     if body.config is not None:
-        forked.modify_config(**body.config)
+        try:
+            forked.modify_config(**body.config)
+        except TypeError as e:  # a key AgentConfig does not have (1.111.0)
+            # 422 as a number: Starlette renamed the constant, and both names
+            # are not in every version the ui extra allows.
+            raise HTTPException(422, str(e)) from e
     if body.state is not None:
         forked.modify_state(body.state)
 

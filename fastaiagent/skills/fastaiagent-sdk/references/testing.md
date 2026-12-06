@@ -112,7 +112,7 @@ def build_agent(llm=None) -> Agent:
     return Agent(
         name="support",
         system_prompt="You are a support agent.",
-        llm=llm or LLMClient(provider="openai", model="gpt-4o-mini"),
+        llm=llm or LLMClient(provider="openai", model="gpt-5-mini"),
     )
 
 def test_support_agent():
@@ -248,11 +248,11 @@ needs_openai = pytest.mark.skipif(
 def test_real_model_answers():
     from fastaiagent import Agent, LLMClient
 
-    agent = Agent(name="real", llm=LLMClient(provider="openai", model="gpt-4o-mini"))
+    agent = Agent(name="real", llm=LLMClient(provider="openai", model="gpt-5-mini"))
     assert agent.run("Reply with the single word: pong").output.strip()
 ```
 
-Register the marker (`markers = ["e2e: needs a real model key"]` under `[tool.pytest.ini_options]`) so `pytest -m "not e2e"` is clean. A skipped test is not a check: report skips explicitly instead of counting them as passes.
+Register the marker so `pytest -m "not e2e"` is clean, in the one config file pytest reads: with a `pytest.ini` (the layout in `SKILL.md`), add `markers = e2e: needs a real model key` under `[pytest]`; pytest ignores `[tool.pytest.ini_options]` in `pyproject.toml` whenever a `pytest.ini` exists. Only without a `pytest.ini` use `markers = ["e2e: needs a real model key"]` under `[tool.pytest.ini_options]`. A skipped test is not a check: report skips explicitly instead of counting them as passes.
 
 ## What not to do
 

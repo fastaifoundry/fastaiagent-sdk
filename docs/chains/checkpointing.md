@@ -157,7 +157,7 @@ chain = Chain("quick-pipeline", checkpoint_enabled=False)
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import ChainCheckpointError
+from fastaiagent import ChainCheckpointError
 
 try:
     result = await chain.resume(execution_id="nonexistent-id")

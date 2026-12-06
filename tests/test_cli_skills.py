@@ -147,6 +147,8 @@ def test_agents_md_is_created_with_a_pointer(project: Path) -> None:
     text = (project / "AGENTS.md").read_text()
     assert _POINTER_MARKER in text
     assert ".agents/skills/fastaiagent-sdk/SKILL.md" in text
+    # The skill's rule 10: the project's interpreter, never a bare `python` (1.111.0).
+    assert "`python " not in text and ".venv/bin/python" in text
     assert json.loads(result.stdout)["pointers"][0]["action"] == "created"
 
 

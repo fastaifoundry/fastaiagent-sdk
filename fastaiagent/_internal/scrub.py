@@ -71,6 +71,27 @@ LLM_CONFIG_FIELDS: frozenset[str] = frozenset(
 #: What a scrubbed secret is replaced with.
 REDACTED = "[REDACTED]"
 
+#: Request headers that carry a credential.
+CREDENTIAL_HEADERS = frozenset({"authorization", "x-api-key", "x-goog-api-key", "api-key"})
+
+
+class RedactedHeaders(dict):  # type: ignore[type-arg]
+    """Request headers whose credentials do not show in a ``repr`` (1.111.0).
+
+    A failed provider call raises from a frame that holds its request headers,
+    and what prints a frame's variables prints them with ``repr``: pytest's
+    default traceback (the raising frame's arguments, and up to 8 more of its
+    variables when the function takes ``**kwargs``) and error trackers that
+    record locals. A Gemini key was in a 402's traceback that way. The values
+    are sent unchanged; only the ``repr`` (and so ``str``) hides them.
+    """
+
+    def __repr__(self) -> str:
+        shown = {
+            k: REDACTED if str(k).lower() in CREDENTIAL_HEADERS else v for k, v in self.items()
+        }
+        return repr(shown)
+
 
 def _disallowed(cfg: dict[str, Any]) -> list[str]:
     return sorted(str(k) for k in cfg if k not in LLM_CONFIG_FIELDS)

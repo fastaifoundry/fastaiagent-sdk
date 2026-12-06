@@ -104,7 +104,9 @@ class TestCore:
         r = asyncio.run(llm.adecide("The sky is blue.", Predicate(name="p", instructions="The text describes the sky.")))
         assert r["p"].probability > 0.5
 
-    def test_injected_openai_client(self) -> None:
+    def test_injected_openai_client(self, llm) -> None:
+        # ``llm`` is the key and access check (skip locally, fail in CI); without
+        # it this test raised OpenAIError where its siblings skipped.
         openai = pytest.importorskip("openai")
         r = LLMClient(model=MODEL, openai_client=openai.OpenAI()).decide(
             TICKET, Predicate(name="dup", instructions="The customer reports a duplicate charge.")

@@ -6,7 +6,7 @@ Assistants: read the full reference first. It lists the mistakes assistants make
 
 ## Read first
 
-- [Full reference for coding assistants](https://docs.fastaiagent.net/llms-full.txt): the ten rules, then agents, tools, teams, guardrails, evals, platform, testing, what changed
+- [Full reference for coding assistants](https://docs.fastaiagent.net/llms-full.txt): the ten rules, then agents, tools, teams, guardrails, evals, simulation, knowledge bases, serving, platform, testing, what changed
 - [Use fastaiagent with a coding assistant](https://docs.fastaiagent.net/getting-started/coding-assistants/): install the skills (`fastaiagent skills install`)
 - [Agent Studio from the command line](https://docs.fastaiagent.net/platform/agent-studio/): build an agent through Agent Studio with `fastaiagent studio` (the spec, the commands, the errors); also the last part of the full reference above
 
@@ -18,6 +18,8 @@ Assistants: read the full reference first. It lists the mistakes assistants make
 - [Chains](https://docs.fastaiagent.net/chains/): Graph workflows: cycles, typed nodes, human approval
 - [Guardrails](https://docs.fastaiagent.net/guardrails/): Input, output and tool-call safety checks
 - [Evaluation](https://docs.fastaiagent.net/evaluation/): evaluate(), scorers, the pytest plugin, CI gates
+- [Knowledge bases](https://docs.fastaiagent.net/knowledge-base/): LocalKB, PlatformKB, embedders, a KB as a tool
+- [Deployment](https://docs.fastaiagent.net/deployment/): fastaiagent agent serve, FastAPI, status codes
 - [Testing without a model](https://docs.fastaiagent.net/testing/): TestModel and FunctionModel
 - [Tracing and replay](https://docs.fastaiagent.net/tracing/): Local traces, OpenTelemetry, replay
 - [Platform](https://docs.fastaiagent.net/platform/): connect(), prompts, push, the runner

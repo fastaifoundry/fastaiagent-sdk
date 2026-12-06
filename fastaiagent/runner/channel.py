@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 
+from fastaiagent._internal.scrub import RedactedHeaders
 from fastaiagent._internal.wire import PLANE_WIRE_PROTOCOL, PROTOCOL_HEADER
 
 logger = logging.getLogger(__name__)
@@ -42,11 +43,14 @@ class RunnerChannel:
         self._runner_token: str | None = None  # in-memory only; never persisted
 
     def _bearer(self) -> dict[str, str]:
-        return {
-            "Authorization": f"Bearer {self._runner_token}",
-            "Content-Type": "application/json",
-            PROTOCOL_HEADER: PLANE_WIRE_PROTOCOL,
-        }
+        # Hides the token in a repr, as tracebacks print frame variables (1.111.0).
+        return RedactedHeaders(
+            {
+                "Authorization": f"Bearer {self._runner_token}",
+                "Content-Type": "application/json",
+                PROTOCOL_HEADER: PLANE_WIRE_PROTOCOL,
+            }
+        )
 
     async def register(
         self,
@@ -65,7 +69,9 @@ class RunnerChannel:
             resp = await client.post(
                 f"{self._base}/runners",
                 json=body,
-                headers={"X-API-Key": self._api_key, PROTOCOL_HEADER: PLANE_WIRE_PROTOCOL},
+                headers=RedactedHeaders(
+                    {"X-API-Key": self._api_key, PROTOCOL_HEADER: PLANE_WIRE_PROTOCOL}
+                ),
             )
         if resp.status_code in (401, 403):
             raise RunnerAuthError(f"runner register rejected ({resp.status_code})")

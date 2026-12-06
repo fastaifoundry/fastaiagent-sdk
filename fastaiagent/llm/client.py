@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from fastaiagent._internal.async_utils import run_sync
 from fastaiagent._internal.config import get_config
 from fastaiagent._internal.errors import LLMError, LLMProviderError, LLMRateLimitError
+from fastaiagent._internal.scrub import CREDENTIAL_HEADERS, RedactedHeaders
 from fastaiagent.llm.decisions import DecisionResult
 from fastaiagent.llm.message import (
     Message,
@@ -350,7 +351,7 @@ def _inject_system_text(body: dict[str, Any], extra_text: str) -> None:
 
 
 #: Headers that carry the client's credential — ``extra_headers`` cannot replace them.
-_CREDENTIAL_HEADERS = frozenset({"authorization", "x-api-key", "x-goog-api-key", "api-key"})
+_CREDENTIAL_HEADERS = CREDENTIAL_HEADERS
 
 _CONTEXT_OVERFLOW_CODES = frozenset({"context_length_exceeded", "string_above_max_length"})
 _CONTEXT_OVERFLOW_PHRASES = (
@@ -599,6 +600,10 @@ def _usage_span_kwargs(usage: dict[str, Any]) -> dict[str, Any]:
 _BUILTIN_PROVIDERS: frozenset[str] = frozenset(
     {"openai", "anthropic", "ollama", "azure", "bedrock", "custom"}
 )
+#: Built-ins that can never serve the default OpenAI model id, so ``model=`` is
+#: required (1.111.0). ``azure`` and ``custom`` keep the default: an Azure
+#: deployment or an OpenAI-compatible gateway can serve ``gpt-4o-mini``.
+_MODEL_REQUIRED: frozenset[str] = frozenset({"anthropic", "bedrock", "ollama"})
 
 
 class _Unset:
@@ -708,9 +713,15 @@ class LLMClient:
         reasoning: str | None = None,
         cache: bool | str = False,
         api: str = "chat",
-        **kwargs: Any,
+        region: str | None = None,
     ):
         """Configure a client for one provider and model.
+
+        ``region`` is the AWS region of a Bedrock client (default
+        ``us-east-1``); other providers ignore it. Before 1.111.0 it was read
+        from ``**kwargs``, which also took any misspelt keyword without a word:
+        ``LLMClient(modle="gpt-5-mini")`` ran the default model. An unknown
+        keyword is now a ``TypeError``.
 
         ``api`` (1.91.0) picks OpenAI's endpoint: ``"chat"`` (Chat Completions,
         the default) or ``"responses"`` (the Responses API — see
@@ -781,7 +792,16 @@ class LLMClient:
         self.provider = provider
         # An omitted model is the preset's default (1.91.0). Before, every
         # provider got ``gpt-4o-mini`` — a client for Gemini or Groq that sent an
-        # OpenAI model id and could never succeed. Built-ins keep that default.
+        # OpenAI model id and could never succeed. The built-ins that cannot serve
+        # that id refuse at construction (1.111.0): they used to fail only on the
+        # first call, with the provider's "model not found".
+        if model is None and provider in _MODEL_REQUIRED:
+            raise ValueError(
+                f"LLMClient(provider={provider!r}) needs model=: there is no default "
+                f"{provider} model, and the SDK's default ('gpt-4o-mini') is an OpenAI "
+                f"id that {provider} does not serve. Pass the model id, for example "
+                f"LLMClient(provider={provider!r}, model='<a model {provider} serves>')."
+            )
         if model is None:
             model = preset.default_model if preset is not None else "gpt-4o-mini"
         self.model: str = model
@@ -830,7 +850,7 @@ class LLMClient:
             _validate_openai_client(openai_client)
         self._openai_client = openai_client
         self._openai_client_is_async = self._detect_async_client(openai_client)
-        self._extra = kwargs
+        self.region: str | None = region
         self._preset = preset
 
     @staticmethod
@@ -1955,7 +1975,9 @@ class LLMClient:
                 f"No API key for provider '{self.provider}'. "
                 f"Set the api_key parameter or the {env_label} environment variable."
             )
-        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
+        headers = RedactedHeaders(
+            {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
+        )
         url = f"{self.base_url.rstrip('/')}/decisions"
         async with self._new_async_client() as client:
             resp = await client.post(url, json=body, headers=headers)
@@ -2249,10 +2271,11 @@ class LLMClient:
                 f"Example: LLMClient(provider='{self.provider}', "
                 f"model='{self.model}', api_key='...')"
             )
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        }
+        # A mapping whose repr hides the key (1.111.0): the frames that raise on a
+        # failed call hold it, and tracebacks print frame variables.
+        headers = RedactedHeaders(
+            {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
+        )
         self._apply_extras(body, headers, kwargs)
 
         return headers
@@ -2641,6 +2664,20 @@ class LLMClient:
                     tool_choice
                 ]
 
+        # The key is never a variable of this frame (1.111.0): it takes **kwargs, so
+        # pytest's traceback shows its first variables besides its arguments.
+        headers = RedactedHeaders(
+            {
+                "Content-Type": "application/json",
+                "x-api-key": self._anthropic_api_key(),
+                "anthropic-version": "2023-06-01",
+            }
+        )
+        self._apply_extras(body, headers, kwargs)
+
+        return body, headers
+
+    def _anthropic_api_key(self) -> str:
         api_key = self.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         if not api_key:
             raise LLMProviderError(
@@ -2649,14 +2686,7 @@ class LLMClient:
                 f"Example: LLMClient(provider='anthropic', "
                 f"model='{self.model}', api_key='sk-ant-...')"
             )
-        headers = {
-            "Content-Type": "application/json",
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-        }
-        self._apply_extras(body, headers, kwargs)
-
-        return body, headers
+        return api_key
 
     async def _call_anthropic(
         self, messages: list[Message], tools: list[dict[str, Any]] | None = None, **kwargs: Any
@@ -2954,7 +2984,7 @@ class LLMClient:
 
         client = boto3.client(
             "bedrock-runtime",
-            region_name=self._extra.get("region", "us-east-1"),
+            region_name=self.region or "us-east-1",
             # ``base_url`` is the Converse endpoint when set: a VPC endpoint, a
             # proxy, or a test server. Unset, boto3 picks the regional default.
             endpoint_url=self.base_url or None,
@@ -3398,12 +3428,11 @@ class LLMClient:
             data["max_pdf_pages"] = self.max_pdf_pages
         if self.max_image_size_mb != _cfg.max_image_size_mb:
             data["max_image_size_mb"] = self.max_image_size_mb
-        # Constructor extras are an ALLOWLIST: only ``region`` (Bedrock), which
-        # decides where the call goes and is no secret. Before 1.91.0 it was
-        # dropped, so a replayed or plane-dispatched Bedrock agent ran in
-        # us-east-1 (X9). Anything else in ``**kwargs`` may be a credential.
-        if self._extra.get("region"):
-            data["region"] = str(self._extra["region"])
+        # ``region`` (Bedrock) decides where the call goes and is no secret.
+        # Before 1.91.0 it was dropped, so a replayed or plane-dispatched
+        # Bedrock agent ran in us-east-1 (X9).
+        if self.region:
+            data["region"] = str(self.region)
         # Reasoning and caching change what a replayed or plane-dispatched run
         # does, and neither is a secret (1.91.0; new keys signed off 2026-10-18).
         # Emitted only when set, so a default client's payload is unchanged.
@@ -3451,7 +3480,9 @@ class LLMClient:
                 )
         return cls(
             provider=data.get("provider", "openai"),
-            model=data.get("model", "gpt-4o-mini"),
+            # Absent (``to_dict`` always writes it): the constructor's default, so a
+            # preset gets its own model and a provider that needs one says so.
+            model=data.get("model"),
             api_key=None,  # N5: never trust a serialized api_key
             base_url=base_url,
             temperature=data.get("temperature"),

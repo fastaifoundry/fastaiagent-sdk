@@ -32,6 +32,20 @@ except ImportError:  # pragma: no cover — exercised by subprocess test
     pytest_dataset = _missing_pytest  # type: ignore[assignment]
 
 from fastaiagent.eval.agent_metrics import Hallucination, ReflectionQuality, TaskCompletion
+
+# The built-in scorers, by class (1.111.0). By name ("exact_match", "contains" ...)
+# they always worked; ``RegexMatch`` takes a pattern, so it is instance-only and
+# had no public import path before.
+from fastaiagent.eval.builtins import (
+    Blocked,
+    Contains,
+    CostUnder,
+    ExactMatch,
+    JSONValid,
+    Latency,
+    LengthBetween,
+    RegexMatch,
+)
 from fastaiagent.eval.compare import RunComparison, compare_runs, load_run
 from fastaiagent.eval.gate import GateReport, gate
 from fastaiagent.eval.harden import HardeningReport, Recommendation, aharden, harden
@@ -92,6 +106,15 @@ __all__ = [
     "DecisionJudge",
     "Scorecard",
     "MetricSummary",
+    # Built-in scorers
+    "ExactMatch",
+    "Contains",
+    "JSONValid",
+    "RegexMatch",
+    "LengthBetween",
+    "Latency",
+    "CostUnder",
+    "Blocked",
     # Agent CI: gates + baseline comparison
     "gate",
     "GateReport",

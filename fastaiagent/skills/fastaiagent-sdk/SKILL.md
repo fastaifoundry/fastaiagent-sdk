@@ -38,8 +38,10 @@ Each is a mistake assistants make today.
    tool and reusing its recorded output; the SDK's own `rerun()` blocks tools you did not supply
    or allow (`references/tools.md`).
 7. **Never put a key in code.** Read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `FASTAIAGENT_API_KEY`
-   and the rest from the environment. Never print or log one. If a key is not in the environment,
-   ask the user how to load it; do not search their home directory or other projects for one.
+   and the rest from the environment. Never print or log one. When a key seems missing, check
+   first (`bool(os.environ.get("OPENAI_API_KEY"))`, never the value): if it is set, say so and
+   write it nowhere. If it is not, ask the user how to load it; do not search their home directory
+   or other projects for one.
 8. **Write an offline test next to every agent** with `fastaiagent.testing.TestModel`
    (see `references/testing.md`). A test that needs a live model key is marked and skipped
    without one.
@@ -49,8 +51,12 @@ Each is a mistake assistants make today.
     with the project's own interpreter (for example `.venv/bin/python
     .agents/skills/fastaiagent-sdk/scripts/check_imports.py desk/agent.py`); it works from the
     project root. Use that interpreter for every command, not a bare `python`, which can be a
-    different Python without the SDK; never report "not installed" from a bare `python`. It resolves every `fastaiagent` import and attribute against the installed SDK
-    and flags removed names. Then run your offline test. Then, if the user's model key is in the
+    different Python without the SDK; never report "not installed" from a bare `python`. Against the
+    installed SDK it checks imports and attributes, keyword arguments (`AgentConfig(max_steps=6)` is
+    an error), methods on SDK objects you built in the same file, removed names and values, and plain
+    functions in `tools=[...]`; it warns on a tool without `replay_class`, a key in the file and a
+    `connect()` without a target. Fix every error; it cannot see values decided at run time, so
+    "0 errors" means the names exist, not that the code works. Then run your offline test. Then, if the user's model key is in the
     environment, run the real entry point once and read what it prints. Offline tests use scripted
     models, so they cannot see a wrong model id, a missing key or a dead server. **Never "fix" a
     model id or an address you have not tried:** a failing real run is evidence, your belief is
@@ -70,7 +76,9 @@ Each is a mistake assistants make today.
 | More than one agent: `Supervisor` + `Worker`, `Swarm`, `Chain` | `references/teams.md` |
 | Safety checks on input, output or tool calls | `references/guardrails.md` |
 | Measuring quality: `evaluate`, scorers, the pytest plugin, gates | `references/evals.md` |
-| Testing a conversation (`simulate`), generating scenarios, suggested fixes (`harden`), `Scorecard`, repeated runs | `references/simulation.md` |
+| Testing a conversation (`simulate`), generating scenarios, suggested fixes (`harden`), improving a prompt automatically (`optimize`, "AutoLLM"), `Scorecard`, repeated runs | `references/simulation.md` |
+| Answering from documents (RAG): `LocalKB`, `PlatformKB`, embedders, a KB as a tool | `references/knowledge.md` |
+| Serving an agent over HTTP (`fastaiagent agent serve`, FastAPI), status codes, per-user memory behind a server | `references/serving.md` |
 | Connecting to a platform: what it supplies (guardrail rules, prompts, datasets, judges, knowledge bases) and receives (traces, eval verdicts), the connected-agent checklist, push, the runner, the CLI | `references/platform.md` |
 | Guardrails authored on the platform | `references/guardrails.md`, "Plane-authored rules" |
 | Eval datasets, judges and verdicts on the platform | `references/evals.md`, "With a platform" |
@@ -114,7 +122,9 @@ For a real run, pass `llm=LLMClient(provider=..., model=...)` with the key in th
 ## Starting a new project
 
 A project that only has agents and tests is not finished: tests must run with plain `pytest`, and
-something must actually start the agent.
+something must actually start the agent. Check the first with the project's `pytest` script
+(`.venv/bin/pytest`), not `python -m pytest`, which puts the project folder on the import path and
+passes even when `pytest.ini` is missing.
 
 ```text
 my_app/
