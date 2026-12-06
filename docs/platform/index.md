@@ -361,7 +361,7 @@ fa.disconnect()
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import (
+from fastaiagent import (
     PlatformAuthError,          # Invalid or expired API key
     PlatformConnectionError,    # Cannot reach the platform
     PlatformNotConnectedError,  # fa.connect() not called

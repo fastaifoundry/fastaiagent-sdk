@@ -79,8 +79,8 @@ baseline   dev=0.600
  iter 2 [fewshot]       dev=1.000 (+0.400)  ACCEPT  — few-shot k=4
  (rejected candidates omitted)
 ------------------------------------------------------------
-best dev=0.600 REGRESSED on holdout → reverted to baseline
-holdout     best=0.533 (baseline=0.600, Δ-0.067) → reverted
+best dev=0.600 REGRESSED on holdout -> reverted to baseline
+holdout     best=0.533 (baseline=0.600, delta=-0.067) -> reverted
 ```
 
 Read the accepted rationale: the proposer had learned, from the train failures it was shown, that *shipping delays are P3*. Dev agreed. Holdout held a ticket about security keys *7 working days* late, which the house rules make P2, and the winner got it wrong. A winner that looks perfect on the data it was tuned toward, and loses on data it never saw, is exactly the case the guard exists for. The run reported `reverted`, the agent kept v1, and the fix was more data: with 120 tickets in matched pairs the same loop reached [0.967 on holdout](../flagships/autollm-closed-loop.md#a-real-run).
@@ -229,7 +229,7 @@ And the live case, from the [judge-calibration example](../flagships/judge-calib
 baseline   dev=0.900
  iter 1 [instructions]  dev=1.000 (+0.100)  ACCEPT  — Adds clear guardrails against committing to…
 best        dev=1.000
-holdout     best=1.000 (baseline=0.800, Δ+0.200) → winner kept
+holdout     best=1.000 (baseline=0.800, delta=+0.200) -> winner kept
 ```
 
 The agent couldn't win by learning the selection judge's blind spots, because a different judge graded the final exam.
@@ -262,7 +262,7 @@ Optimization — decider (stopped: budget)
 baseline   dev=0.000
  iter 1 [instructions]  dev=1.000 (+1.000)  ACCEPT  — be decisive
 best        dev=1.000
-holdout     best=1.000 (baseline=0.000, Δ+1.000) → winner kept
+holdout     best=1.000 (baseline=0.000, delta=+1.000) -> winner kept
 
 evaluation passes written to local.db: 5  (cap was 5)
 ```

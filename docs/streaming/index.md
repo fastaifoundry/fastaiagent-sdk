@@ -267,7 +267,7 @@ asyncio.run(chat())
 Streaming errors are raised as exceptions, same as non-streaming:
 
 ```python
-from fastaiagent._internal.errors import (
+from fastaiagent import (
     LLMProviderError,        # LLM API error (auth, rate limit, etc.)
     MaxIterationsError,      # Tool loop exceeded max_iterations
     GuardrailBlockedError,   # Guardrail rejected input/output

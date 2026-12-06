@@ -672,6 +672,13 @@ async def execute_chain(
                 max_iter = edge.cycle_config.get("max_iterations", 10)
                 exit_condition = edge.cycle_config.get("exit_condition")
 
+                # The loop edge's own condition= (1.111.0): it goes back only
+                # while the condition holds, as an ordinary edge is followed only
+                # when its condition holds. It was ignored, so a loop meant to
+                # stop on it (``{{state.tries}} < 3``) ran to its cap and raised.
+                if edge.condition and not _evaluate_condition(edge.condition, routing_context):
+                    continue  # not taken: proceed normally, and the pass is not counted
+
                 iteration_counters.setdefault(counter_key, 0)
                 iteration_counters[counter_key] += 1
 

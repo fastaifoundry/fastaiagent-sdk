@@ -1,11 +1,24 @@
 # What older answers get wrong
 
-Read this when your memory of the SDK predates 1.109.0, or when code or advice you recall fails: each row is something that was removed, renamed or changed in meaning between 1.40 and 1.109.0. Purely additive features are left out.
+Read this when your memory of the SDK predates 1.111.0, or when code or advice you recall fails: each row is something that was removed, renamed or changed in meaning between 1.40 and 1.111.0. Purely additive features are left out.
 
 Rule of thumb: if an answer from memory imports a framework adapter, calls `connect()` with only a key, or waits for an approval inside `arun()`, it is out of date.
 
 | Old (what you may remember) | Now | Since |
 |---|---|---|
+| `AgentConfig(max_steps=6)` / `AgentConfig(max_cost=0.05)` is accepted (and ignored: the run had no limit) | An unknown field raises `ValidationError`. The fields are `max_iterations`, `timeout_seconds`, `max_total_tokens`, `max_cost_usd` ... (`agents.md`). `Agent.from_dict` drops a payload's unknown config keys with a warning. | 1.111.0 |
+| `LLMClient(...)` takes any extra keyword (a typo such as `modle=` was silently dropped) | An unknown keyword raises `TypeError`; Bedrock's `region=` is a named parameter. | 1.111.0 |
+| `LLMClient(provider="anthropic")` with no `model=` builds (with the OpenAI id `gpt-4o-mini`) and fails at the first call | `anthropic`, `bedrock` and `ollama` raise `ValueError` at construction; pass `model=`. `azure` / `custom` keep the `gpt-4o-mini` fallback. | 1.111.0 |
+| `MaxIterationsError`, `ToolExecutionError`, `ChainCycleError`, `LLMProviderError` ... import from `fastaiagent._internal.errors` | Every SDK exception imports from `fastaiagent` (`from fastaiagent import MaxIterationsError`). The old path still works. | 1.111.0 |
+| `from fastaiagent.chain import node` (or `interrupt`, `idempotent`) gives a module: `@node(...)` raises `TypeError: 'module' object is not callable` | It works; `from fastaiagent import node` works on every version. | 1.111.0 |
+| `RegexMatch`, `LengthBetween`, `Latency`, `CostUnder` import from `fastaiagent.eval.builtins` only | Also from `fastaiagent.eval`. | 1.111.0 |
+| A replay fork's `modify_config(model="...")` changes the model | It never did (the key was dropped). It now raises `TypeError`: `modify_config` takes `AgentConfig` fields only. | 1.111.0 |
+| The `simulate()` judge sees only the replies, so a criterion about tool use is judged from the wording | The judge also reads each turn's tool calls (`TranscriptTurn.tool_calls`); the same criteria can give a different verdict. | 1.111.0 |
+| `chain.connect(a, b, condition=..., max_iterations=N)`: the loop runs to its cap and raises whatever the condition says | A loop edge goes back only while its `condition=` holds, then the chain takes the source's other edges. | 1.111.0 |
+| A guardrail block inside `evaluate()` is "infrastructure-failed and NOT scored" (errored) | It is scored: the case records `blocked_by`; a case with an `expected` answer that is blocked fails; `blocked` scorer with `expected_blocked=` checks that a block happened. Blocks no longer count towards `max_error_rate`. | 1.110.0 |
+| `simulate()` raises (and returns nothing) when one agent turn is blocked by a guardrail or raises | A blocked reply is an assistant turn with `blocked_by`, and the judge scores the conversation; any other raise ends only its own scenario, as errored. | 1.110.0 |
+| `fastaiagent agent serve` answers every failed run with a bare `500` | Guardrail block `422` (`{"error": "guardrail_blocked", ...}`, never the blocked text), timeout `504`, unpriceable `max_cost_usd` `500` with `"error": "run_limit_unchecked"`. | 1.110.0 |
+| `Agent(tools=[my_function])` fails later with `AttributeError: 'function' object has no attribute 'name'` | Raises `TypeError` at `Agent(...)`, naming the function: decorate it with `@tool` or wrap it in `FunctionTool`. | 1.110.0 |
 | `harden()` on a `simulate()` run counts a scenario that was not judged (judge outage, paused agent) as a failure and asks the model to fix it | It is left out of the analysis and of `failure_count`, and counted in `report.not_judged`; with nothing judged, no model is called and the summary says "Nothing was analysed" | 1.109.0 |
 | A chain edge that goes back without `max_iterations` / `exit_condition` is skipped and the run "completes" | The run raises `ChainError` (`form a loop through ordinary edges`) before any node runs. Mark the back edge with `max_iterations=N`. | 1.106.0 |
 | `chain.resume()` restarts at the node after the last checkpoint in graph order; a resumed loop's count starts at zero | It carries on where the run was: the same branch, a sibling that was still waiting, the same loop pass and count. A chain whose nodes or edges changed since the run raises `ChainResumeError`. `fork` changes apply at the fork point, so they can change its branch. | 1.106.0 |

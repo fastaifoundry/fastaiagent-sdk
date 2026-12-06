@@ -240,7 +240,7 @@ policy. All work from sync or async contexts (including Jupyter notebooks).
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import (
+from fastaiagent import (
     ToolError,           # Base tool error
     ToolExecutionError,  # Tool failed during execution
     ToolSchemaError,     # Invalid tool schema

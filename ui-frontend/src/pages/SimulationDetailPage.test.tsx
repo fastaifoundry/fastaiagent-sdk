@@ -156,6 +156,38 @@ describe("SimulationDetailPage", () => {
     expect(card).not.toHaveTextContent("No recommendations were made.");
   });
 
+  it("lists the tools an assistant turn called, as the judge read them (1.111.0)", async () => {
+    mockSim([
+      scenario("lookup", {
+        passed: 1,
+        transcript: [
+          { turn_index: 0, role: "user", content: "Where is order A1?", trace_id: null },
+          {
+            turn_index: 1,
+            role: "assistant",
+            content: "Your order shipped.",
+            trace_id: null,
+            tool_calls: [
+              { name: "order_status", arguments: { order_id: "A1" }, output: "shipped" },
+              { name: "refund", arguments: { order_id: "A1" }, error: "not allowed" },
+            ],
+          },
+        ],
+      }),
+    ]);
+    renderWithProviders(
+      <Routes>
+        <Route path="/simulations/:runId" element={<SimulationDetailPage />} />
+      </Routes>,
+      { route: "/simulations/s1" }
+    );
+    fireEvent.click(await screen.findByText("lookup"));
+    const calls = await screen.findByTestId("turn-tool-calls-1");
+    expect(calls).toHaveTextContent('order_status({"order_id":"A1"}) → shipped');
+    expect(calls).toHaveTextContent('refund({"order_id":"A1"}) → error: not allowed');
+    expect(screen.queryByTestId("turn-tool-calls-0")).toBeNull();
+  });
+
   it("filters by the errored outcome", async () => {
     const spy = mockSim([scenario("timeout", { error: "boom" })]);
     renderWithProviders(

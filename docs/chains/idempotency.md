@@ -111,7 +111,7 @@ def bad():
 
     ```python
     from fastaiagent import IdempotencyError
-    from fastaiagent._internal.errors import ToolExecutionError
+    from fastaiagent import ToolExecutionError
 
     try:
         chain.execute({"order_id": "A-1"})

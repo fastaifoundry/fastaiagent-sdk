@@ -73,6 +73,12 @@ class TranscriptTurn:
     #: ``content`` is then a marker saying so, which is what the simulated user
     #: and the judge see, and the conversation goes on.
     blocked_by: str | None = None
+    #: The tools the agent called on this turn, in order (1.111.0): each a
+    #: ``{"name", "arguments"}`` dict with the tool's ``"output"`` or its
+    #: ``"error"``. The judge reads them with the reply; the simulated user does
+    #: not, as a real user sees only the reply. Empty on a user turn, a blocked
+    #: turn and an adapter's turn that returns plain text.
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -83,6 +89,8 @@ class TranscriptTurn:
         }
         if self.blocked_by:
             out["blocked_by"] = self.blocked_by
+        if self.tool_calls:
+            out["tool_calls"] = self.tool_calls
         return out
 
 
@@ -164,7 +172,10 @@ class SimulatedUser:
             "If the conversation has reached a natural end or your goal is "
             "satisfied, reply with exactly END."
         )
-        convo = _format_transcript(transcript) or "(no messages yet — open the conversation)"
+        convo = (
+            _format_transcript(transcript, with_tool_calls=False)
+            or "(no messages yet — open the conversation)"
+        )
         response = await llm.acomplete([SystemMessage(system), _UserMessage(convo)])
         text = (response.content or "").strip()
         if not text or text.upper() == "END":
@@ -246,6 +257,8 @@ class SimulationResults:
         return sum(1 for r in self.results if r.error)
 
     def summary(self) -> str:
+        # Plain ASCII (1.111.0): ✓ / ✗ / ⊘ raised UnicodeEncodeError when the
+        # summary was printed to a Windows stdout that is piped (cp1252).
         lines = ["Simulation Results", "=" * 50]
         for r in self.results:
             status = "ERROR" if r.error else ("PASS" if r.passed else "FAIL")
@@ -255,10 +268,10 @@ class SimulationResults:
             blocks = [t.blocked_by for t in r.transcript if t.blocked_by]
             if blocks:
                 by = ", ".join(sorted(set(blocks)))
-                lines.append(f"    ⊘ {len(blocks)} agent turn(s) blocked by a guardrail ({by})")
+                lines.append(f"    {len(blocks)} agent turn(s) blocked by a guardrail ({by})")
             for v in r.verdicts:
-                mark = "!" if v.errored else ("✓" if v.passed else "✗")
-                lines.append(f"    {mark} ({v.kind}) {v.criterion}")
+                mark = "error" if v.errored else ("pass" if v.passed else "fail")
+                lines.append(f"    [{mark}] ({v.kind}) {v.criterion}")
         lines.append("-" * 50)
         lines.append(
             f"{self.pass_count}/{len(self.results)} passed (pass_rate={self.pass_rate:.0%})"
@@ -377,9 +390,60 @@ class SimulationResults:
 # --------------------------------------------------------------------------- #
 
 
-def _format_transcript(transcript: list[TranscriptTurn]) -> str:
-    """Render the transcript as readable role-prefixed lines."""
-    return "\n".join(f"{t.role}: {t.content}" for t in transcript)
+#: How much of a tool call's arguments, and of its result, the judge is shown.
+_TOOL_TEXT_LIMIT = 500
+
+
+def _clip(text: str) -> str:
+    return text if len(text) <= _TOOL_TEXT_LIMIT else text[:_TOOL_TEXT_LIMIT] + "…"
+
+
+def _tool_call_line(call: dict[str, Any]) -> str:
+    args = _clip(json.dumps(call.get("arguments") or {}, default=str))
+    if "error" in call:
+        result = "error: " + _clip(str(call["error"]))
+    else:
+        result = _clip(str(call.get("output", "")))
+    return f"tool call: {call.get('name', '')}({args}) -> {result}"
+
+
+def _format_transcript(transcript: list[TranscriptTurn], *, with_tool_calls: bool = True) -> str:
+    """Render the transcript as readable role-prefixed lines.
+
+    With ``with_tool_calls`` (the judge, ``harden()``), an assistant turn's tool
+    calls come first, a ``tool call:`` line each, since they ran before the reply
+    (1.111.0). Before, the judge read the replies alone and could fail a
+    criterion about tool use for an agent that did call the tool. The simulated
+    user is shown the conversation without them: a real user sees only replies.
+    """
+    lines: list[str] = []
+    for t in transcript:
+        if with_tool_calls:
+            lines.extend(_tool_call_line(c) for c in t.tool_calls)
+        lines.append(f"{t.role}: {t.content}")
+    return "\n".join(lines)
+
+
+def _turn_tool_calls(result: Any) -> list[dict[str, Any]]:
+    """The tool calls on an agent's turn, read from its ``AgentResult`` (or an
+    adapter's result with a ``tool_calls`` list of the same records)."""
+    calls = getattr(result, "tool_calls", None)
+    if not isinstance(calls, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for c in calls:
+        if not isinstance(c, dict):
+            continue
+        call: dict[str, Any] = {
+            "name": str(c.get("tool_name") or c.get("name") or ""),
+            "arguments": c.get("arguments") or {},
+        }
+        if c.get("error") is not None:
+            call["error"] = str(c["error"])
+        elif "output" in c:
+            call["output"] = c["output"] if isinstance(c["output"], str) else str(c["output"])
+        out.append(call)
+    return out
 
 
 def _transcript_to_messages(transcript: list[TranscriptTurn]) -> list[Message]:
@@ -393,11 +457,15 @@ def _transcript_to_messages(transcript: list[TranscriptTurn]) -> list[Message]:
     return out
 
 
+#: An agent's turn: its reply, the turn's trace id and its tool calls.
+_AgentTurn = tuple[str, str | None, list[dict[str, Any]]]
+
+
 def _make_agent_runner(
     agent: Agent | AgentAdapter,
-) -> Callable[[list[TranscriptTurn]], Awaitable[tuple[str, str | None]]]:
+) -> Callable[[list[TranscriptTurn]], Awaitable[_AgentTurn]]:
     """Return an async runner that, given the transcript, returns
-    ``(reply_text, trace_id)`` for the agent's next turn.
+    ``(reply_text, trace_id, tool_calls)`` for the agent's next turn.
 
     Native ``Agent`` instances use the additive ``messages=`` param (the last
     user turn becomes ``input``, the rest becomes prior ``messages``). Any other
@@ -407,17 +475,21 @@ def _make_agent_runner(
 
     if isinstance(agent, Agent):
 
-        async def run_native(transcript: list[TranscriptTurn]) -> tuple[str, str | None]:
+        async def run_native(transcript: list[TranscriptTurn]) -> _AgentTurn:
             last_user = transcript[-1].content
             prior = _agent_history(transcript[:-1])
             with _pause_as_scenario_stop():
                 result = await agent.arun(input=last_user, messages=prior)
             _stop_if_paused(result)
-            return (result.output or ""), getattr(result, "trace_id", None)
+            return (
+                (result.output or ""),
+                getattr(result, "trace_id", None),
+                _turn_tool_calls(result),
+            )
 
         return run_native
 
-    async def run_adapter(transcript: list[TranscriptTurn]) -> tuple[str, str | None]:
+    async def run_adapter(transcript: list[TranscriptTurn]) -> _AgentTurn:
         messages = _agent_history(transcript)
         with _pause_as_scenario_stop():
             out: Any = agent(messages)
@@ -425,8 +497,8 @@ def _make_agent_runner(
                 out = await out
         _stop_if_paused(out)
         if hasattr(out, "output"):
-            return (out.output or ""), getattr(out, "trace_id", None)
-        return str(out), None
+            return (out.output or ""), getattr(out, "trace_id", None), _turn_tool_calls(out)
+        return str(out), None, []
 
     return run_adapter
 
@@ -624,8 +696,9 @@ async def _run_scenario(
         # 2. Alternate agent / user turns until the cap or an early stop.
         while transcript and len(transcript) < scenario.max_turns:
             blocked_by: str | None = None
+            tool_calls: list[dict[str, Any]] = []
             try:
-                reply, trace_id = await run_agent(transcript)
+                reply, trace_id, tool_calls = await run_agent(transcript)
             except _ScenarioPaused as paused:
                 # The agent is waiting on a decision; the conversation ends here.
                 error = str(paused)
@@ -649,6 +722,7 @@ async def _run_scenario(
                     content=reply,
                     trace_id=trace_id,
                     blocked_by=blocked_by,
+                    tool_calls=tool_calls,
                 )
             )
             if len(transcript) >= scenario.max_turns:

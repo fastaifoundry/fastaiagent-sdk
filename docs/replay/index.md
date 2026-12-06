@@ -107,7 +107,7 @@ Trace: b6acf1ef2c2779bbc2fcf80802ae0534
 Name: agent.support-bot
 Status: OK
 Spans: 4
-Duration: 2025-01-15T10:30:00Z → 2025-01-15T10:30:02.5Z
+Duration: 2025-01-15T10:30:00Z -> 2025-01-15T10:30:02.5Z
 
 Steps:
   [0] agent.run
@@ -196,7 +196,7 @@ print(f"Steps executed: {result.steps_executed}")
 |--------|----------------|
 | `modify_prompt(new_prompt)` | System prompt for the LLM call at the fork point |
 | `modify_input(new_input)` | Input data passed to the step |
-| `modify_config(**kwargs)` | Agent/LLM configuration (temperature, max_tokens, etc.) |
+| `modify_config(**kwargs)` | `AgentConfig` fields (`temperature`, `max_tokens`, `max_iterations` ...). Any other key raises `TypeError` (1.111.0; before, it was dropped, so `modify_config(model=...)` reran on the recorded model) |
 | `with_determinism(mode, on_miss=)` | How the model is called: `live`, `recorded`, `deterministic` |
 | `with_tool_override(name, fn_or_tool)` | Replace one tool; never registered globally |
 | `with_tool_stub(name, returns=)` | Replace one tool with a stub returning `returns` (1.89.0) |
@@ -443,7 +443,7 @@ Trace: b6acf1ef2c2779bbc2fcf80802ae0534
 Name: agent.support-bot
 Status: UNSET
 Spans: 4
-Duration: 2026-10-30T23:05:17.562451+00:00 → 2026-10-30T23:05:19.459172+00:00
+Duration: 2026-10-30T23:05:17.562451+00:00 -> 2026-10-30T23:05:19.459172+00:00
 
 Steps:
   [0] agent.support-bot
@@ -501,7 +501,7 @@ print(f"Diverged at step {comparison.diverged_at}")
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import ReplayError
+from fastaiagent import ReplayError
 
 try:
     step = replay.inspect(99)

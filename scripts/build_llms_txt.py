@@ -29,6 +29,8 @@ PAGES = [
     ("Chains", "chains/", "Graph workflows: cycles, typed nodes, human approval"),
     ("Guardrails", "guardrails/", "Input, output and tool-call safety checks"),
     ("Evaluation", "evaluation/", "evaluate(), scorers, the pytest plugin, CI gates"),
+    ("Knowledge bases", "knowledge-base/", "LocalKB, PlatformKB, embedders, a KB as a tool"),
+    ("Deployment", "deployment/", "fastaiagent agent serve, FastAPI, status codes"),
     ("Testing without a model", "testing/", "TestModel and FunctionModel"),
     ("Tracing and replay", "tracing/", "Local traces, OpenTelemetry, replay"),
     ("Platform", "platform/", "connect(), prompts, push, the runner"),
@@ -104,8 +106,8 @@ def build_index() -> str:
         "## Read first",
         "",
         f"- [Full reference for coding assistants]({SITE}/llms-full.txt): "
-        "the ten rules, then agents, tools, teams, guardrails, evals, platform, testing, "
-        "what changed",
+        "the ten rules, then agents, tools, teams, guardrails, evals, simulation, "
+        "knowledge bases, serving, platform, testing, what changed",
         f"- [Use fastaiagent with a coding assistant]({SITE}/getting-started/coding-assistants/): "
         "install the skills (`fastaiagent skills install`)",
         f"- [Agent Studio from the command line]({SITE}/platform/agent-studio/): "

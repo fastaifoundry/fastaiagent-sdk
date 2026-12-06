@@ -312,6 +312,33 @@ def test_an_agent_without_output_type_streams_no_partials() -> None:
     assert not [e for e in asyncio.run(drain()) if isinstance(e, PartialOutput)]
 
 
+def test_only_run_re_asks_a_reply_that_does_not_validate() -> None:
+    """What the skill and docs say (1.111.0): ``run`` re-asks; ``stream()`` and
+    ``astream`` take the first reply. A Copilot run in the 2026-12 audit had to read
+    the SDK source to learn it."""
+    calls: list[int] = []
+
+    def first_bad(_m: Any) -> str:
+        calls.append(1)
+        return '{"city": "Rome"}' if len(calls) == 1 else '{"city": "Rome", "celsius": 24}'
+
+    def agent() -> Agent:
+        calls.clear()
+        return Agent(name="w", llm=FunctionModel(first_bad), output_type=Forecast)
+
+    assert agent().run("Rome").parsed == Forecast(city="Rome", celsius=24)
+    assert len(calls) == 2
+
+    result = agent().stream("Rome")
+    assert (result.parsed, len(calls)) == (None, 1)
+
+    async def drain() -> list[Any]:
+        return [e async for e in agent().astream("Rome")]
+
+    data = [e.data for e in asyncio.run(drain()) if isinstance(e, PartialOutput)]
+    assert (data[-1], len(calls)) == ({"city": "Rome"}, 1)
+
+
 # ── Bedrock helpers (real boto3, dummy credentials) ────────────────────────
 
 

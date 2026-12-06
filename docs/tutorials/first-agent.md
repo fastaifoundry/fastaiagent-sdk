@@ -43,7 +43,7 @@ print(Replay.load(result.trace_id).summary())
 # Name: agent.assistant
 # Status: UNSET
 # Spans: 4
-# Duration: 2026-10-31T01:06:02.624746+00:00 → 2026-10-31T01:06:04.359789+00:00
+# Duration: 2026-10-31T01:06:02.624746+00:00 -> 2026-10-31T01:06:04.359789+00:00
 #
 # Steps:
 #   [0] agent.assistant

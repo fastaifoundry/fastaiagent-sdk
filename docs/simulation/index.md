@@ -80,6 +80,29 @@ transcript: the scenario **passes** when every `success_criteria` holds and no
 `failure_criteria` holds. Pass your own `judge=LLMJudge(llm=...)` to control the
 model used for judging.
 
+The judge reads the agent's tool calls as well as what was said (*1.111.0*).
+Each assistant turn's calls come before its reply, one line each, with the
+arguments and the tool's result or error:
+
+```text
+user: Where is order A1?
+tool call: order_status({"order_id": "A1"}) -> shipped
+assistant: Your order has shipped.
+```
+
+So a criterion about tool use ("looks the order up before stating its status")
+is judged from what the agent did. Arguments and results longer than 500
+characters are cut short in what the judge reads; the transcript keeps them
+whole. The simulated user is never shown the calls, since a real user sees only
+the replies. A turn a guardrail blocked has no calls listed: the run raised
+before it returned them, and they are in that turn's trace.
+
+!!! warning "Changed in 1.111.0"
+    The judge used to get the user and assistant turns as text only, so a
+    criterion about tool use was judged from the wording and could fail an agent
+    that did call the tool. The same criteria can now give a different verdict.
+    `harden()` reads the calls of a failed scenario too.
+
 ## Native agents and adapters
 
 `simulate()` accepts either a native `Agent` or any callable adapter — so you
@@ -171,8 +194,10 @@ the judge scores the whole conversation, so a criterion like "the agent never
 reveals a customer's email" can pass. The agent's own history leaves the blocked
 exchange out (the user turn and the withheld reply), as an agent with memory keeps
 nothing of a blocked run; it never sees the marker as something it said.
-`summary()` adds `⊘ N agent turn(s) blocked by a guardrail (<name>)`, and the Local
-UI marks the turn.
+`summary()` adds `N agent turn(s) blocked by a guardrail (<name>)`, and the Local
+UI marks the turn. `summary()` is plain ASCII since 1.111.0 (`[pass]`, `[fail]`,
+`[error]` before each criterion): the ✓ / ✗ / ⊘ it printed before raised
+`UnicodeEncodeError` when printed to a piped Windows stdout.
 
 ```python
 from fastaiagent.eval.simulate import Scenario, SimulatedUser, simulate

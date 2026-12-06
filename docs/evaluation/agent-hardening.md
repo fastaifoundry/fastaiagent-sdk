@@ -92,9 +92,9 @@ print(report.summary())
 # Hardening Report — support (3 failing case(s))
 # ============================================================
 # 1. [instructions] State the 30-day refund window explicitly and cite the policy section.
-#      ↳ The agent answered "I don't know" to refund questions.
+#      why: The agent answered "I don't know" to refund questions.
 # 2. [tools] Add a `lookup_order(order_id)` tool.
-#      ↳ Several scenarios needed live order status the agent couldn't provide.
+#      why: Several scenarios needed live order status the agent couldn't provide.
 
 for rec in report.recommendations:
     print(rec.target, "→", rec.recommendation)   # target ∈ instructions|model|tools|guardrails|memory

@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from fastaiagent._internal.callable_module import make_module_callable
+
 ParallelFailureMode = Literal["continue", "fail_fast", "any_success"]
 
 
@@ -193,3 +195,7 @@ def node(
         )
 
     return deco
+
+
+# ``from fastaiagent.chain import node`` gives this module; calling it calls node().
+make_module_callable(__name__, "node")

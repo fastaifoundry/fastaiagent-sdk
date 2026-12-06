@@ -228,6 +228,26 @@ Every field:
 | `output_mode` | `"auto"` | How `output_type` is asked for: `"native"`, `"tool"`, `"prompt"` (1.91.0, see [Structured Output](../structured-output/index.md#choosing-how-it-is-asked-for-output_mode-1910)) |
 | `timeout_seconds` / `max_total_tokens` / `max_cost_usd` | `None` | Run limits (1.91.0, [below](#run-limits-and-cancel-1910)) |
 
+A field that is not in this table raises `pydantic.ValidationError` (since
+1.111.0):
+
+```text
+AgentConfig(max_steps=6)
+ValidationError: 1 validation error for AgentConfig
+max_steps
+  Extra inputs are not permitted
+```
+
+!!! warning "Changed in 1.111.0"
+    Before 1.111.0 an unknown field was accepted and **ignored**:
+    `AgentConfig(max_steps=6)` built an agent that still stopped at
+    `max_iterations=10`, and `AgentConfig(max_cost=0.5)` set no budget. If an
+    agent of yours now raises here, the name it uses is not one this SDK reads:
+    `max_steps` is `max_iterations`, `max_cost` is `max_cost_usd`, `timeout` is
+    `timeout_seconds`. A config loaded with `Agent.from_dict` (one the platform
+    or Agent Studio wrote) is still tolerant: a key this version does not know is
+    dropped with one warning, so an older SDK can load a newer plane's agent.
+
 `temperature` and `max_tokens` go on **every** model call of the run — each turn
 of the tool loop, the structured-output re-ask and a guardrail re-ask — in place
 of the `LLMClient`'s own values. A value passed to the call itself
@@ -537,7 +557,7 @@ for g in result.guardrails:
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import (
+from fastaiagent import (
     AgentError,              # Base agent error
     AgentTimeoutError,       # The run passed AgentConfig.timeout_seconds (1.91.0)
     RunLimitError,           # max_cost_usd set, but the run cannot be priced (1.91.0)

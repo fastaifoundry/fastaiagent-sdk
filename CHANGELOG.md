@@ -7,6 +7,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.111.0] - 2026-12-06 — What coding assistants got wrong
+
+The 2026-12 skills audit had Claude Code and GitHub Copilot build agents from the packaged
+skill. Most of their mistakes were guesses the SDK accepted without a word: a misspelt
+setting that was ignored, an import that gave a module, a provider with no model that failed
+only at the first call. The checker the skill tells them to run caught 8 of the 20 mistakes
+the audit collected. This release makes the SDK refuse those guesses, makes the checker catch
+all 20, and fills in the skill where the assistants had nothing to read. It also shows the
+`simulate()` judge the agent's tool calls, which one run was failed for not having.
+
+### Changed (breaking)
+
+- **`AgentConfig` refuses a field it does not have** (`pydantic.ValidationError`).
+  `AgentConfig(max_steps=6)` built an agent that still stopped at 10 iterations, and
+  `AgentConfig(max_cost=0.05)` set no budget at all. Use `max_iterations`, `max_cost_usd`,
+  `timeout_seconds`. `Agent.from_dict` stays tolerant: a config key from a newer SDK or the
+  platform is dropped with one warning, so a pull never fails over it.
+- **`LLMClient` refuses an unknown keyword** (`TypeError`). `LLMClient(modle="gpt-5-mini")`
+  ran the default model, and `tempature=0` was dropped. `**kwargs` was there only for
+  Bedrock's region, which is now a named parameter: `LLMClient(provider="bedrock",
+  region="eu-west-1")`. `to_dict()` / `from_dict()` keep it.
+- **`LLMClient(provider="anthropic")` with no `model=` raises `ValueError`**, as do `bedrock`
+  and `ollama`. It used to build a client with the OpenAI id `gpt-4o-mini`, which failed at
+  the first call with "model not found". `openai`, `azure` and `custom` keep the
+  `gpt-4o-mini` default, since an Azure deployment or an OpenAI-compatible gateway may serve
+  it. `LLMClient.from_dict` without a `model` now takes the provider's own default (a preset
+  such as `groq` gets its model) instead of `gpt-4o-mini`.
+- **A replay fork's `modify_config()` refuses a key `AgentConfig` does not have**
+  (`TypeError`; the Local UI's fork route answers `422`). `modify_config(model="gpt-5")`
+  reran on the recorded model, and the comparison looked real.
+
+### Changed (behaviour)
+
+- **The `simulate()` judge reads the agent's tool calls.** It was given the user and
+  assistant turns as text only, so a criterion about tool use ("looks the order up before
+  stating its status") was judged from the wording: a Copilot run in the audit got failures
+  for an agent that did look the order up. Each assistant turn now records its calls in
+  `TranscriptTurn.tool_calls` (`{"name", "arguments"}` with `"output"` or `"error"`), and the
+  judge reads them as `tool call: name({...}) -> result` lines before the reply, arguments and
+  results cut at 500 characters. The same criteria can now give a different verdict. The
+  simulated user is not shown the calls; `harden()` is. `to_dict()`, `export()` and the
+  stored transcript add `tool_calls` only to a turn that made calls, and the Local UI lists
+  them on the turn. An adapter that returns an `AgentResult` keeps its calls; one that
+  returns text has none. A blocked turn lists none: the run raised before returning them.
+
+### Fixed
+
+- **`from fastaiagent.chain import node`** (and `interrupt`, `idempotent`) gave the module of
+  that name, so `@node(...)` raised `TypeError: 'module' object is not callable` and
+  `interrupt(...)` failed only when a run reached the gate. Calling one of these modules now
+  calls its function; they are still modules.
+- **`LocalKB` without the `kb` extra** failed on its first `add()` with a bare
+  `No module named 'faiss'`. It now says to install `fastaiagent[kb]`, or to use
+  `LocalKB(search_type="keyword")`, which needs no extra.
+- **A loop edge's `condition=` was ignored.** `chain.connect("count", "draft",
+  condition="{{state.tries}} < 3", max_iterations=10)` went back every time, so a loop meant
+  to stop after three tries ran to its cap and raised `ChainCycleError`, which carries no
+  draft. A loop edge now goes back only while its condition holds; when it does not, the
+  chain takes the source's other edges and the pass is not counted. `exit_condition` and
+  `max_iterations` work as before. A Codex run in the audit wrote this loop; a chain built
+  on the platform and pulled with `Chain.from_dict` gets the same fix.
+- **An API key no longer shows in a traceback.** The OpenAI, Anthropic and Gemini request
+  paths (and the MCP client and runner channel) held the key in a plain `headers` dict, and
+  a traceback that prints local variables (`pytest` does on a failing test that calls the
+  model) printed it. The headers are now a dict whose `repr` masks `Authorization`,
+  `x-api-key`, `x-goog-api-key` and `api-key`; the request still sends the key. The audit's
+  own Gemini test log showed a key this way.
+- **Printing a summary failed on Windows when stdout was piped** (CI, `python x.py > out.txt`,
+  a subprocess): such a stdout encodes with cp1252, and `print()` raised
+  `UnicodeEncodeError` on characters outside it. `SimulationResults.summary()` (✓ ✗ ⊘),
+  `HardeningReport.summary()` (↳), `EvalResults.compare()` (→),
+  `OptimizationReport.summary()` (Δ →) and `Replay.summary()` (→) now write plain ASCII:
+  `[pass]` / `[fail]` / `[error]` before a criterion, `why:` before a rationale, `->`,
+  `delta=`. A script that matched the old characters in this text needs the new ones.
+  The new test that runs the skill's snippets found it in the Windows CI job.
+- **The routing example in `docs/chains/index.md` always went to billing.** Its conditions
+  were `{{node_results.classify.output}}` with no operator, which is true for any non-empty
+  output. They now compare (`== billing`, `== technical`) and the third edge is the default.
+
+### Added
+
+- **Every SDK exception imports from `fastaiagent`**: `MaxIterationsError`,
+  `ToolExecutionError`, `ChainCycleError`, `LLMProviderError`, `IdempotencyError` and the
+  rest of `_internal/errors.py`. Fifteen docs pages imported them from `_internal`; they now
+  use the public name. The old path still works.
+- **The eval scorer classes import from `fastaiagent.eval`**: `ExactMatch`, `Contains`,
+  `RegexMatch`, `JSONValid`, `LengthBetween`, `Latency`, `CostUnder`, `Blocked`.
+
+### Skills
+
+- **The checker (`scripts/check_imports.py`) catches what the audit saw.** It reads the file
+  without running it. New: an unknown keyword on any SDK call (with the likely name:
+  `max_steps` → `max_iterations`), an attribute an SDK object does not have, a provider
+  with no model, `tools=[fn]` with an undecorated function, a tool with no `replay_class`
+  (`MCPTool.from_server` included, where it travels in `**kwargs`),
+  a removed value (`wait_for_approval=True`), a key in code (printed masked), a private
+  import that has a public name. A folder check (`check_imports.py .`) skips virtualenvs,
+  `node_modules` and hidden folders, among them the skill's own installed copies.
+- **Two new references**: `knowledge.md` (`LocalKB`, `PlatformKB`, embedders, a KB as a
+  tool, a runnable keyword-search example) and `serving.md` (`fastaiagent agent serve`, its
+  routes and status codes, a FastAPI app, per-user memory behind a server).
+- **The groundedness example passes when copied.** The rule got the notes, but the model was
+  never given them, so a real model answered from what it knew and the rule blocked the run.
+  The example and `docs/guardrails/actions.md` now give the model the same documents.
+- **Streaming and structured output: what each call gives you.** Only `run` / `arun`
+  re-ask a reply that does not validate. `stream()` takes the first reply (`parsed` is
+  `None` when it does not validate), and `astream` returns no result: the last
+  `PartialOutput.data` is the whole reply, unvalidated. The skill and
+  `docs/structured-output` now say so, with a snippet that validates it. Two Copilot runs
+  read the SDK's source to find this out; the docs said the reply was validated "on the
+  result", which `astream` does not have.
+- `simulation.md` lists the fields of a `CriterionVerdict` and a `TranscriptTurn`. A Copilot
+  run guessed `verdict.criterion_type` (it is `kind`). It also shows what the judge reads,
+  tool calls included.
+- `guardrails.md` shows a custom `tool_call` guardrail on a tool's arguments. A Copilot run
+  built that check as middleware raising `StopAgent`, which stops the run without recording
+  a guardrail.
+- `SKILL.md` says to check "tests run with plain `pytest`" with `.venv/bin/pytest`:
+  `python -m pytest` puts the project on the import path and passed a project whose plain
+  `pytest` failed.
+- The `CLAUDE.md` / `AGENTS.md` pointer that `fastaiagent skills install` writes says to run
+  the checker with the project's own Python. A bare `python` can be one without the SDK, and
+  an assistant in the audit then reported fastaiagent as not installed.
+- `changed.md` lists the 1.110.0 and 1.111.0 changes; rule 10 says what "run the real thing"
+  means when there is no key. Rule 7 says to check whether a key is already set before doing
+  anything with one: a Copilot run handed a key it already had wrote it into a `.env`.
+- `examples/116_mcp_tool.py` sets `replay_class` on its MCP tools.
+- `teams.md` shows how to stop a loop after N tries without an error (a counter node and
+  the edge's `condition=`), next to the rule not to write cap middleware, which a Codex run
+  read as "no counter at all". `docs/chains/cyclic-workflows.md` has the same section.
+- `tests/test_skill_snippets_run.py` runs every snippet in the skill as a script, offline.
+  A snippet that needs a key, a platform or an extra says so with a `# needs:` line and is
+  run by hand.
+- `docs/llms.txt` lists the knowledge-base and deployment pages.
+
 ## [1.110.0] - 2026-12-04 — What a training course found
 
 Building a RAG-to-production training course on 1.109.0 turned up fourteen issues. Three were

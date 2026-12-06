@@ -660,7 +660,8 @@ class EvalResults:
             avg_b = sum(r.score for r in b) / max(len(b), 1)
             diff = avg_b - avg_a
             sign = "+" if diff > 0 else ""
-            lines.append(f"{name}: {avg_a:.2f} → {avg_b:.2f} ({sign}{diff:.2f})")
+            # "->", not an arrow: printable on a piped Windows stdout (1.111.0).
+            lines.append(f"{name}: {avg_a:.2f} -> {avg_b:.2f} ({sign}{diff:.2f})")
         return "\n".join(lines)
 
 

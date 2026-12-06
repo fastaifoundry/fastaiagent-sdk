@@ -23,7 +23,7 @@ fastaiagent.FunctionTool(name, fn=, description=, parameters=, replay_class=, va
 - `validate_args=True` (default) coerces the model's arguments to your hints (`"21"` becomes `21`). Invalid arguments return an error `ToolResult` the model sees; the function is not called.
 - `async def` tools are supported. A sync tool with `timeout=` runs in a worker thread: on timeout the agent moves on, but the thread cannot be killed and finishes in the background.
 - `timeout=` (seconds, must be > 0), `max_retries=` (>= 0) with exponential backoff `retry_delay * 2**attempt`, `output_type=` (validates/coerces the return value; a mismatch becomes an error result). Invalid values raise `ValueError` at construction. Only set `max_retries` on tools that are safe to repeat.
-- A tool that raises does not abort the run: after retries the agent loop hands the model `Error: Tool '<name>' failed: ...`. Calling `.execute()` yourself raises `ToolExecutionError` (`fastaiagent._internal.errors`).
+- A tool that raises does not abort the run: after retries the agent loop hands the model `Error: Tool '<name>' failed: ...`. Calling `.execute()` yourself raises `ToolExecutionError` (`from fastaiagent import ToolExecutionError`).
 - `ToolResult(output=, error=, metadata=)`: `.success` is `error is None`. A custom tool may return `ToolResult(error="...")` instead of raising.
 - Tool names must be unique inside one agent (middleware tools included, `ValueError`), and `final_result` is reserved when `output_mode="tool"`.
 
@@ -174,7 +174,7 @@ def build_agent() -> Agent:
         replay_class="read_only",  # true only because this server's tools only read
         timeout=30,
     )
-    return Agent(name="files", llm=LLMClient(provider="openai", model="gpt-4o-mini"), tools=tools)
+    return Agent(name="files", llm=LLMClient(provider="openai", model="gpt-5-mini"), tools=tools)
 ```
 
 **An MCP server is optional infrastructure.** `from_server` connects when it is called, so an agent

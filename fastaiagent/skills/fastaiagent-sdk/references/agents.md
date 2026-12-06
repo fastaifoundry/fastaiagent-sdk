@@ -111,11 +111,13 @@ fastaiagent.testing.FunctionModel(fn, model=, delay_ms=, decide_fn=)
 ## LLMClient
 
 ```signature
-fastaiagent.LLMClient(provider=, model=, api_key=, base_url=, temperature=, max_tokens=, max_retries=, fallbacks=, reasoning=, cache=, api=, openai_client=, extra_body=, extra_headers=, **kwargs)
+fastaiagent.LLMClient(provider=, model=, api_key=, base_url=, temperature=, max_tokens=, max_retries=, fallbacks=, reasoning=, cache=, api=, openai_client=, extra_body=, extra_headers=, region=)
 ```
 
+- An unknown keyword raises `TypeError` (since 1.111.0; before, `LLMClient(modle="gpt-5-mini")` silently ran the default model). `region=` is the AWS region of a `bedrock` client (default `us-east-1`).
 - `provider` defaults to `"openai"`. Built in: `openai`, `anthropic`, `ollama`, `azure`, `bedrock`, `custom`. Presets (key read from the provider's own env var): `gemini`, `groq`, `openrouter`, `deepseek`, `together`, `fireworks`, `perplexity`, `mistral`, `lmstudio`, `vllm`, `sambanova`, `cerebras`.
-- Always pass `model=` for every provider except `openai` and the presets: the built-ins `anthropic`, `ollama`, `azure`, `bedrock`, `custom` fall back to the OpenAI id `gpt-4o-mini`, which they cannot serve.
+- Always pass `model=` for every provider except `openai` and the presets. `anthropic`, `bedrock` and `ollama` raise `ValueError` without one (since 1.111.0; before, they were built with the OpenAI id `gpt-4o-mini` and failed at the first call). `azure` and `custom` still fall back to `gpt-4o-mini`: pass the deployment or model name your endpoint serves.
+- Any server that speaks the OpenAI Chat Completions API works as `LLMClient(provider="custom", base_url="https://.../v1", model=...)` (key from `OPENAI_API_KEY` or the user's environment).
 - Never hard-code `api_key=`. Leave it unset and export the provider's env var (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`...). A missing key raises `LLMProviderError` at the first call, not at construction.
 - `max_retries=0` is the default: transient provider errors are not retried unless you set it. `fallbacks=[LLMClient(...)]` are tried in order after a failure.
 - `api="responses"` selects OpenAI's Responses API and is valid only for `openai`/`azure`/`custom`; other providers raise `ValueError`.
@@ -129,7 +131,8 @@ fastaiagent.AgentConfig(max_iterations=, tool_choice=, temperature=, max_tokens=
 ```
 
 - All fields are keyword-only. Range checks raise a pydantic `ValidationError`: `max_iterations` 1-100 (default 10), `output_retries` 0-5 (default 2), `guardrail_retries` 0-5 (default 1), `max_parallel_tools` 1-64 (default 4).
-- Exceeding `max_iterations` raises `fastaiagent._internal.errors.MaxIterationsError` (not exported at the top level). Raise the limit or fix the loop; do not catch-and-ignore.
+- An unknown field raises `ValidationError` too (since 1.111.0). Before, `AgentConfig(max_steps=6)` or `AgentConfig(max_cost=0.05)` was accepted and ignored, so the run had no limit: on an older SDK, check the spelling against the signature above.
+- Exceeding `max_iterations` raises `MaxIterationsError` (`from fastaiagent import MaxIterationsError`). Raise the limit or fix the loop; do not catch-and-ignore.
 - `tool_choice` is `auto|required|none`. `required` forces only the first turn (so the loop can still answer); `none` applies to every turn. Any other value raises.
 - `temperature`/`max_tokens` here go on every model call of the run and override the client's own values.
 - `parallel_tools=True` runs one turn's tool calls concurrently, but falls back to sequential when a checkpointer, middleware or managed governance is active. Do not rely on it alongside middleware.
@@ -145,6 +148,7 @@ fastaiagent.AgentConfig(max_iterations=, tool_choice=, temperature=, max_tokens=
 - Read `result.parsed`, not `json.loads(result.output)`. On a parse or validation failure the agent re-asks up to `output_retries` times; if it still fails, `parsed` is `None` and `output` holds the raw text. It does not raise. Always check `result.parsed is not None`. Prefer this to hand-written `response_format=`, which returns raw JSON with no parsing or retry.
 - `AgentConfig(output_mode=...)` is `auto` (default), `native`, `tool` or `prompt`. Use `"tool"` for an agent that calls tools and must still return a typed answer; it adds a reserved tool named `final_result`, so no tool of yours may use that name (`ValueError`).
 - `astream` also yields `PartialOutput(data=...)` while the answer forms; `data` is unvalidated.
+- Only `run`/`arun` re-ask. Streaming does not: `stream()` returns an `AgentResult` whose `parsed` is `None` when the first reply does not validate, and `astream` returns no result at all. With `astream`, the last `PartialOutput.data` is the whole reply: validate it yourself (second example). Use `run`/`arun` when you need the re-asks more than the live text.
 
 ```python
 import json
@@ -167,6 +171,39 @@ assert result.parsed is not None and result.parsed.age == 30
 
 bad = Agent(name="x", llm=TestModel(response="not json")).run("Alice", output_type=Person)
 assert bad.parsed is None and bad.output == "not json"  # no exception
+```
+
+```python
+import asyncio
+import json
+
+from pydantic import BaseModel, ValidationError
+
+from fastaiagent import Agent, PartialOutput
+from fastaiagent.testing import TestModel
+
+
+class Reply(BaseModel):
+    answer: str
+    confidence: float
+
+
+llm = TestModel(response=json.dumps({"answer": "Shipped", "confidence": 0.9}))
+agent = Agent(name="desk", llm=llm, output_type=Reply)
+
+
+async def stream_reply(question: str) -> Reply | None:
+    data = None
+    async for event in agent.astream(question):
+        if isinstance(event, PartialOutput):
+            data = event.data  # show it as it forms; it is not validated
+    try:
+        return Reply.model_validate(data)  # astream validates nothing and never re-asks
+    except ValidationError:
+        return None
+
+
+assert asyncio.run(stream_reply("Where is A1001?")) == Reply(answer="Shipped", confidence=0.9)
 ```
 
 ## Dynamic instructions
@@ -261,7 +298,7 @@ assert result.stop_reason == "tool_budget"
 
 ## Memory (brief)
 
-`Agent(memory=...)` takes any object with `get_context(query, max_messages)` and `add(message)`. Use `Memory(...)` (recommended; keyword-only: `location`, `user_id`, `agent_id`, `window`, `learn`, `summarize`, `recall`, `semantic`, `embedder`, `max_users`...) for a durable per-user store plus a conversation window; `AgentMemory(max_messages=)` is a plain sliding window; `ComposableMemory` mixes blocks. `Memory()` defaults to a local SQLite store. For many users, pass `user_id=lambda ctx: ...` and always call with `context=RunContext(...)`: a run whose resolver returns nothing gets no conversation memory (it is not shared with other users). `learn=llm` extracts durable facts from user messages only. The full surface (tiers, summaries, recall) is in the repo's `docs/agents/memory.md`; read it before using anything beyond the snippet.
+`Agent(memory=...)` takes any object with `get_context(query, max_messages)` and `add(message)`. Use `Memory(...)` (recommended; keyword-only: `location`, `user_id`, `agent_id`, `window`, `learn`, `summarize`, `recall`, `semantic`, `embedder`, `max_users`...) for a durable per-user store plus a conversation window; `AgentMemory(max_messages=)` is a plain sliding window; `ComposableMemory` mixes blocks. `Memory()` defaults to a local SQLite store. For many users, pass `user_id=lambda ctx: ...` and always call with `context=RunContext(...)`: a run whose resolver returns nothing gets no conversation memory (it is not shared with other users). `learn=llm` extracts durable facts from user messages only. The full surface (tiers, summaries, recall) is at <https://docs.fastaiagent.net/agents/memory/>; read it before using anything beyond the snippet. Behind a server, see `serving.md`.
 
 ```python
 from dataclasses import dataclass

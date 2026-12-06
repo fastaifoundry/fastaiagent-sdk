@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from fastaiagent._internal.errors import ToolExecutionError
+from fastaiagent._internal.scrub import RedactedHeaders
 from fastaiagent.tool.base import Tool, ToolResult
 
 _INSTALL = 'MCPTool needs the official MCP client: pip install "fastaiagent[mcp]"'
@@ -136,7 +137,8 @@ async def _session(
 
     from mcp.client.streamable_http import streamable_http_client
 
-    headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
+    # Hides the token in a repr, as tracebacks print frame variables (1.111.0).
+    headers = RedactedHeaders({"Authorization": f"Bearer {auth_token}"} if auth_token else {})
     async with httpx.AsyncClient(
         transport=_GuardedTransport(),
         headers=headers,

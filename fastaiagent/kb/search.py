@@ -31,7 +31,16 @@ class FaissIndex:
     """
 
     def __init__(self, dimension: int, index_type: IndexType = "flat"):
-        import faiss
+        try:
+            import faiss
+        except ImportError as err:
+            # The bare "No module named 'faiss'" said nothing about the extra (1.111.0).
+            raise ModuleNotFoundError(
+                "LocalKB's vector and hybrid search (the default) need FAISS, which comes "
+                "with the kb extra: pip install 'fastaiagent[kb]'. "
+                "LocalKB(search_type='keyword') needs no extra.",
+                name="faiss",
+            ) from err
 
         self._dimension = dimension
         self._index_type = index_type

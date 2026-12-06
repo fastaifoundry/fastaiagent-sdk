@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic_core import to_jsonable_python
 
+from fastaiagent._internal.callable_module import make_module_callable
 from fastaiagent.chain.interrupt import _execution_id
 
 if TYPE_CHECKING:
@@ -183,3 +184,7 @@ def _unwrap(stored: Any) -> tuple[bool, Any]:
         return True, stored[_ENVELOPE]
     # A pre-1.92.0 row: a bare value, where ``None`` meant "not cached".
     return stored is not None, stored
+
+
+# ``from fastaiagent.chain import idempotent`` gives this module; calling it calls idempotent().
+make_module_callable(__name__, "idempotent")

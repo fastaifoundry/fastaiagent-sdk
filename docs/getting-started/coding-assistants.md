@@ -99,23 +99,38 @@ The repository is generated from the SDK at each release; it does not take pull 
 2. The assistant loads `SKILL.md` and reads the reference for the area — for example
    `references/tools.md` before it writes a tool.
 3. It writes the code and an offline test using `fastaiagent.testing.TestModel`.
-4. It runs the checker from the skill's folder:
+4. It runs the checker from the skill's folder, with the project's own Python (a bare `python`
+   can be another interpreter without the SDK):
 
 ```bash
-python .agents/skills/fastaiagent-sdk/scripts/check_imports.py agent.py tests/
+.venv/bin/python .agents/skills/fastaiagent-sdk/scripts/check_imports.py agent.py tests/
 ```
 
-The checker resolves every `fastaiagent` import and every `fa.something` attribute against
-the installed SDK, and names the replacement for anything that was removed:
+The checker reads the files without running them and checks them against the installed SDK:
+imports and attributes, keyword arguments, methods called on SDK objects built in the same
+file, removed names and values, and plain functions passed in `tools=[...]`. It warns about a
+tool without `replay_class`, anything that looks like a key (shown masked) and `connect()`
+without a target. For example:
 
 ```text
 agent.py:3: error: cannot import discover_tools from fastaiagent.tool (removed. Use MCPTool.from_server(...) (needs the [mcp] extra).)
-agent.py:7: warn: connect() needs target=... (or FASTAIAGENT_TARGET in the environment); there is no default since 1.100.0.
-checked 1 file(s): 1 error(s), 1 warning(s)
+agent.py:6: warn: tool without replay_class=: say whether it is 'read_only', 'idempotent' or 'side_effecting' (unset means side_effecting).
+agent.py:16: error: AgentConfig() has no keyword 'max_steps' (did you mean max_iterations?)
+agent.py:18: warn: connect() needs target=... (or FASTAIAGENT_TARGET in the environment); there is no default since 1.100.0.
+agent.py:19: error: Agent objects have no attribute 'run_sync'
+checked 1 file(s): 3 error(s), 2 warning(s)
 ```
 
 It exits `0` when clean, `1` on an error (or on a warning with `--strict`), and `2` if the SDK
-is not importable from that Python. You can run it yourself, or in CI.
+is not importable from that Python. You can run it yourself, or in CI. It cannot follow values
+decided at run time, so a clean result means the names and keywords exist, not that the agent
+works: the offline test and one real run still matter.
+
+This skill has been tried in Claude Code and in the GitHub Copilot CLI (with its default model,
+Claude Sonnet 5.5, and with GPT-5.3-Codex) on eight tasks: a new agent, structured output and
+streaming, guardrails, evals, simulation, a chain loop, upgrading old code, and a request to put a
+key in code. Copilot loaded it with its own skill tool in some runs and read the files the
+`AGENTS.md` pointer names in the others.
 
 ## The Studio skill
 
@@ -140,9 +155,9 @@ It never prints or stores a key, reports a refusal and its reason instead of ret
 team one worker at a time, and stops and asks if someone changed the draft in the console. It needs a
 platform at 0.20.0 or later and an API key with the **Agent Studio** permissions.
 
-This skill has not been tried by hand in GitHub Copilot, Cursor or Google Antigravity yet, so this page
-does not claim it works there: it is in the folder each of them reads, and the checklist for trying it
-is in the SDK repository.
+This skill has been tried in Claude Code and in GitHub Copilot in VS Code, which loads it from
+`.agents/skills`. It has not been tried in Cursor or Google Antigravity, so this page does not claim
+it works there; it is in the folder each of them reads.
 
 ## What it does not do
 

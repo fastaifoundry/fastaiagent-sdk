@@ -39,7 +39,9 @@ scenario to see:
 - the **transcript** as chat bubbles (user on the left, assistant on the right),
   with a **"view trace"** link on each assistant turn that deep-links to the
   full trace at `/traces/{trace_id}`. A turn a guardrail blocked is labelled
-  **blocked by &lt;guardrail&gt;** (1.110.0).
+  **blocked by &lt;guardrail&gt;** (1.110.0). An assistant turn that called tools
+  lists them above its reply, `name(arguments) → result` (or `→ error: …`), as
+  the judge read them (1.111.0).
 
 ![Simulation detail with transcript and per-criterion chips](screenshots/simulation-detail.png)
 

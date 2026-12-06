@@ -76,7 +76,9 @@ class HardeningReport:
         for i, r in enumerate(self.recommendations, 1):
             lines.append(f"{i}. [{r.target}] {r.recommendation}")
             if r.rationale:
-                lines.append(f"     ↳ {r.rationale}")
+                # Plain ASCII (1.111.0): "↳" raised UnicodeEncodeError on a
+                # piped Windows stdout (cp1252).
+                lines.append(f"     why: {r.rationale}")
         return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:

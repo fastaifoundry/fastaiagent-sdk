@@ -485,8 +485,8 @@ results_v2 = evaluate(agent_fn=agent_v2, dataset=data, scorers=scorers)
 print(results_v1.compare(results_v2))
 # Comparison
 # ==================================================
-# exact_match: 0.80 → 0.90 (+0.10)
-# contains: 0.95 → 0.98 (+0.03)
+# exact_match: 0.80 -> 0.90 (+0.10)
+# contains: 0.95 -> 0.98 (+0.03)
 ```
 
 ## Combining Multiple Scorers
@@ -577,7 +577,7 @@ print(results.summary())
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import EvalError
+from fastaiagent import EvalError
 
 try:
     results = evaluate(

@@ -552,6 +552,21 @@ class ForkedReplay:
         return self
 
     def modify_config(self, **kwargs: Any) -> ForkedReplay:
+        """Change the rerun's ``AgentConfig`` fields (``temperature``, ``max_tokens``,
+        ``max_iterations`` ...).
+
+        A key that is not an ``AgentConfig`` field raises ``TypeError`` (1.111.0).
+        Before, it was dropped without a word, so ``modify_config(model="...")``
+        reran on the recorded model and looked like a comparison.
+        """
+        from fastaiagent.agent.agent import AgentConfig
+
+        unknown = sorted(k for k in kwargs if k not in AgentConfig.model_fields)
+        if unknown:
+            raise TypeError(
+                f"modify_config() got {unknown}, which AgentConfig does not have. "
+                f"It takes: {', '.join(sorted(AgentConfig.model_fields))}."
+            )
         self._modifications["config"] = kwargs
         return self
 
@@ -1460,7 +1475,8 @@ class Replay:
             f"Name: {self._trace.name}",
             f"Status: {self._trace.status}",
             f"Spans: {len(self._trace.spans)}",
-            f"Duration: {self._trace.start_time} → {self._trace.end_time}",
+            # "->", not an arrow: printable on a piped Windows stdout (1.111.0).
+            f"Duration: {self._trace.start_time} -> {self._trace.end_time}",
             "",
             "Steps:",
         ]

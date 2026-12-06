@@ -227,17 +227,26 @@ chain.add_node(
     "router",
     type=NodeType.condition,
     conditions=[
-        {"expression": "category == billing", "handle": "billing"},
-        {"expression": "category == technical", "handle": "technical"},
+        {"expression": "{{node_results.classify.output}} == billing", "handle": "billing"},
+        {"expression": "{{node_results.classify.output}} == technical", "handle": "technical"},
     ],
 )
 chain.add_node("billing_agent", agent=billing_agent)
 chain.add_node("tech_agent", agent=tech_agent)
+chain.add_node("general_agent", agent=general_agent)
 
 chain.connect("classify", "router")
-chain.connect("router", "billing_agent", condition="category == billing")
-chain.connect("router", "tech_agent", condition="category == technical")
+chain.connect("router", "billing_agent", label="billing")
+chain.connect("router", "tech_agent", label="technical")
+chain.connect("router", "general_agent")  # the default: no expression held
 ```
+
+A condition node returns the `handle` of the first expression that holds, and the chain follows
+the edge whose `label` is that handle; it does not read an edge's `condition=`. Expressions are
+templates (`{{node_results.classify.output}} == billing`): the bare `category == billing`
+compares the word `category` and never holds. Before 1.111.0 this example used both bare forms
+and unlabelled edges, and every request went to `billing_agent`; `validate()` reports the
+missing labels.
 
 ## Routing on meaning: decision nodes
 
@@ -475,7 +484,7 @@ result = await chain.resume(execution_id="<id>")
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import (
+from fastaiagent import (
     ChainError,                   # Base chain error
     ChainCycleError,              # Cycle exceeded max_iterations
     ChainCheckpointError,         # Checkpoint save/load failed

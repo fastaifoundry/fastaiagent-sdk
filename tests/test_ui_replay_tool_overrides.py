@@ -157,3 +157,11 @@ class TestToolOverridesWiring:
         assert fork._modifications.get("prompt") == "Be concise."
         assert "lookup_order" in fork._tool_overrides
         assert fork._modifications.get("config") == {"temperature": 0.0}
+
+    def test_a_config_key_agent_config_does_not_have_is_a_422(self, client: TestClient) -> None:
+        # 1.111.0: it was accepted, and the rerun dropped it.
+        fork_id = _fork(client)
+        r = client.patch(f"/api/replay/forks/{fork_id}", json={"config": {"model": "gpt-5"}})
+        assert r.status_code == 422, r.text
+        assert "AgentConfig does not have" in r.json()["detail"]
+        assert "config" not in _get_fork(fork_id)._modifications

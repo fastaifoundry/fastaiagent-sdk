@@ -125,16 +125,18 @@ class OptimizationReport:
         lines.append("-" * 60)
         if self.reverted:
             lines.append(
-                f"best dev={self.best.score:.3f} REGRESSED on holdout → reverted to baseline"
+                f"best dev={self.best.score:.3f} REGRESSED on holdout -> reverted to baseline"
             )
         else:
             lines.append(f"best        dev={self.best.score:.3f}")
         if self.holdout_best is not None and self.holdout_baseline is not None:
             hd = self.holdout_best.score - self.holdout_baseline.score
             verdict = "reverted" if self.reverted else "winner kept"
+            # Plain ASCII (1.111.0): "Δ" and "→" raised UnicodeEncodeError on a
+            # piped Windows stdout (cp1252).
             lines.append(
                 f"holdout     best={self.holdout_best.score:.3f} "
-                f"(baseline={self.holdout_baseline.score:.3f}, Δ{hd:+.3f}) → {verdict}"
+                f"(baseline={self.holdout_baseline.score:.3f}, delta={hd:+.3f}) -> {verdict}"
             )
             if self.holdout_best.errored or self.holdout_baseline.errored:
                 lines.append(

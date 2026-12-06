@@ -376,7 +376,7 @@ $ fastaiagent prompts list
 ## Error Handling
 
 ```python
-from fastaiagent._internal.errors import PromptNotFoundError, FragmentNotFoundError
+from fastaiagent import FragmentNotFoundError, PromptNotFoundError
 
 try:
     prompt = reg.load("nonexistent")

@@ -22,6 +22,11 @@ For a non-condition source node with outgoing edges:
 | No conditional matches, ≥1 unconditional sibling | The first unconditional edge fires (default fallback). |
 | No conditional matches, no unconditional sibling | See **Strict routing** below. |
 
+A loop edge (one with `max_iterations` or `exit_condition`) is decided apart from these
+rules: the chain goes back along it while its `condition=` holds (if it has one) and its
+`exit_condition` does not, at most `max_iterations` times; otherwise the rules above pick
+the source's other edges. A loop edge's `condition=` was ignored before 1.111.0.
+
 For a `NodeType.condition` source:
 
 | Result | Behavior |
