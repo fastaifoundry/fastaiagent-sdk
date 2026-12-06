@@ -268,7 +268,7 @@ baseline   dev=0.600
  iter 2 [instructions]  dev=0.800 (+0.200)  reject
 ------------------------------------------------------------
 best        dev=0.800
-holdout     best=0.750 (baseline=0.600, Δ+0.150) → winner kept
+holdout     best=0.750 (baseline=0.600, delta=+0.150) -> winner kept
 ```
 
 - `report.best_candidate.system_prompt` — the winning prompt.
@@ -316,7 +316,7 @@ baseline   dev=0.000
  iter 2 [instructions] SKIPPED — proposer failed: LLMProviderError: OpenAI API error 404 …
 ------------------------------------------------------------
 best        dev=0.000
-holdout     best=0.000 (baseline=0.000, Δ+0.000) → winner kept
+holdout     best=0.000 (baseline=0.000, delta=+0.000) -> winner kept
 proposer failed 2x — LLMProviderError: OpenAI API error 404 …
 ```
 

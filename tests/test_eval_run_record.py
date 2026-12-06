@@ -81,7 +81,7 @@ def test_results_compare_ignores_placeholders() -> None:
     b = EvalResults()
     b.add("j", ScorerResult(score=0.8, passed=True))
     b.add("j", ScorerResult.error("judge down"))
-    assert "0.80 → 0.80" in a.compare(b), "an outage read as a score drop"
+    assert "0.80 -> 0.80" in a.compare(b), "an outage read as a score drop"
 
 
 def test_started_at_precedes_the_agent_calls() -> None:

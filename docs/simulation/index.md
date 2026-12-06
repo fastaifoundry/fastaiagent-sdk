@@ -194,8 +194,10 @@ the judge scores the whole conversation, so a criterion like "the agent never
 reveals a customer's email" can pass. The agent's own history leaves the blocked
 exchange out (the user turn and the withheld reply), as an agent with memory keeps
 nothing of a blocked run; it never sees the marker as something it said.
-`summary()` adds `⊘ N agent turn(s) blocked by a guardrail (<name>)`, and the Local
-UI marks the turn.
+`summary()` adds `N agent turn(s) blocked by a guardrail (<name>)`, and the Local
+UI marks the turn. `summary()` is plain ASCII since 1.111.0 (`[pass]`, `[fail]`,
+`[error]` before each criterion): the ✓ / ✗ / ⊘ it printed before raised
+`UnicodeEncodeError` when printed to a piped Windows stdout.
 
 ```python
 from fastaiagent.eval.simulate import Scenario, SimulatedUser, simulate

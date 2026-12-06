@@ -107,7 +107,7 @@ Trace: b6acf1ef2c2779bbc2fcf80802ae0534
 Name: agent.support-bot
 Status: OK
 Spans: 4
-Duration: 2025-01-15T10:30:00Z → 2025-01-15T10:30:02.5Z
+Duration: 2025-01-15T10:30:00Z -> 2025-01-15T10:30:02.5Z
 
 Steps:
   [0] agent.run
@@ -443,7 +443,7 @@ Trace: b6acf1ef2c2779bbc2fcf80802ae0534
 Name: agent.support-bot
 Status: UNSET
 Spans: 4
-Duration: 2026-10-30T23:05:17.562451+00:00 → 2026-10-30T23:05:19.459172+00:00
+Duration: 2026-10-30T23:05:17.562451+00:00 -> 2026-10-30T23:05:19.459172+00:00
 
 Steps:
   [0] agent.support-bot

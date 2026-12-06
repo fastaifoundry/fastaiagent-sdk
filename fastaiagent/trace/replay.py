@@ -1475,7 +1475,8 @@ class Replay:
             f"Name: {self._trace.name}",
             f"Status: {self._trace.status}",
             f"Spans: {len(self._trace.spans)}",
-            f"Duration: {self._trace.start_time} → {self._trace.end_time}",
+            # "->", not an arrow: printable on a piped Windows stdout (1.111.0).
+            f"Duration: {self._trace.start_time} -> {self._trace.end_time}",
             "",
             "Steps:",
         ]

@@ -483,8 +483,8 @@ from `EvalResults.case_counts` (`eval.compare.summarize_cases`).
 ```
 Comparison
 ==================================================
-contains_keyword: 0.75 → 0.85 (+0.10)
-exact_match: 0.50 → 0.50 (0.00)
+contains_keyword: 0.75 -> 0.85 (+0.10)
+exact_match: 0.50 -> 0.50 (0.00)
 ```
 
 Shows delta per scorer. Useful for A/B testing prompt changes or model swaps.

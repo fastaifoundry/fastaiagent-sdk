@@ -257,6 +257,8 @@ class SimulationResults:
         return sum(1 for r in self.results if r.error)
 
     def summary(self) -> str:
+        # Plain ASCII (1.111.0): ✓ / ✗ / ⊘ raised UnicodeEncodeError when the
+        # summary was printed to a Windows stdout that is piped (cp1252).
         lines = ["Simulation Results", "=" * 50]
         for r in self.results:
             status = "ERROR" if r.error else ("PASS" if r.passed else "FAIL")
@@ -266,10 +268,10 @@ class SimulationResults:
             blocks = [t.blocked_by for t in r.transcript if t.blocked_by]
             if blocks:
                 by = ", ".join(sorted(set(blocks)))
-                lines.append(f"    ⊘ {len(blocks)} agent turn(s) blocked by a guardrail ({by})")
+                lines.append(f"    {len(blocks)} agent turn(s) blocked by a guardrail ({by})")
             for v in r.verdicts:
-                mark = "!" if v.errored else ("✓" if v.passed else "✗")
-                lines.append(f"    {mark} ({v.kind}) {v.criterion}")
+                mark = "error" if v.errored else ("pass" if v.passed else "fail")
+                lines.append(f"    [{mark}] ({v.kind}) {v.criterion}")
         lines.append("-" * 50)
         lines.append(
             f"{self.pass_count}/{len(self.results)} passed (pass_rate={self.pass_rate:.0%})"

@@ -74,6 +74,14 @@ all 20, and fills in the skill where the assistants had nothing to read. It also
   model) printed it. The headers are now a dict whose `repr` masks `Authorization`,
   `x-api-key`, `x-goog-api-key` and `api-key`; the request still sends the key. The audit's
   own Gemini test log showed a key this way.
+- **Printing a summary failed on Windows when stdout was piped** (CI, `python x.py > out.txt`,
+  a subprocess): such a stdout encodes with cp1252, and `print()` raised
+  `UnicodeEncodeError` on characters outside it. `SimulationResults.summary()` (✓ ✗ ⊘),
+  `HardeningReport.summary()` (↳), `EvalResults.compare()` (→),
+  `OptimizationReport.summary()` (Δ →) and `Replay.summary()` (→) now write plain ASCII:
+  `[pass]` / `[fail]` / `[error]` before a criterion, `why:` before a rationale, `->`,
+  `delta=`. A script that matched the old characters in this text needs the new ones.
+  The new test that runs the skill's snippets found it in the Windows CI job.
 - **The routing example in `docs/chains/index.md` always went to billing.** Its conditions
   were `{{node_results.classify.output}}` with no operator, which is true for any non-empty
   output. They now compare (`== billing`, `== technical`) and the third edge is the default.
