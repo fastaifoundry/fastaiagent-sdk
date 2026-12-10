@@ -159,8 +159,8 @@ fastaiagent = "fastaiagent.cli.main:app"
 fastaiagent = "fastaiagent.eval.pytest_plugin"
 
 [project.urls]
-Homepage = "https://github.com/fastaifoundry/fastaiagent-sdk"
-Documentation = "https://github.com/fastaifoundry/fastaiagent-sdk/tree/main/docs"
+Homepage = "https://fastaiagent.net"
+Documentation = "https://docs.fastaiagent.net"
 Repository = "https://github.com/fastaifoundry/fastaiagent-sdk"
 Issues = "https://github.com/fastaifoundry/fastaiagent-sdk/issues"
 Changelog = "https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/CHANGELOG.md"
