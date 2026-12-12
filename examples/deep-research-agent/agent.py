@@ -37,14 +37,14 @@ identify and filter these runs without parsing span names. The local UI
 / replay tooling can reconstruct everything from the spans.
 
 Usage:
-    python agent.py --topic "Current state of MCP server adoption in 2026"
+    python agent.py --topic "Current state of Model Context Protocol (MCP) server adoption in 2026"
     python agent.py --connect       # also push traces to FastAIAgent Platform
 
 Companion files:
     tools.py          — web_search (Tavily/Brave/Serper/mock) + web_fetch
     topology.py       — Scope + Researcher + Writer agent factories
     spans.py          — structured research-span helpers
-    memory_setup.py   — placeholder for the trace-learning loop (see PR B)
+    memory_setup.py   — learned facts (``fastaiagent learn``) for scope + write
     streaming_demo.py — astream variant
     replay_demo.py    — replay from local.db
     eval_suite.py     — golden questions + scorers

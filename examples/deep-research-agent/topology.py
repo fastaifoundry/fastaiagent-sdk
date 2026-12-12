@@ -18,8 +18,8 @@ Structured outputs:
   * Each researcher returns a typed ``ResearchFindings`` with citations
   * ``WriteAgent`` returns plain Markdown (humans + UI render this)
 
-Models default to ``gpt-4o`` for scope and write (judgment-heavy phases)
-and ``gpt-4o-mini`` for researchers (volume-heavy, cheaper). Override via
+Models default to ``gpt-5.5`` for scope and write (judgment-heavy phases)
+and ``gpt-5.4-mini`` for researchers (volume-heavy, cheaper). Override via
 ``LLM_MODEL_*`` env vars.
 """
 
@@ -218,21 +218,21 @@ Rules:
 def _scope_llm() -> fa.LLMClient:
     return fa.LLMClient(
         provider=os.getenv("LLM_PROVIDER", "openai"),
-        model=os.getenv("LLM_MODEL_SCOPE", "gpt-4o"),
+        model=os.getenv("LLM_MODEL_SCOPE", "gpt-5.5"),
     )
 
 
 def _researcher_llm() -> fa.LLMClient:
     return fa.LLMClient(
         provider=os.getenv("LLM_PROVIDER", "openai"),
-        model=os.getenv("LLM_MODEL_RESEARCHER", "gpt-4o-mini"),
+        model=os.getenv("LLM_MODEL_RESEARCHER", "gpt-5.4-mini"),
     )
 
 
 def _writer_llm() -> fa.LLMClient:
     return fa.LLMClient(
         provider=os.getenv("LLM_PROVIDER", "openai"),
-        model=os.getenv("LLM_MODEL_WRITER", "gpt-4o"),
+        model=os.getenv("LLM_MODEL_WRITER", "gpt-5.5"),
     )
 
 

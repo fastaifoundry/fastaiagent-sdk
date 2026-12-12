@@ -7,7 +7,7 @@ Every ``run_deep_research`` call persists structured spans under the
 back out of the span attributes, and prints a structured reconstruction.
 
 Why bother: it's the smallest possible illustration that traces in this
-SDK are not just an audit log — they're a queryable store. PR B's
+SDK are not just an audit log — they're a queryable store. The
 ``fastaiagent learn`` CLI builds on the same primitive.
 
 Usage:
