@@ -1,4 +1,4 @@
-"""End-to-end multimodal gate — OpenAI gpt-5-mini.
+"""End-to-end multimodal gate — OpenAI gpt-5.4-mini.
 
 Real Anthropic SDK / no — real OpenAI. No mocking. Hits the live API using
 ``OPENAI_API_KEY`` from the user's environment. The fixture image renders
@@ -39,12 +39,12 @@ def _vision_agent(name: str = "vision-test") -> Agent:
             "You are a vision assistant. Answer concisely. "
             "If you see text in the image, quote it exactly."
         ),
-        llm=LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
     )
 
 
 class TestOpenAIVisionGate:
-    """Spec test #1, #5, #6 — real OpenAI gpt-5-mini vision calls."""
+    """Spec test #1, #5, #6 — real OpenAI gpt-5.4-mini vision calls."""
 
     def test_image_input_round_trip(self) -> None:
         require_env()
@@ -53,7 +53,7 @@ class TestOpenAIVisionGate:
         result = agent.run(
             ["What letters do you see in this image?", Image.from_file(FIXTURES / "cat.jpg")]
         )
-        assert result.output, "expected non-empty output from gpt-5-mini"
+        assert result.output, "expected non-empty output from gpt-5.4-mini"
         letters = "".join(c for c in result.output.upper() if c.isalpha())
         assert "CAT" in letters, (
             f"vision response should mention CAT (any spacing); got: {result.output[:200]}"
@@ -88,8 +88,8 @@ class TestOpenAIVisionGate:
             system_prompt="Answer concisely from the document.",
             llm=LLMClient(
                 provider="openai",
-                model="gpt-5-mini",
-                reasoning="minimal",
+                model="gpt-5.4-mini",
+                reasoning="none",
                 pdf_mode="text",
             ),
         )
@@ -116,7 +116,7 @@ class TestOpenAIVisionGate:
                 "Use the take_test_image tool to fetch the picture, "
                 "then describe what letters appear in it."
             ),
-            llm=LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal"),
+            llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
             tools=[FunctionTool(name="take_test_image", fn=take_test_image)],
         )
         result = agent.run("Please fetch the test image and tell me what letters it shows.")

@@ -57,7 +57,7 @@ chain.add_node(
             "that starts with FAIL, it is feedback on your previous draft: follow it exactly. "
             "Reply with the summary only."
         ),
-        llm=LLMClient(provider="openai", model="gpt-5-mini"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini"),
     ),
 )
 chain.add_node(

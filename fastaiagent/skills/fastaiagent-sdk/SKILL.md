@@ -156,7 +156,7 @@ def main(question: str) -> None:
             target=os.environ["FASTAIAGENT_TARGET"],
         )
     try:
-        agent = build_agent(llm=LLMClient(provider="openai", model="gpt-5-mini"))
+        agent = build_agent(llm=LLMClient(provider="openai", model="gpt-5.4-mini"))
         print(agent.run(question).output)
     finally:
         fa.disconnect()  # flushes pending traces first; a no-op when never connected

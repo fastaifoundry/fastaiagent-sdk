@@ -1,7 +1,7 @@
 """Live: a real model drives a tool that charges (async ``@idempotent``) and then
 pauses; the run is resumed, and the charge must have happened exactly once.
 
-Covers the 1.92.0 fixes end to end with gpt-5-mini choosing the tool: an async
+Covers the 1.92.0 fixes end to end with gpt-5.4-mini choosing the tool: an async
 ``@idempotent`` body ran 0 times before, and inside an Agent node of a checkpointed
 Chain it ran again on every Chain resume. The offline matrix is
 ``tests/test_idempotent_runs.py``.
@@ -43,7 +43,7 @@ def _agent(charges: list[str], checkpointer: SQLiteCheckpointer | None) -> Agent
     return Agent(
         name="refunds",
         system_prompt="Always use the refund tool for refunds. Reply in one short sentence.",
-        llm=LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
         tools=[FunctionTool(name="refund", fn=refund)],
         checkpointer=checkpointer,
     )

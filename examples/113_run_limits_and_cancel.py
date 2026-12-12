@@ -14,7 +14,7 @@
     RunContext.run
         What a tool can see of the run calling it.
 
-It runs on Gemini 3.8 Flash when GEMINI_API_KEY is set, else OpenAI gpt-5-mini.
+It runs on Gemini 3.8 Flash when GEMINI_API_KEY is set, else OpenAI gpt-5.4-mini.
 
 Usage:
     zsh -lc 'python examples/113_run_limits_and_cancel.py'
@@ -54,7 +54,7 @@ def llm() -> LLMClient:
     if os.environ.get("GEMINI_API_KEY"):
         return LLMClient(provider="gemini", model="gemini-3.8-flash")
     if os.environ.get("OPENAI_API_KEY"):
-        return LLMClient(provider="openai", model="gpt-5-mini")
+        return LLMClient(provider="openai", model="gpt-5.4-mini")
     raise SystemExit("Set GEMINI_API_KEY or OPENAI_API_KEY.")
 
 

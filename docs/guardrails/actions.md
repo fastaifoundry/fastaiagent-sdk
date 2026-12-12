@@ -177,7 +177,7 @@ Each judge asks its model for `temperature=0` where the model takes it. Since
 reasoning on). Before, every check on those models was refused with a 400, so it
 errored, and with `on_error="block"` every request was blocked. To have the judge
 reason less, put it in its `llm` config:
-`{"llm": {"model": "gpt-5-mini", "reasoning": "minimal"}}`.
+`{"llm": {"model": "gpt-5.4-mini", "reasoning": "none"}}`.
 
 ### `content_safety`
 

@@ -34,15 +34,17 @@ def _build_agent(*, takes_temperature: bool = False):
 
     ``takes_temperature``: ``determinism="deterministic"`` pins
     ``temperature=0`` where the model accepts it (``gpt-4.1-mini``) and only
-    ``seed=42`` on a GPT-5 model, which rejects a non-default temperature
-    (1.91.0, X24). Every other mode runs on ``gpt-5-mini``.
+    ``seed=42`` on ``gpt-5.5``, which rejects a non-default temperature
+    (1.91.0, X24). Every other mode runs on ``gpt-5.5`` too. It was gpt-5-mini
+    until OpenAI retired it; gpt-5.4-mini can't stand in, because with reasoning
+    off it accepts temperature=0 and the seed-only branch would go untested.
     """
     from fastaiagent import Agent, LLMClient
 
     llm = (
         LLMClient(provider="openai", model="gpt-4.1-mini")
         if takes_temperature
-        else LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal")
+        else LLMClient(provider="openai", model="gpt-5.5")
     )
     return Agent(
         name="determinism-gate-bot",
@@ -87,7 +89,7 @@ class TestReplayDeterminismLive:
         [
             pytest.param(True, id="gpt-4.1-mini-pins-temperature"),
             # 1.91.0 (X24): before, the forced temperature=0 was a 400 here.
-            pytest.param(False, id="gpt-5-mini-pins-seed-only"),
+            pytest.param(False, id="gpt-5.5-pins-seed-only"),
         ],
     )
     async def test_deterministic_mode_yields_semantically_stable_output(

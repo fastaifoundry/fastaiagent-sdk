@@ -137,9 +137,9 @@ from its traces. Each winner is registered as its own version
 (`metadata.model`):
 
 ```sh
-python switch_models.py                                  # gpt-4.1, gpt-4.1-mini, gpt-5-nano
-python switch_models.py --models gpt-5-nano --ollama llama3.1:8b
-python switch_models.py --models gpt-4o-2024-08-06,gpt-5-mini   # a forced migration
+python switch_models.py                                  # gpt-4.1, gpt-4.1-mini, gpt-5.4-nano
+python switch_models.py --models gpt-5.4-nano --ollama llama3.1:8b
+python switch_models.py --models gpt-4o-2024-08-06,gpt-5.4-mini   # a forced migration
 ```
 
 From our run (2026-10-31; live prompt written for `gpt-4.1-mini`):
@@ -155,14 +155,16 @@ Re-tuned, `gpt-5-nano` goes from 0.800 to 0.900 at $0.15 per thousand tickets â€
 under 1/10 of `gpt-4.1`'s cost, at `gpt-4.1`'s holdout score. Your numbers will
 differ run to run (the models are not deterministic). ~5 minutes per OpenAI model.
 A model the provider has retired fails every case; the table then says
-"every case errored" with the provider's message, and the script exits 1. A local model through Ollama
+"every case errored" with the provider's message, and the script exits 1. `gpt-5-nano` has
+since been retired that way; the default list now runs `gpt-5.4-nano`, which is not in the
+table above. A local model through Ollama
 works too, but slowly: an 8B model took ~13 s per ticket on our laptop, so a
 re-tune (~600 calls) is hours.
 
 ## Notes
 
 - **Models.** The agent runs on `gpt-4.1-mini`; the prompts are written by
-  `gpt-5` (`proposer_llm`). Inferring a house rule from labelled failures is
+  `gpt-5.5` (`proposer_llm`). Inferring a house rule from labelled failures is
   induction â€” a reasoning model does it far better. Override with
   `TRIAGE_MODEL` and `TRIAGE_PROPOSER_MODEL`.
 - **The gate is a regression check.** It scores all 120 tickets, including

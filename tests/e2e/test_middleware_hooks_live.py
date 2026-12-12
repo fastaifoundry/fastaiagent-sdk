@@ -24,7 +24,7 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 MODELS = [
-    pytest.param("openai", "gpt-5-mini", "OPENAI_API_KEY", id="gpt-5-mini"),
+    pytest.param("openai", "gpt-5.4-mini", "OPENAI_API_KEY", id="gpt-5.4-mini"),
     pytest.param("gemini", "gemini-3.8-flash", "GEMINI_API_KEY", id="gemini-3.8-flash"),
     pytest.param("anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY", id="claude-haiku-4-5"),
 ]
@@ -133,9 +133,9 @@ def test_ctx_llm_sends_one_call_to_another_real_model() -> None:
             models.append(ctx.llm.model)
             return await call_next(messages)
 
-    agent = _agent("openai", "gpt-5-mini", FinalAnswerOnCheapModel())
+    agent = _agent("openai", "gpt-5.4-mini", FinalAnswerOnCheapModel())
     result = agent.run("Where is order A-17?")
     assert result.status == "completed"
-    assert models[0] == "gpt-5-mini"
+    assert models[0] == "gpt-5.4-mini"
     assert models[1:] and set(models[1:]) == {"gemini-3.5-flash-lite"}
-    assert agent.llm.model == "gpt-5-mini"
+    assert agent.llm.model == "gpt-5.4-mini"

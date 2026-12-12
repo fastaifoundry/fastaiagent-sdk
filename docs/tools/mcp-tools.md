@@ -27,7 +27,7 @@ tools = MCPTool.from_server(
     command=["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp/docs"]
 )
 
-agent = Agent(name="assistant", llm=LLMClient(provider="openai", model="gpt-5-mini"), tools=tools)
+agent = Agent(name="assistant", llm=LLMClient(provider="openai", model="gpt-5.4-mini"), tools=tools)
 ```
 
 Inside async code, use `await MCPTool.afrom_server(...)`. Extra keyword arguments (`timeout`,

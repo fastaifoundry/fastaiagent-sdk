@@ -57,7 +57,7 @@ agent = Agent(
         "Opened items get store credit, not a refund. Damaged parcels: ask "
         "the customer for a photo of the damage. Answer in one or two sentences."
     ),
-    llm=LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal"),
+    llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
 )
 
 RUNS = 5        # how many times each case runs

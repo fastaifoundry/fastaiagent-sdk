@@ -1,4 +1,4 @@
-"""Live: ``fastaiagent agent serve`` pauses a gpt-5-mini run on ``/run`` and
+"""Live: ``fastaiagent agent serve`` pauses a gpt-5.4-mini run on ``/run`` and
 finishes it on ``/resume`` (1.92.0). The offline cases (409, 404, token, Chain)
 are in ``tests/test_cli_agent_serve.py``.
 """
@@ -36,7 +36,7 @@ def test_serve_pauses_on_run_and_finishes_on_resume(tmp_path: Path) -> None:
             "For any refund, call ask_manager with the amount first. Then say in one "
             "sentence whether the refund was approved or declined."
         ),
-        llm=LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
         tools=[FunctionTool(name="ask_manager", fn=ask_manager)],
         checkpointer=SQLiteCheckpointer(str(tmp_path / "cp.db")),
     )

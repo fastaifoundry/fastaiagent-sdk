@@ -112,7 +112,7 @@ def build_agent(llm=None) -> Agent:
     return Agent(
         name="support",
         system_prompt="You are a support agent.",
-        llm=llm or LLMClient(provider="openai", model="gpt-5-mini"),
+        llm=llm or LLMClient(provider="openai", model="gpt-5.4-mini"),
     )
 
 def test_support_agent():
@@ -248,7 +248,7 @@ needs_openai = pytest.mark.skipif(
 def test_real_model_answers():
     from fastaiagent import Agent, LLMClient
 
-    agent = Agent(name="real", llm=LLMClient(provider="openai", model="gpt-5-mini"))
+    agent = Agent(name="real", llm=LLMClient(provider="openai", model="gpt-5.4-mini"))
     assert agent.run("Reply with the single word: pong").output.strip()
 ```
 

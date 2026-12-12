@@ -242,7 +242,7 @@ docs = ["Refunds take 5 business days."]
 agent = Agent(
     name="qa",
     system_prompt="Answer only from these notes:\n" + "\n".join(docs),  # what the model reads
-    llm=LLMClient(provider="openai", model="gpt-5-mini"),
+    llm=LLMClient(provider="openai", model="gpt-5.4-mini"),
     guardrails=[rule],
 )
 with fa.guardrail_context(context=docs):  # what the rule scores the answer against
@@ -283,7 +283,7 @@ from fastaiagent import Agent, GuardrailBlockedError, LLMClient
 
 fa.connect(api_key=os.environ["FASTAIAGENT_API_KEY"], target=os.environ["FASTAIAGENT_TARGET"])
 try:
-    agent = Agent(name="support", llm=LLMClient(provider="openai", model="gpt-5-mini"))
+    agent = Agent(name="support", llm=LLMClient(provider="openai", model="gpt-5.4-mini"))
     agent.push()  # registers it now, so its id is known before you list its rules
     plane_rules = fa.plane_guardrails_for_agent(agent.agent_id)
     print([(g.name, g.position.value) for g in plane_rules])

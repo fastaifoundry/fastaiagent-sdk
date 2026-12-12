@@ -28,7 +28,7 @@ print(response.latency_ms)     # 450
 | Provider | Setup | API Key Env Var |
 |----------|-------|-----------------|
 | **Gemini** | `LLMClient(provider="gemini", model="gemini-3.8-flash")` | `GEMINI_API_KEY` |
-| **OpenAI** | `LLMClient(provider="openai", model="gpt-5-mini")` | `OPENAI_API_KEY` |
+| **OpenAI** | `LLMClient(provider="openai", model="gpt-5.4-mini")` | `OPENAI_API_KEY` |
 | **Anthropic** | `LLMClient(provider="anthropic", model="claude-sonnet-5-5")` | `ANTHROPIC_API_KEY` |
 | **Ollama** | `LLMClient(provider="ollama", model="llama3")` | None (local) |
 | **Azure OpenAI** | `LLMClient(provider="azure", model="my-gpt-5-deployment", base_url="https://<endpoint>.openai.azure.com/openai/v1")` | `OPENAI_API_KEY` |

@@ -13,8 +13,8 @@ model's holdout eval. Each model's winner is registered as its own
 just another version — load it with ``load_agent(version=…)``.
 
     python switch_models.py                                   # 3 OpenAI sizes
-    python switch_models.py --models gpt-5-nano --ollama llama3.1:8b
-    python switch_models.py --models gpt-4o-2024-08-06,gpt-5-mini   # a forced migration
+    python switch_models.py --models gpt-5.4-nano --ollama llama3.1:8b
+    python switch_models.py --models gpt-4o-2024-08-06,gpt-5.4-mini   # a forced migration
 
 A model that fails every holdout case (a retired model answers 404) is reported
 as "every case errored" with the provider's message, and the script exits 1.
@@ -128,7 +128,7 @@ def tune(model: str, provider: str, dataset: Dataset) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--models", default="gpt-4.1,gpt-4.1-mini,gpt-5-nano")
+    parser.add_argument("--models", default="gpt-4.1,gpt-4.1-mini,gpt-5.4-nano")
     parser.add_argument("--ollama", help="also tune a local Ollama model, e.g. llama3.1:8b")
     args = parser.parse_args()
 

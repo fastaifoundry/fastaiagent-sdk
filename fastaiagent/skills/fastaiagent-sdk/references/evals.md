@@ -336,7 +336,7 @@ from fastaiagent.eval import evaluate, gate, record_gate_result
 
 fa.connect(api_key=os.environ["FASTAIAGENT_API_KEY"], target=os.environ["FASTAIAGENT_TARGET"])
 try:
-    agent = Agent(name="support", llm=LLMClient(provider="openai", model="gpt-5-mini"))
+    agent = Agent(name="support", llm=LLMClient(provider="openai", model="gpt-5.4-mini"))
     results = evaluate(agent.run, Dataset.from_platform("support-regression"), scorers=["contains"])
     report = gate(results, fail_under=["contains.pass_rate=0.9"], max_error_rate=0.1)
     record_gate_result(

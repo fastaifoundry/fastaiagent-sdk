@@ -61,10 +61,10 @@ def test_openai_context_overflow_falls_back_to_a_bigger_window() -> None:
         # The primary needs a small window, so the overflow is cheap to provoke;
         # the fallback is current.
         model="gpt-4o-mini",  # 128k window
-        fallbacks=[LLMClient(provider="openai", model="gpt-5-mini")],  # 400k window
+        fallbacks=[LLMClient(provider="openai", model="gpt-5.4-mini")],  # window past 140k
     )
     response = _ask(client, _long_prompt(140_000))
-    assert response.model.startswith("gpt-5-mini")
+    assert response.model.startswith("gpt-5.4-mini")
     assert "DONE" in (response.content or "").upper()
 
 
@@ -91,10 +91,10 @@ def test_a_dead_primary_falls_back_to_a_real_model() -> None:
     sock.close()
     client = LLMClient(
         provider="openai",
-        model="gpt-5-mini",
+        model="gpt-5.4-mini",
         api_key="unused",
         base_url=f"http://127.0.0.1:{port}/v1",
-        fallbacks=[LLMClient(provider="openai", model="gpt-5-mini")],
+        fallbacks=[LLMClient(provider="openai", model="gpt-5.4-mini")],
     )
     assert _ask(client, "Reply with the single word PONG.").content
 
@@ -105,7 +105,7 @@ def test_real_providers_accept_the_pass_through_options() -> None:
 
     openai = LLMClient(
         provider="openai",
-        model="gpt-5-mini",
+        model="gpt-5.4-mini",
         extra_body={"safety_identifier": "user-123"},
         extra_headers={"X-Client-Team": "billing"},
     )

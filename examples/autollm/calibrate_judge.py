@@ -52,7 +52,7 @@ HERE = Path(__file__).resolve().parent
 DATA = HERE / "data" / "support_replies.jsonl"
 OUT = HERE / "out"
 MODEL = os.environ.get("JUDGE_MODEL", "gpt-4.1-mini")
-PROPOSER_MODEL = os.environ.get("JUDGE_PROPOSER_MODEL", "gpt-5")
+PROPOSER_MODEL = os.environ.get("JUDGE_PROPOSER_MODEL", "gpt-5.5")
 AUDIT_MODEL = os.environ.get("JUDGE_AUDIT_MODEL", "gpt-4.1")
 
 # The judge a team writes first: reasonable, and blind to the house policy.

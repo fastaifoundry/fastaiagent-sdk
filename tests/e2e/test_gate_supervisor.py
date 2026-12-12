@@ -23,7 +23,7 @@ class TestSupervisorGate:
         require_env()
         from fastaiagent import Agent, LLMClient, Supervisor, Worker
 
-        llm = LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal")
+        llm = LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none")
 
         researcher = Agent(
             name="supervisor-gate-researcher",

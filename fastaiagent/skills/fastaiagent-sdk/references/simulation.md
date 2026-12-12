@@ -108,7 +108,7 @@ The loop with a real model:
 from fastaiagent import Agent, LLMClient, Scorecard, generate_scenarios, harden, simulate
 from fastaiagent.eval import LLMJudge
 
-llm = LLMClient(provider="openai", model="gpt-5-mini")
+llm = LLMClient(provider="openai", model="gpt-5.4-mini")
 agent = Agent(
     name="support",
     system_prompt="You answer for an online shoe store. Returns: within 30 days, unworn items only.",

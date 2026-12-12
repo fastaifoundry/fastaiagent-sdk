@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 pytestmark = pytest.mark.e2e
 
 MODELS = [
-    ("openai", "gpt-5-mini", "OPENAI_API_KEY"),
+    ("openai", "gpt-5.4-mini", "OPENAI_API_KEY"),
     ("anthropic", "claude-haiku-5-5", "ANTHROPIC_API_KEY"),
     ("anthropic", "claude-sonnet-5-5", "ANTHROPIC_API_KEY"),
     ("gemini", "gemini-3.8-flash", "GEMINI_API_KEY"),

@@ -43,7 +43,7 @@ class Audit(AgentMiddleware):
 
 def _llms(offline: bool) -> tuple[LLMClient, LLMClient]:
     if not offline:
-        llm = LLMClient(provider="openai", model="gpt-5-mini")
+        llm = LLMClient(provider="openai", model="gpt-5.4-mini")
         return llm, llm
     from fastaiagent.testing import FunctionModel
 

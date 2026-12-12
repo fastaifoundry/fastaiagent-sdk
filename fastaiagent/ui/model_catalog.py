@@ -67,9 +67,11 @@ RESERVED_KEYS = frozenset({"pricing"})
 # ---------------------------------------------------------------------------
 
 #: Curated model lists for the three built-in providers. Every non-local entry
-#: was verified against the live provider API on 2026-08-28. The first entry is
-#: the one the UI selects when you switch to that provider, so it should be a
-#: cheap, non-reasoning model that behaves well at a small ``max_tokens``.
+#: was verified against the live provider API on 2026-08-28; the OpenAI list
+#: again on 2026-12-12, when ``gpt-5-mini`` and ``o3-mini`` had been retired
+#: (404) and ``gpt-5.4-mini`` replaced them. The first entry is the one the UI
+#: selects when you switch to that provider, so it should be a cheap,
+#: non-reasoning model that behaves well at a small ``max_tokens``.
 BUILTIN_MODELS: dict[str, list[str]] = {
     "openai": [
         "gpt-4o-mini",
@@ -78,8 +80,7 @@ BUILTIN_MODELS: dict[str, list[str]] = {
         "gpt-4.1",
         "gpt-5.2",
         "gpt-5.1",
-        "gpt-5-mini",
-        "o3-mini",
+        "gpt-5.4-mini",
     ],
     "anthropic": [
         "claude-haiku-4-5",
