@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import threading
 import uuid
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -113,6 +114,22 @@ class _Handler(BaseHTTPRequestHandler):
                 {"checkpoint_id": i, "reason": "state_snapshot is too large"} for i in rejected
             ]
         self._json(201, out)
+
+
+@pytest.fixture(autouse=True)
+def _own_registry(monkeypatch):
+    """Give each test an empty checkpointer registry.
+
+    ``connect()`` drains every registered checkpointer on a daemon thread. The
+    registry is weak, so a store an earlier test registered stays in it until it
+    is garbage-collected. If that store holds an unsynced row stamped with the
+    same project (``isolated_local_db`` pins ``test-proj``), the background drain
+    posts it to *this* test's plane, and the exact-set assertions below see a
+    checkpoint the test never wrote. That happened on a Windows runner (PR #217).
+    ``_store`` already removes the test's own store; this keeps out everyone
+    else's.
+    """
+    monkeypatch.setattr(platform_replica, "_REGISTRY", weakref.WeakSet())
 
 
 @pytest.fixture
