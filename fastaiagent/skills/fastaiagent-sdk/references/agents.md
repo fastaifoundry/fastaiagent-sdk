@@ -10,7 +10,7 @@ fastaiagent.Agent(name, system_prompt=, llm=, tools=, guardrails=, memory=, conf
 
 - `name` is the only required parameter. There is no `model=`, `instructions=`, `max_iterations=` or `temperature=` on `Agent`. Put the model on `llm=LLMClient(...)` and the loop knobs on `config=AgentConfig(...)`. Passing an unknown keyword raises `TypeError`.
 - `system_prompt` takes a `str`, a registry `Prompt`, or a callable `(RunContext | None) -> str` (dynamic instructions, below).
-- `llm` must be an `LLMClient` (or `TestModel`/`FunctionModel`). A raw `openai.OpenAI` client raises `TypeError`; wrap it with `LLMClient(openai_client=...)`. Omitting `llm` silently builds `LLMClient()`, which is OpenAI `gpt-4o-mini` and needs `OPENAI_API_KEY`. That default is old: pick a current model yourself (for example `gpt-5-mini`) unless the user named one, and do not change a model id the user gave you or one that already runs (`SKILL.md` rule 10).
+- `llm` must be an `LLMClient` (or `TestModel`/`FunctionModel`). A raw `openai.OpenAI` client raises `TypeError`; wrap it with `LLMClient(openai_client=...)`. Omitting `llm` silently builds `LLMClient()`, which is OpenAI `gpt-4o-mini` and needs `OPENAI_API_KEY`. That default is old: pick a current model yourself (for example `gpt-5.4-mini`) unless the user named one, and do not change a model id the user gave you or one that already runs (`SKILL.md` rule 10).
 - `tools=` takes `Tool` objects (`FunctionTool`, `RESTTool`, `MCPTool`...), not bare functions. A plain `def` in the list raises `TypeError` at `Agent(...)` naming the function; wrap it with `@tool` or `FunctionTool` (see `tools.md`).
 - `checkpointer=` (for example `SQLiteCheckpointer`) enables `resume`/`fork` and pausing via `interrupt()`.
 
@@ -114,7 +114,7 @@ fastaiagent.testing.FunctionModel(fn, model=, delay_ms=, decide_fn=)
 fastaiagent.LLMClient(provider=, model=, api_key=, base_url=, temperature=, max_tokens=, max_retries=, fallbacks=, reasoning=, cache=, api=, openai_client=, extra_body=, extra_headers=, region=)
 ```
 
-- An unknown keyword raises `TypeError` (since 1.111.0; before, `LLMClient(modle="gpt-5-mini")` silently ran the default model). `region=` is the AWS region of a `bedrock` client (default `us-east-1`).
+- An unknown keyword raises `TypeError` (since 1.111.0; before, `LLMClient(modle="gpt-5.4-mini")` silently ran the default model). `region=` is the AWS region of a `bedrock` client (default `us-east-1`).
 - `provider` defaults to `"openai"`. Built in: `openai`, `anthropic`, `ollama`, `azure`, `bedrock`, `custom`. Presets (key read from the provider's own env var): `gemini`, `groq`, `openrouter`, `deepseek`, `together`, `fireworks`, `perplexity`, `mistral`, `lmstudio`, `vllm`, `sambanova`, `cerebras`.
 - Always pass `model=` for every provider except `openai` and the presets. `anthropic`, `bedrock` and `ollama` raise `ValueError` without one (since 1.111.0; before, they were built with the OpenAI id `gpt-4o-mini` and failed at the first call). `azure` and `custom` still fall back to `gpt-4o-mini`: pass the deployment or model name your endpoint serves.
 - Any server that speaks the OpenAI Chat Completions API works as `LLMClient(provider="custom", base_url="https://.../v1", model=...)` (key from `OPENAI_API_KEY` or the user's environment).

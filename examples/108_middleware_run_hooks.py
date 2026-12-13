@@ -95,7 +95,7 @@ def build(offline: bool) -> Agent:
         llm: LLMClient = FunctionModel(scripted)
         cheap = None
     else:
-        llm = LLMClient(provider="openai", model="gpt-5-mini")
+        llm = LLMClient(provider="openai", model="gpt-5.4-mini")
         cheap = (
             LLMClient(provider="gemini", model="gemini-3.5-flash-lite")
             if os.environ.get("GEMINI_API_KEY")

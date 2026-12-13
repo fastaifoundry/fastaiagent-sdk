@@ -174,7 +174,7 @@ def build_agent() -> Agent:
         replay_class="read_only",  # true only because this server's tools only read
         timeout=30,
     )
-    return Agent(name="files", llm=LLMClient(provider="openai", model="gpt-5-mini"), tools=tools)
+    return Agent(name="files", llm=LLMClient(provider="openai", model="gpt-5.4-mini"), tools=tools)
 ```
 
 **An MCP server is optional infrastructure.** `from_server` connects when it is called, so an agent

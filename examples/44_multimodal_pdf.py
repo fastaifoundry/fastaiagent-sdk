@@ -63,11 +63,11 @@ if __name__ == "__main__":
 
     if os.environ.get("OPENAI_API_KEY"):
         ask(
-            "openai/gpt-5-mini + pdf_mode='text'",
+            "openai/gpt-5.4-mini + pdf_mode='text'",
             Agent(
                 name="pdf-text",
                 system_prompt="Answer concisely from the document.",
-                llm=LLMClient(provider="openai", model="gpt-5-mini", pdf_mode="text"),
+                llm=LLMClient(provider="openai", model="gpt-5.4-mini", pdf_mode="text"),
             ),
             pdf,
         )

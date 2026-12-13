@@ -54,7 +54,7 @@ all_findings = await asyncio.gather(*tasks)
 
 Each researcher has two tools: `web_search` (Tavily / Brave / Serper / mock fallback) and `web_fetch` (httpx + stdlib HTML stripper). It returns a typed `ResearchFindings` (subtopic, summary, citations).
 
-> **Why no Supervisor here?** The SDK's executor runs tool calls within a single agent turn sequentially today, so going through `Supervisor`'s `delegate_to_<role>` mechanism wouldn't actually parallelize the branches. Cross-agent parallelism via `asyncio.gather` over independent `Agent.arun` calls is the right pattern for this template.
+> **Why no Supervisor here?** A `Supervisor` delegates through tool calls, and an agent runs its tool calls one after another unless you set `AgentConfig(parallel_tools=True)` — and even then it falls back to one at a time whenever the agent has middleware, a checkpointer or an `agent_id`. Going through `delegate_to_<role>` would not reliably run the branches side by side. `asyncio.gather` over independent `Agent.arun` calls always does, so that is the pattern this template uses.
 
 Each branch emits its own `deep_research.research` span carrying the subtopic and structured findings.
 
@@ -77,21 +77,28 @@ deep_research.session         ← template.kind="deep-research", topic, plan
 
 The session span carries `fastaiagent.template.kind = "deep-research"`. This is the canonical marker — the UI can render a per-template badge and filter trace lists without parsing span names. Any other flagship template can do the same via `set_template_kind(span, "<kind>")` from `fastaiagent.trace.span`.
 
-Inspect via the local UI or directly:
+Attribute keys are stored whole, dots included (`"fastaiagent.template.kind"`), so a JSON path must quote them — `'$."fastaiagent.template.kind"'`, not `'$.fastaiagent.template.kind'`, which looks for nested objects and matches nothing.
 
 ```sh
 # Find every deep-research run by template marker
 sqlite3 .fastaiagent/local.db \
-  "SELECT trace_id, json_extract(attributes, '\$.fastaiagent.research.topic')
+  "SELECT trace_id, json_extract(attributes, '\$.\"fastaiagent.research.topic\"')
    FROM spans
-   WHERE json_extract(attributes, '\$.fastaiagent.template.kind') = 'deep-research';"
+   WHERE json_extract(attributes, '\$.\"fastaiagent.template.kind\"') = 'deep-research';"
+```
+
+The same data is on the Local UI's REST API. The UI needs the `ui` extra, which this example's `requirements.txt` does not install, and it asks for a login by default — `--no-auth` skips that for a throwaway local session so `curl` can reach it:
+
+```sh
+pip install 'fastaiagent[ui]'
+fastaiagent ui --no-auth --no-open      # serves on 127.0.0.1:7842
 
 # Same listing via the REST API
-curl -s 'http://127.0.0.1:7843/api/traces?last_hours=24' \
+curl -s 'http://127.0.0.1:7842/api/traces?last_hours=24' \
   | jq '.rows[] | select(.name == "deep_research.session")'
 
 # Drill into one trace's structured payloads
-curl -s 'http://127.0.0.1:7843/api/traces/<trace_id>' \
+curl -s 'http://127.0.0.1:7842/api/traces/<trace_id>' \
   | jq '.spans[] | select(.name | startswith("deep_research")) | {name, attrs: .attributes}'
 ```
 
@@ -101,8 +108,12 @@ curl -s 'http://127.0.0.1:7843/api/traces/<trace_id>' \
 cd examples/deep-research-agent
 pip install -r requirements.txt
 export TAVILY_API_KEY=...               # optional — falls back to mock
-python agent.py --topic "Current state of MCP adoption in 2026"
+python agent.py --topic "Current state of Model Context Protocol (MCP) adoption in 2026"
 ```
+
+Spell out acronyms in the topic. The scope agent picks the meaning, and an older model given only "MCP" researched *microchannel plates*.
+
+Without a search key the researchers search a small built-in mock corpus, so the report cites only what that corpus holds. Set a Tavily, Brave or Serper key for real web results.
 
 The companion scripts:
 - `streaming_demo.py` — per-phase progress trace with timings
@@ -113,14 +124,29 @@ The companion scripts:
 
 | Env var | Default | Controls |
 |---|---|---|
-| `LLM_MODEL_SCOPE`      | `gpt-4o`     | Scope agent model |
-| `LLM_MODEL_RESEARCHER` | `gpt-4o-mini` | Researcher model (cheap, volume) |
-| `LLM_MODEL_WRITER`     | `gpt-4o`     | Writer model |
-| `SEARCH_BACKEND`       | `auto`       | `tavily` / `brave` / `serper` / `mock` |
-| `SEARCH_TOP_K`         | `5`          | Results per search call |
-| `RESEARCH_TOOL_BUDGET` | `6`          | Max tool calls per branch |
-| `FETCH_MAX_CHARS`      | `8000`       | Truncate `web_fetch` output |
+| `LLM_PROVIDER`         | `openai`       | Provider for all three phases |
+| `LLM_MODEL_SCOPE`      | `gpt-5.5`      | Scope agent model |
+| `LLM_MODEL_RESEARCHER` | `gpt-5.4-mini` | Researcher model (cheap, volume) |
+| `LLM_MODEL_WRITER`     | `gpt-5.5`      | Writer model |
+| `SEARCH_BACKEND`       | `auto`         | `tavily` / `brave` / `serper` / `mock` |
+| `SEARCH_TOP_K`         | `5`            | Results per search call |
+| `RESEARCH_TOOL_BUDGET` | `6`            | Max tool calls per branch |
+| `FETCH_MAX_CHARS`      | `8000`         | Truncate `web_fetch` output |
+| `DEEP_RESEARCH_DISABLE_LEARNED_MEMORY` | unset | `1` runs without learned facts |
+| `DEEP_RESEARCH_MAX_LEARNED_FACTS`      | `30`  | Most learned facts injected per call |
 
-## What's coming next
+## Learned memory
 
-`memory_setup.py` is a placeholder for the **trace learning loop** — an offline `fastaiagent learn` CLI that reads completed traces from `local.db`, extracts durable facts, and re-injects them into future runs via `PersistentFactBlock`. Together: a self-improving research agent running entirely on your local machine.
+The scope and write agents read facts learned from earlier runs. `memory_setup.py` attaches a `PersistentFactBlock` scoped to `agent:deep-research`; researchers get none, since they are stateless workers. The block only reads. Facts are written offline, by mining past traces:
+
+```sh
+# After a few runs: mine the last 24h of traces into agent:deep-research facts
+fastaiagent learn --scope-id deep-research
+
+# See what was learned
+fastaiagent learn list --scope agent --scope-id deep-research
+```
+
+Without `--agent`, `learn` reads every trace in the window and files all the facts under the one scope id. Run it from this example's directory: there, `.fastaiagent/local.db` holds only this template's traces.
+
+The next run injects them, and its trace shows a `memory.read.persistent_facts` span with the facts it rendered. To compare runs with and without them, set `DEEP_RESEARCH_DISABLE_LEARNED_MEMORY=1`. See [`fastaiagent learn`](../cli/learn.md) for the extraction flags and [Memory loop](../learning/memory-loop.md) for how the loop works.

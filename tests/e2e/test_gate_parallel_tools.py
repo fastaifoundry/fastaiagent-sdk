@@ -114,7 +114,7 @@ def _assert_parallel_run(result: Any, tracker: _ConcurrencyTracker) -> None:
 def test_openai_parallel_tools() -> None:
     _require("OPENAI_API_KEY")
     tracker = _ConcurrencyTracker()
-    agent = _build_agent("openai", "gpt-5-mini", tracker, reasoning="minimal")
+    agent = _build_agent("openai", "gpt-5.4-mini", tracker, reasoning="none")
     result = agent.run("What's the weather in Paris and Tokyo right now?")
     _assert_parallel_run(result, tracker)
 

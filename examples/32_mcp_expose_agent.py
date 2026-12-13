@@ -36,7 +36,7 @@ from fastaiagent import Agent, FunctionTool, LLMClient
 
 def _pick_llm() -> LLMClient:
     if os.environ.get("OPENAI_API_KEY"):
-        return LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal")
+        return LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none")
     if os.environ.get("ANTHROPIC_API_KEY"):
         return LLMClient(provider="anthropic", model="claude-haiku-5-5")
     print(

@@ -29,7 +29,7 @@ def main() -> None:
     if not os.getenv("OPENAI_API_KEY"):
         raise SystemExit("OPENAI_API_KEY is required to run this example.")
 
-    llm = LLMClient(provider="openai", model="gpt-5-mini")
+    llm = LLMClient(provider="openai", model="gpt-5.4-mini")
 
     researcher = Agent(
         name="researcher",

@@ -49,7 +49,7 @@ from topology import researcher_prompt, ResearchFindings
 agent = fa.Agent(
     name=f"researcher:{subtopic[:40]}",
     system_prompt=researcher_prompt(subtopic, rationale),
-    llm=fa.LLMClient(provider="openai", model="gpt-4o-mini"),
+    llm=fa.LLMClient(provider="openai", model="gpt-5.4-mini"),
     tools=[search_filing],                          # ← only line that changes
     middleware=[ToolBudget(max_calls=15)],
     config=fa.AgentConfig(max_iterations=20),
@@ -87,7 +87,7 @@ pip install -r requirements.txt
 python financial_demo.py
 ```
 
-Cost: ~$0.30 per run on `gpt-4o` (writer + scope) plus `gpt-4o-mini` (4 parallel researchers).
+The demo defaults to `gpt-5.5` (scope + writer) and `gpt-5.4-mini` (4 parallel researchers); the `LLM_MODEL_*` variables override them. The captured run below predates that change: it used `gpt-4o` and `gpt-4o-mini`, at about $0.30 a run.
 
 ## Captured output (real run, real LLM)
 
@@ -158,7 +158,7 @@ Across multiple runs of the same demo we saw 9-11 of 12 attributes captured. The
 
 Mitigations that work on the existing primitives (no SDK changes):
 
-1. **Use `gpt-4o` (not mini) for the researcher** — fewer dropped findings, ~3× the cost.
+1. **Use the full model, not mini, for the researcher** (`LLM_MODEL_RESEARCHER=gpt-5.5`) — in the captured runs, `gpt-4o` dropped fewer findings than `gpt-4o-mini` at ~3× the cost.
 2. **Bump `RESEARCH_TOOL_BUDGET`** — 15 is enough for income/balance/HC, sometimes too tight for cash flow. 20+ for the cash-flow branch in particular.
 3. **Add a verifier subtopic** — append a 5th researcher whose only job is to re-read the writer draft against the brief and flag missing attributes. Pattern is identical to `examples/research-agent`'s verifier.
 4. **Switch the writer's `output_type`** to a Pydantic `FinancialSnapshot` with required fields. Pydantic's validation will error if the writer produces a partial result, which surfaces missing-attribute drops at runtime.
@@ -168,15 +168,16 @@ Mitigations that work on the existing primitives (no SDK changes):
 The session span carries `fastaiagent.template.kind = "financial-extraction"` so the local UI distinguishes these from generic deep-research traces:
 
 ```sql
-SELECT trace_id, json_extract(attributes, '$.fastaiagent.research.topic') AS topic
+-- Keys are stored whole, dots included, so the JSON path quotes them.
+SELECT trace_id, json_extract(attributes, '$."fastaiagent.research.topic"') AS topic
 FROM spans
-WHERE json_extract(attributes, '$.fastaiagent.template.kind') = 'financial-extraction';
+WHERE json_extract(attributes, '$."fastaiagent.template.kind"') = 'financial-extraction';
 ```
 
-Or via the REST API while `fastaiagent ui` is running:
+Or via the REST API while the Local UI is running. It needs `pip install 'fastaiagent[ui]'`, and `fastaiagent ui --no-auth` skips its login so `curl` can reach it:
 
 ```sh
-curl -s 'http://127.0.0.1:7843/api/traces?last_hours=24' \
+curl -s 'http://127.0.0.1:7842/api/traces?last_hours=24' \
   | jq '.rows[] | select(.name == "deep_research.session")'
 ```
 

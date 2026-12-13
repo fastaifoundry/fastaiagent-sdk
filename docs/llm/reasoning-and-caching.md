@@ -53,11 +53,12 @@ Unsupported value: 'reasoning_effort' does not support 'max' with this model.
 Supported values are: 'none', 'low', 'medium', 'high', and 'xhigh'.
 ```
 
-GPT-6 models on Chat Completions take function tools only with reasoning off.
-An agent with tools and `reasoning="low"` on `gpt-6-luna` gets OpenAI's 400:
-"Function tools with reasoning_effort are not supported for gpt-6-luna in
-/v1/chat/completions". Use `reasoning="none"` there; the GPT-5 family takes
-tools at every level.
+GPT-6 models and GPT-5.4 and later on Chat Completions take function tools only
+with reasoning off. An agent with tools and `reasoning="low"` on `gpt-6-luna` or
+`gpt-5.4-mini` gets OpenAI's 400: "Function tools with reasoning_effort are not
+supported for gpt-6-luna in /v1/chat/completions". Use `reasoning="none"` there,
+or the [Responses API](responses-api.md); `gpt-5.1` and `gpt-5.2` take tools at
+every level.
 
 Gemini 3 and later cannot turn thinking off. With `"none"`, the SDK sends the
 lowest level, `minimal`, and logs a warning once.

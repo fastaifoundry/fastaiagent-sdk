@@ -93,7 +93,7 @@ registry, so the alias move in step 7 is the whole deployment.
 
 ## Models
 
-The agent runs on `gpt-4.1-mini`. The prompts are written by `gpt-5`: working out
+The agent runs on `gpt-4.1-mini`. The prompts are written by `gpt-5.5`: working out
 a house rule from labelled failures is induction, which is what reasoning models
 are good at. Override with `TRIAGE_MODEL` / `TRIAGE_PROPOSER_MODEL`. Steps run
 one at a time too — they share `./.fastaiagent/local.db`, so run them from the
@@ -159,9 +159,9 @@ model faces the same 30-ticket holdout, and it measures cost from the traces of
 each model's holdout eval:
 
 ```sh
-python switch_models.py                                  # gpt-4.1, gpt-4.1-mini, gpt-5-nano
-python switch_models.py --models gpt-5-nano --ollama llama3.1:8b
-python switch_models.py --models gpt-4o-2024-08-06,gpt-5-mini   # a forced migration
+python switch_models.py                                  # gpt-4.1, gpt-4.1-mini, gpt-5.4-nano
+python switch_models.py --models gpt-5.4-nano --ollama llama3.1:8b
+python switch_models.py --models gpt-4o-2024-08-06,gpt-5.4-mini   # a forced migration
 ```
 
 From our run (2026-10-31), starting from the live prompt written for `gpt-4.1-mini`:
@@ -180,9 +180,10 @@ gpt-5-nano                              0.800 → 0.900           0.1524  v5
 - Each model's winner is registered as its own version (`metadata.model`), so a
   nano-specific prompt is `load_agent(version=5)` — not a fork of your code.
 - A model the provider has retired fails every case: the row reads "every case
-  errored" with the provider's message, and the script exits 1. (Both
-  `gpt-4.1-nano` and the `gpt-4o-2024-05-13` snapshot from an earlier version
-  of this table now answer 404.)
+  errored" with the provider's message, and the script exits 1. (`gpt-5-nano`
+  from this run, and `gpt-4.1-nano` and the `gpt-4o-2024-05-13` snapshot from
+  earlier versions of this table, now answer 404. The default list runs
+  `gpt-5.4-nano` instead; its numbers are not in this table.)
 
 Whether 0.900 at $0.15 beats 0.933 at $0.33 is a business decision; the table
 is what makes it one. Numbers move from run to run: the models are not

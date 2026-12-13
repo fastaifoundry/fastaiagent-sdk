@@ -35,7 +35,7 @@ def _dead_url() -> str:
 def show_model_info() -> None:
     print("── model_info")
     for provider, model in [
-        ("openai", "gpt-5-mini"),
+        ("openai", "gpt-5.4-mini"),
         ("anthropic", "claude-haiku-4-5"),
         ("gemini", "gemini-3.8-flash"),
         ("openai", "my-private-fine-tune"),
@@ -49,12 +49,12 @@ def show_model_info() -> None:
 
 def show_fallback() -> None:
     print("── fallbacks")
-    backups = [LLMClient(provider="openai", model="gpt-5-mini")]
+    backups = [LLMClient(provider="openai", model="gpt-5.4-mini")]
     if os.environ.get("ANTHROPIC_API_KEY"):
         backups.insert(0, LLMClient(provider="anthropic", model="claude-haiku-4-5"))
     llm = LLMClient(
         provider="openai",
-        model="gpt-5-mini",
+        model="gpt-5.4-mini",
         api_key="unused",
         base_url=_dead_url(),  # nothing listens here: a connection error
         max_retries=1,
@@ -69,7 +69,7 @@ def show_passthrough() -> None:
     print("── extra_body / extra_headers")
     llm = LLMClient(
         provider="openai",
-        model="gpt-5-mini",
+        model="gpt-5.4-mini",
         extra_body={"safety_identifier": "user-123"},
         extra_headers={"X-Client-Team": "billing"},
     )

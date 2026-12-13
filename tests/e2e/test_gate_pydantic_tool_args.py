@@ -84,7 +84,7 @@ def _assert_structured_args(result: Any) -> None:
 def test_openai_pydantic_tool_args() -> None:
     _require("OPENAI_API_KEY")
     _CAPTURED.clear()
-    agent = _build_agent("openai", "gpt-5-mini", reasoning="minimal")
+    agent = _build_agent("openai", "gpt-5.4-mini", reasoning="none")
     result = agent.run(
         "My laptop won't boot after the latest update — please file a ticket."
     )

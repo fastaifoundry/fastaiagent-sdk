@@ -6,11 +6,11 @@ Ports the audit's ``run_evals.py`` shape: a real agent with a tool, per-row
 ``agent.run`` / ``agent.arun``; the pytest plugin, the CLI, ``simulate`` and the
 Local UI's run-eval with a live judge; agent and eval cost reaching the UI.
 
-Every live test runs once per **target**: OpenAI ``gpt-5-mini`` (at
-``reasoning="minimal"``), OpenAI ``gpt-5.1`` (a reasoning model) and Anthropic
+Every live test runs once per **target**: OpenAI ``gpt-5.4-mini`` (at
+``reasoning="none"``), OpenAI ``gpt-5.1`` (a reasoning model) and Anthropic
 ``claude-haiku-4-5``, each skipped when its key is missing. The agent and the
 judge use the same target. Override with
-``FASTAIAGENT_E2E_EVAL_TARGETS="openai:gpt-5-mini,anthropic:..."``.
+``FASTAIAGENT_E2E_EVAL_TARGETS="openai:gpt-5.4-mini,anthropic:..."``.
 No mocks.
 """
 
@@ -49,14 +49,15 @@ class Target:
 
     @property
     def defaults(self) -> dict[str, Any]:
-        """Per-target ``LLMClient`` kwargs. ``gpt-5-mini`` runs at minimal
-        reasoning (fast, cheap) and takes no ``temperature`` — it rejects a
-        non-default one. Every other target keeps ``temperature=0``: gpt-5.1 at
-        its default reasoning (``none``) and Claude 4.5 accept it."""
+        """Per-target ``LLMClient`` kwargs. ``gpt-5.4-mini`` runs with reasoning
+        off (``none``; fast, cheap — it rejects ``minimal``) and is sent no
+        ``temperature``, as gpt-5-mini (which it replaced) was. Every other
+        target keeps ``temperature=0``: gpt-5.1 at its default reasoning
+        (``none``) and Claude 4.5 accept it."""
         from fastaiagent.llm.param_rules import pins_temperature
 
-        if self.provider == "openai" and self.model.startswith("gpt-5-mini"):
-            return {"reasoning": "minimal"}
+        if self.provider == "openai" and self.model.startswith("gpt-5.4-mini"):
+            return {"reasoning": "none"}
         if pins_temperature(self.provider, self.model):
             return {"temperature": 0}
         return {}
@@ -73,7 +74,7 @@ class Target:
 def _targets() -> list[Target]:
     raw = os.environ.get(
         "FASTAIAGENT_E2E_EVAL_TARGETS",
-        "openai:gpt-5-mini,openai:gpt-5.1,anthropic:claude-haiku-4-5",
+        "openai:gpt-5.4-mini,openai:gpt-5.1,anthropic:claude-haiku-4-5",
     )
     out = []
     for item in raw.split(","):

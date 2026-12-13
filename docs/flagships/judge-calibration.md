@@ -70,7 +70,7 @@ refund"*, not just "wrong":
 ```python
 judge = fa.Agent(name="reply-judge", system_prompt=NAIVE_JUDGE, llm=fa.LLMClient(model="gpt-4.1-mini"))
 report = fa.optimize(judge, labelled_replies, [AgreesWithReviewers()],
-                     proposer_llm=fa.LLMClient(model="gpt-5"))
+                     proposer_llm=fa.LLMClient(model="gpt-5.5"))
 ```
 
 This is what the naive judge looks like, scored against the reviewers — the

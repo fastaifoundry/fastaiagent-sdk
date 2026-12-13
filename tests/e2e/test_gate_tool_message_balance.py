@@ -38,7 +38,7 @@ def _require(provider_key: str) -> None:
 @pytest.mark.parametrize(
     ("provider", "provider_key", "model", "reasoning"),
     [
-        ("openai", "OPENAI_API_KEY", "gpt-5-mini", "minimal"),
+        ("openai", "OPENAI_API_KEY", "gpt-5.4-mini", "none"),
         ("anthropic", "ANTHROPIC_API_KEY", "claude-sonnet-4-6", None),
     ],
     ids=["openai", "anthropic"],

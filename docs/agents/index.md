@@ -22,7 +22,7 @@ print(result.output)
 | Provider | Example |
 |----------|---------|
 | Gemini | `LLMClient(provider="gemini", model="gemini-3.8-flash")` |
-| OpenAI | `LLMClient(provider="openai", model="gpt-5-mini")` |
+| OpenAI | `LLMClient(provider="openai", model="gpt-5.4-mini")` |
 | Anthropic | `LLMClient(provider="anthropic", model="claude-sonnet-5-5")` |
 | Ollama | `LLMClient(provider="ollama", model="llama3")` |
 | Azure | `LLMClient(provider="azure", model="my-gpt-5-deployment", base_url="https://myendpoint.openai.azure.com/openai/v1")` |

@@ -42,7 +42,7 @@ report = fa.optimize(
     "tickets.jsonl",                         # input + expected_output per case
     [TriageMatch()],                         # a scorer whose reason names the miss
     config=fa.OptimizeConfig(levers=("instructions", "fewshot"), max_eval_runs=40),
-    proposer_llm=fa.LLMClient(model="gpt-5"),   # the model that writes prompts
+    proposer_llm=fa.LLMClient(model="gpt-5.5"), # the model that writes prompts
 )
 print(report.summary())
 better = report.apply_to(agent)

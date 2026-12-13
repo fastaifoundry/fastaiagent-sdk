@@ -67,7 +67,7 @@ def _long_system(tokens: int) -> str:
 @pytest.mark.parametrize(
     ("provider", "model", "level", "key"),
     [
-        ("openai", "gpt-5-mini", "low", "OPENAI_API_KEY"),
+        ("openai", "gpt-5.4-mini", "low", "OPENAI_API_KEY"),
         ("openai", "gpt-5.1", "none", "OPENAI_API_KEY"),
         ("openai", "gpt-5.5", "medium", "OPENAI_API_KEY"),
         ("openai", "gpt-5.6-luna", "low", "OPENAI_API_KEY"),
@@ -234,9 +234,9 @@ def test_extended_thinking_stays_on_through_the_tool_loop(monkeypatch, tmp_path)
 
 @pytest.mark.parametrize(
     ("model", "level"),
-    # GPT-6 takes function tools on Chat Completions only at reasoning "none"
-    # (next test); GPT-5 takes them at any level.
-    [("gpt-5-mini", "low"), ("gpt-5.1", "medium"), ("gpt-6-luna", "none")],
+    # GPT-6 and gpt-5.4 take function tools on Chat Completions only at reasoning
+    # "none" (next test); gpt-5.1 takes them at any level.
+    [("gpt-5.4-mini", "none"), ("gpt-5.1", "medium"), ("gpt-6-luna", "none")],
 )
 @pytest.mark.parametrize("stream", [False, True], ids=["run", "astream"])
 def test_a_reasoning_gpt_agent_completes_a_tool_loop(model: str, level: str, stream: bool) -> None:
@@ -267,17 +267,21 @@ def test_a_reasoning_gpt_agent_completes_a_tool_loop(model: str, level: str, str
     assert "rome" in asyncio.run(drain()).lower()
 
 
-def test_gpt6_refuses_tools_with_reasoning_on_chat_completions_and_says_why() -> None:
-    """Measured 2026-10-18: "Function tools with reasoning_effort are not supported
-    for gpt-6-luna in /v1/chat/completions". The SDK sends what was asked and the
-    provider's reason reaches the caller — no silent drop of the setting."""
+@pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-5.4-mini"])
+def test_a_model_that_refuses_tools_with_reasoning_on_chat_completions_says_why(
+    model: str,
+) -> None:
+    """Measured 2026-10-18 for gpt-6-luna and 2026-12-12 for gpt-5.4-mini:
+    "Function tools with reasoning_effort are not supported for <model> in
+    /v1/chat/completions". The SDK sends what was asked and the provider's reason
+    reaches the caller — no silent drop of the setting."""
     _need("OPENAI_API_KEY")
     from fastaiagent import Agent, FunctionTool, LLMClient
     from fastaiagent._internal.errors import LLMProviderError
 
     agent = Agent(
-        name="gpt6-tools-reasoning",
-        llm=LLMClient(provider="openai", model="gpt-6-luna", reasoning="low"),
+        name="tools-reasoning-refused",
+        llm=LLMClient(provider="openai", model=model, reasoning="low"),
         tools=[FunctionTool(name="get_weather", fn=_weather)],
     )
     with pytest.raises(LLMProviderError, match="reasoning_effort"):
@@ -306,7 +310,7 @@ def test_a_thinking_gemini_agent_completes_a_tool_loop() -> None:
         ("anthropic", "claude-haiku-5-5", "ANTHROPIC_API_KEY", 2000),
         ("anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY", 6000),
         ("openai", "gpt-6-luna", "OPENAI_API_KEY", 3000),
-        ("openai", "gpt-5-mini", "OPENAI_API_KEY", 3000),
+        ("openai", "gpt-5.4-mini", "OPENAI_API_KEY", 3000),
     ],
 )
 def test_a_repeated_prompt_is_served_from_the_cache(

@@ -22,7 +22,7 @@ pytestmark = [
     pytest.mark.skipif(not os.environ.get("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set"),
 ]
 
-MODEL = "gpt-5-mini"  # the agents under optimization
+MODEL = "gpt-5.4-mini"  # the agents under optimization
 JUDGE_MODEL = "gpt-5.1"  # the LLMJudge scorer
 
 
@@ -56,7 +56,7 @@ def _agent() -> Agent:
     return Agent(
         name="capitals",
         system_prompt="You answer questions.",
-        llm=LLMClient(provider="openai", model=MODEL, reasoning="minimal"),
+        llm=LLMClient(provider="openai", model=MODEL, reasoning="none"),
     )
 
 
@@ -227,7 +227,7 @@ def test_a_live_case_that_raises_counts_against_the_candidate():
     agent = Agent(
         name="capitals",
         system_prompt="Answer with only the city name.",
-        llm=LLMClient(provider="openai", model=MODEL, reasoning="minimal"),
+        llm=LLMClient(provider="openai", model=MODEL, reasoning="none"),
         guardrails=[guard],
     )
     res = asyncio.run(aevaluate(agent.arun, _CASES, [ContainsCI()], persist=False))
@@ -313,7 +313,7 @@ def test_live_fewshot_does_not_leak_favorites_into_the_holdout(tmp_path, monkeyp
         prod = Agent(
             name="bins",
             system_prompt=f"Answer with only the bin code. Bin table: {table}",
-            llm=LLMClient(provider="openai", model=MODEL, reasoning="minimal"),
+            llm=LLMClient(provider="openai", model=MODEL, reasoning="none"),
         )
         trace_ids = [prod.run(f"Which bin holds {sku}?").trace_id for sku in bins]
         otel.get_tracer_provider().force_flush()
@@ -330,7 +330,7 @@ def test_live_fewshot_does_not_leak_favorites_into_the_holdout(tmp_path, monkeyp
         new = Agent(
             name="bins",
             system_prompt="Answer with only the bin code.",  # no table: it can't know any bin
-            llm=LLMClient(provider="openai", model=MODEL, reasoning="minimal"),
+            llm=LLMClient(provider="openai", model=MODEL, reasoning="none"),
         )
         cfg = OptimizeConfig(levers=("fewshot",), max_iterations=1, patience=1, seed=0)
         report = optimize(new, cases, ["exact_match"], config=cfg, persist=False)

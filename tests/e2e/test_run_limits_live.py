@@ -31,7 +31,7 @@ pytestmark = pytest.mark.e2e
 LONG = "Write a 3000-word essay on the history of the printing press, with headings."
 
 MODELS = [
-    ("openai", "gpt-5-mini", "OPENAI_API_KEY"),
+    ("openai", "gpt-5.4-mini", "OPENAI_API_KEY"),
     ("anthropic", "claude-haiku-5-5", "ANTHROPIC_API_KEY"),
     ("gemini", "gemini-3.8-flash", "GEMINI_API_KEY"),
 ]
@@ -115,7 +115,12 @@ def test_messages_continue_a_real_conversation(provider: str, model: str, key: s
     agent = Agent(
         name="chat",
         system_prompt="Use the weather tool when asked about weather. Be brief.",
-        llm=LLMClient(provider=provider, model=model, reasoning="low"),
+        # gpt-5.4-mini takes function tools on Chat Completions only at reasoning
+        # "none", and OpenAI Chat returns no reasoning to carry back anyway. The
+        # round trip this checks is Claude's thinking blocks and Gemini's signatures.
+        llm=LLMClient(
+            provider=provider, model=model, reasoning="none" if provider == "openai" else "low"
+        ),
         tools=[FunctionTool(name="get_weather", fn=_weather)],
     )
     first = agent.run("What's the weather in Rome? My name is Priya.")

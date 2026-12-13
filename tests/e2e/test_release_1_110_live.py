@@ -33,7 +33,7 @@ REPO = Path(__file__).resolve().parents[2]
 SSN = "123-45-6789"
 
 MODELS = [
-    pytest.param("openai", "gpt-5-mini", "OPENAI_API_KEY", id="gpt-5-mini"),
+    pytest.param("openai", "gpt-5.4-mini", "OPENAI_API_KEY", id="gpt-5.4-mini"),
     pytest.param("anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY", id="claude-haiku-4-5"),
 ]
 
@@ -174,7 +174,7 @@ def test_the_flagship_server_keeps_real_users_apart(tmp_path) -> None:
     script.write_text(_FLAGSHIP_SCRIPT)
     env = {
         **os.environ,
-        "LLM_MODEL": "gpt-5-mini",
+        "LLM_MODEL": "gpt-5.4-mini",
         "FASTAIAGENT_LOCAL_DB": str(tmp_path / "flagship.db"),
         "PYTHONPATH": str(example),
     }

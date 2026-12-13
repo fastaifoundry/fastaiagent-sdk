@@ -5,7 +5,7 @@ with a decision, and finishes. Before 1.89.0 the resume opened no agent span:
 the model call it made after the tool was stored as an orphan
 ``llm.<provider>.<model>`` root and ``Agent.resume`` returned ``trace_id=None``.
 
-Checked against ``local.db``, per target (OpenAI ``gpt-5-mini`` and
+Checked against ``local.db``, per target (OpenAI ``gpt-5.4-mini`` and
 ``gpt-5.1``, Anthropic ``claude-haiku-4-5``, each skipped when its key is
 missing) × approved/rejected:
 
@@ -31,14 +31,14 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 TARGETS = [
-    ("openai", "gpt-5-mini"),
+    ("openai", "gpt-5.4-mini"),
     ("openai", "gpt-5.1"),
     ("anthropic", "claude-haiku-4-5"),
 ]
 _KEY_ENV = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
 # GPT-5 models reject ``temperature``: they take a reasoning level instead.
 _LLM_KWARGS: dict[str, dict[str, Any]] = {
-    "gpt-5-mini": {"reasoning": "minimal"},
+    "gpt-5.4-mini": {"reasoning": "none"},
     "gpt-5.1": {"reasoning": "none"},
     "claude-haiku-4-5": {"temperature": 0},
 }

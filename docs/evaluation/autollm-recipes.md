@@ -36,7 +36,8 @@ runs AutoLLM per model on the same dataset and seed — so every model faces the
 holdout — and measures cost from the traces. On the triage agent (2026-10-31),
 `gpt-5-nano` ran the live prompt at 0.800 on the holdout and its own re-tuned
 prompt at 0.900 — `gpt-4.1`'s score — at $0.15 per thousand tickets, under 1/10
-of `gpt-4.1`'s cost. A forced migration is the same run with the old and new
+of `gpt-4.1`'s cost (`gpt-5-nano` has since been retired; the script's default list
+now runs `gpt-5.4-nano`). A forced migration is the same run with the old and new
 model; a retired model shows as "every case errored", not as a score of 0.
 
 ## Calibrate a judge

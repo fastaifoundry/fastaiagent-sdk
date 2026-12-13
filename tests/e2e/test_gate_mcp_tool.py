@@ -26,7 +26,7 @@ def test_a_live_model_uses_tools_from_an_mcp_server(official_mcp_server: Any) ->
     agent = Agent(
         name="mcp-gate",
         system_prompt="Use your tools for arithmetic. Reply with the number only.",
-        llm=LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
         tools=MCPTool.from_server(official_mcp_server.url),
     )
 

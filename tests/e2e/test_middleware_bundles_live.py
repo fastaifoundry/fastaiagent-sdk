@@ -21,7 +21,7 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 MODELS = [
-    pytest.param("openai", "gpt-5-mini", "OPENAI_API_KEY", id="gpt-5-mini"),
+    pytest.param("openai", "gpt-5.4-mini", "OPENAI_API_KEY", id="gpt-5.4-mini"),
     pytest.param("gemini", "gemini-3.8-flash", "GEMINI_API_KEY", id="gemini-3.8-flash"),
     pytest.param("anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY", id="claude-haiku-4-5"),
 ]

@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.112.0] - 2026-12-13 — Retired models, and the deep-research page run as written
+
+A check of the Deep Research Agent flagship against 1.111.0 found the pipeline working and the
+page's own commands not. While it was in review, OpenAI retired `gpt-5-mini`, the model most
+of the live tests, examples and docs called, and 130 of CI's live tests failed with a 404. The
+only SDK code change is the Local UI's model list.
+
+### Fixed
+
+- **Live tests, examples, docs and the packaged skill called retired OpenAI models.** Probed
+  on 2026-12-12, `gpt-5-mini`, `gpt-5`, `gpt-5-nano`, `o3-mini` and `o4-mini` (among others)
+  answer `404 model_not_found`. They now use `gpt-5.4-mini` (`gpt-5.4-nano` for nano), and
+  `reasoning="minimal"` became `"none"`, because gpt-5.4 rejects `minimal` with a 400. The
+  AutoLLM proposers (`TRIAGE_PROPOSER_MODEL`, `JUDGE_PROPOSER_MODEL`) move from `gpt-5` to
+  `gpt-5.5`: both reason by default, and `gpt-5.4` does not. Tests that need a model refusing
+  a non-default temperature use `gpt-5.5`, since `gpt-5.4-mini` accepts one with reasoning off.
+  Results measured on a retired model keep that model's name, and the docs say it is retired.
+- **The reasoning docs said the GPT-5 family takes function tools at every reasoning level.**
+  On Chat Completions, GPT-5.4 and later refuse tools with any level but `"none"`, as GPT-6
+  does (measured on `gpt-5.4-mini`); `gpt-5.1` and `gpt-5.2` take them at every level.
+
+- **The deep-research and financial-extraction pages' sqlite query returned nothing.** Span
+  attribute keys are stored whole, dots included, so `json_extract(attributes,
+  '$.fastaiagent.template.kind')` looked for nested objects. The pages now quote the key:
+  `'$."fastaiagent.template.kind"'`.
+- **Their REST examples curled port 7843.** The Local UI serves on 7842. The pages now also
+  say it needs the `ui` extra and that `fastaiagent ui --no-auth` lets `curl` reach it.
+- **The deep-research page called `fastaiagent learn` future work.** It has shipped, and the
+  example's `memory_setup.py` already reads learned facts. A "Learned memory" section replaces
+  "What's coming next", with the commands and the two `DEEP_RESEARCH_*` memory variables.
+- **"Why no Supervisor?" said an agent always runs its tool calls one at a time.**
+  `AgentConfig(parallel_tools=True)` exists; it falls back to sequential when the agent has
+  middleware, which the researchers do. The reasoning is corrected; the pattern is unchanged.
+- **`tests/integration/test_deep_research_e2e.py` failed with a 404**: it pinned
+  `gpt-5-mini`, which OpenAI has retired. It now runs on the example's own default models.
+- **A quarantine test could fail on a slow runner.** `connect()` drains every registered
+  checkpointer, and a store left over from an earlier test could post a row into
+  `test_checkpoint_quarantine.py`'s stub plane. Each test there now gets its own registry.
+
+### Changed
+
+- **The Local UI's OpenAI model list** offers `gpt-5.4-mini` in place of `gpt-5-mini`, and
+  drops `o3-mini`. Both had been retired, so picking either failed with a 404.
+- **The deep-research example defaults to `gpt-5.5`** (scope, writer) and **`gpt-5.4-mini`**
+  (researchers), from `gpt-4o` and `gpt-4o-mini`. `LLM_MODEL_SCOPE`, `LLM_MODEL_RESEARCHER`
+  and `LLM_MODEL_WRITER` still override them. Its run command spells out "Model Context
+  Protocol (MCP)": with only "MCP", `gpt-4o` researched microchannel plates.
+- **PyPI's package links point at the site and the docs** (from #216): Homepage is
+  https://fastaiagent.net and Documentation is https://docs.fastaiagent.net, instead of the
+  GitHub repository for both. The docs site also gets a `robots.txt` naming its sitemap.
+
 ## [1.111.0] - 2026-12-06 — What coding assistants got wrong
 
 The 2026-12 skills audit had Claude Code and GitHub Copilot build agents from the packaged

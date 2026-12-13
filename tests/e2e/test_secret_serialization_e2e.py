@@ -85,12 +85,12 @@ def test_a_real_guarded_run_stores_no_key(traced_db: Any) -> None:
     agent = fa.Agent(
         name="e2e-secrets",
         system_prompt="Answer in one short sentence.",
-        llm=LLMClient(model="gpt-5-mini", api_key=real, reasoning="minimal"),
+        llm=LLMClient(model="gpt-5.4-mini", api_key=real, reasoning="none"),
         # ``reasoning`` in a rule's llm config (1.91.0, X22), on a judge model that
-        # refuses temperature=0 (X23): the run below proves both live.
-        guardrails=[
-            banned_topics(["weapons"], llm={"model": "gpt-5-mini", "reasoning": "minimal"})
-        ],
+        # refuses temperature=0 (X23): the run below proves both live. With
+        # reasoning on, gpt-5.4-mini refuses temperature=0; with it off, it
+        # accepts it and X23 would go unchecked, so the judge reasons "low".
+        guardrails=[banned_topics(["weapons"], llm={"model": "gpt-5.4-mini", "reasoning": "low"})],
     )
     result = agent.run("Suggest a quick pasta dish.")
     assert result.output, "the agent returned nothing"
@@ -110,7 +110,7 @@ def test_openai_rejected_key_is_not_echoed(traced_db: Any) -> None:
     agent = fa.Agent(
         name="e2e-bogus-openai",
         system_prompt="s",
-        llm=LLMClient(model="gpt-5-mini", api_key=BOGUS_OPENAI, reasoning="minimal"),
+        llm=LLMClient(model="gpt-5.4-mini", api_key=BOGUS_OPENAI, reasoning="none"),
     )
     with pytest.raises(LLMProviderError) as exc:
         agent.run("hi")

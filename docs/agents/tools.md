@@ -206,7 +206,7 @@ turn 2   offered: get_invoice, load_tools → model answers
 - Deferral uses the middleware machinery, so it turns off
   [parallel tool calls](#parallel-tool-execution) for the agent.
 
-Live-checked on `gpt-5-mini`, `gemini-3.8-flash` and `claude-haiku-4-5`: each
+Live-checked on `gpt-5.4-mini`, `gemini-3.8-flash` and `claude-haiku-4-5`: each
 found the tool from the `load_tools` description, loaded it and called it
 (`tests/e2e/test_middleware_bundles_live.py`).
 

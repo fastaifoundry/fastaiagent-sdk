@@ -6,7 +6,7 @@
 Errors (exit 1):
   * an import, or an ``fa.X`` attribute, that does not exist or was removed;
   * a keyword argument an SDK class, function or method does not take
-    (``AgentConfig(max_steps=6)``, ``Agent(model="gpt-5-mini")``);
+    (``AgentConfig(max_steps=6)``, ``Agent(model="gpt-5.4-mini")``);
   * an attribute or method an SDK class does not have, also through ``import ... as``
     and on a variable built from the class (``agent = Agent(...)``; ``agent.run_sync()``);
   * a keyword value the SDK removed (``arun(..., wait_for_approval=True)``);

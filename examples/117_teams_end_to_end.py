@@ -28,7 +28,7 @@ from fastaiagent import Agent, LLMClient, Memory, Supervisor, Swarm, Worker, too
 from fastaiagent.kb import LocalKB
 from fastaiagent.llm.stream import HandoffEvent
 
-MODEL = os.environ.get("EXAMPLE_MODEL", "gpt-5-mini")
+MODEL = os.environ.get("EXAMPLE_MODEL", "gpt-5.4-mini")
 
 
 def knowledge_bases() -> tuple[LocalKB, LocalKB]:

@@ -48,7 +48,7 @@ def main() -> None:
     agent = Agent(
         name="curious",
         system_prompt="Answer with the cached fact from research_lookup. One sentence.",
-        llm=LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
         tools=[lookup],
     )
     result = agent.run("Tell me something about octopuses.")

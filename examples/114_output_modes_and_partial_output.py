@@ -7,7 +7,7 @@
     PartialOutput(data=...)
         The structured reply so far, while it streams.
 
-It runs on the first of Gemini 3.8 Flash, Claude Sonnet 5.5 and gpt-5-mini whose key
+It runs on the first of Gemini 3.8 Flash, Claude Sonnet 5.5 and gpt-5.4-mini whose key
 is set — and every mode on each.
 
 Usage:
@@ -57,7 +57,7 @@ def main() -> None:
     lineup = [
         ("GEMINI_API_KEY", "gemini", "gemini-3.8-flash"),
         ("ANTHROPIC_API_KEY", "anthropic", "claude-sonnet-5-5"),
-        ("OPENAI_API_KEY", "openai", "gpt-5-mini"),
+        ("OPENAI_API_KEY", "openai", "gpt-5.4-mini"),
     ]
     available = [(p, m) for key, p, m in lineup if os.environ.get(key)]
     if not available:

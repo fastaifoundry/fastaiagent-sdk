@@ -90,7 +90,7 @@ def build(offline: bool, store: SQLiteCheckpointer) -> Agent:
 
         llm: LLMClient = FunctionModel(scripted)
     else:
-        llm = LLMClient(provider="openai", model="gpt-5-mini")
+        llm = LLMClient(provider="openai", model="gpt-5.4-mini")
     return Agent(
         name="support-desk",
         system_prompt="You are a support agent. Use the tools; be brief.",

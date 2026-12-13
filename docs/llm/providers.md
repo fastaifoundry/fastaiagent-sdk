@@ -46,7 +46,7 @@ For the built-in providers, "(specify)" means pass `model=`:
 (since 1.111.0; before, it always filled in `gpt-4o-mini`, even for a preset).
 
 A keyword `LLMClient` does not have raises `TypeError` (since 1.111.0). Before,
-the constructor took any keyword and dropped it: `LLMClient(modle="gpt-5-mini")`
+the constructor took any keyword and dropped it: `LLMClient(modle="gpt-5.4-mini")`
 ran the default model, and `tempature=0` changed nothing. Bedrock's `region=` is
 a named parameter now; it was the one keyword that catch-all was for.
 
@@ -183,7 +183,7 @@ from fastaiagent import LLMClient
 
 llm = LLMClient(
     provider="openai",
-    model="gpt-5-mini",
+    model="gpt-5.4-mini",
     max_retries=2,
     fallbacks=[
         LLMClient(provider="anthropic", model="claude-haiku-4-5"),
@@ -224,7 +224,7 @@ Runnable version, with `model_info` and `extra_body`:
 ```python
 llm = LLMClient(
     provider="openai",
-    model="gpt-5-mini",
+    model="gpt-5.4-mini",
     extra_body={"service_tier": "flex", "safety_identifier": "user-123"},
     extra_headers={"X-Client-Team": "billing"},
 )

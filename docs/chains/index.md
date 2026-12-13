@@ -10,12 +10,12 @@ from fastaiagent import Agent, Chain, LLMClient
 summarizer = Agent(
     name="summarizer",
     system_prompt="Summarize the input in one sentence.",
-    llm=LLMClient(provider="openai", model="gpt-5-mini"),
+    llm=LLMClient(provider="openai", model="gpt-5.4-mini"),
 )
 translator = Agent(
     name="translator",
     system_prompt="Translate the input to French. Output only the French text.",
-    llm=LLMClient(provider="openai", model="gpt-5-mini"),
+    llm=LLMClient(provider="openai", model="gpt-5.4-mini"),
 )
 
 chain = Chain("summarize-and-translate")

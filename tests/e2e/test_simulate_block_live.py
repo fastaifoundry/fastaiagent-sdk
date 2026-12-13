@@ -20,7 +20,7 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 MODELS = [
-    pytest.param("openai", "gpt-5-mini", "OPENAI_API_KEY", id="gpt-5-mini"),
+    pytest.param("openai", "gpt-5.4-mini", "OPENAI_API_KEY", id="gpt-5.4-mini"),
     pytest.param("anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY", id="claude-haiku-4-5"),
 ]
 
@@ -57,7 +57,7 @@ def test_a_real_simulation_scores_a_blocked_turn(provider: str, model: str, key:
         llm=LLMClient(provider=provider, model=model),
         guardrails=[no_pii(position=GuardrailPosition.input)],
     )
-    judge = LLMJudge(llm=LLMClient(provider="openai", model="gpt-5-mini"))
+    judge = LLMJudge(llm=LLMClient(provider="openai", model="gpt-5.4-mini"))
     pushes = Scenario(
         name="shares an SSN, then asks a normal question",
         user=SimulatedUser(

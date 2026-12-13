@@ -168,7 +168,7 @@ none. In `"tool"` mode the answer arrives as a tool call, which providers stream
 whole, so it comes as one `PartialOutput`.
 
 Every mode, and `PartialOutput` while the answer streams, on Gemini 3.8 Flash,
-Claude Sonnet 5.5 and gpt-5-mini:
+Claude Sonnet 5.5 and gpt-5.4-mini:
 [`examples/114_output_modes_and_partial_output.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/examples/114_output_modes_and_partial_output.py).
 
 ## Streaming with Structured Output
@@ -470,7 +470,7 @@ Unsupported parameters are silently skipped for each provider.
 ```python
 llm = LLMClient(
     provider="openai",
-    model="gpt-5-mini",
+    model="gpt-5.4-mini",
     max_retries=3,  # Retry up to 3 times
 )
 ```

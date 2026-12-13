@@ -82,7 +82,7 @@ def search_filing(query: str) -> str:
 def _researcher_llm() -> fa.LLMClient:
     return fa.LLMClient(
         provider=os.getenv("LLM_PROVIDER", "openai"),
-        model=os.getenv("LLM_MODEL_RESEARCHER", "gpt-4o-mini"),
+        model=os.getenv("LLM_MODEL_RESEARCHER", "gpt-5.4-mini"),
     )
 
 

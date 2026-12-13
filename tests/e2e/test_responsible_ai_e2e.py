@@ -24,12 +24,12 @@ pytestmark = [
     pytest.mark.skipif(not os.environ.get("OPENAI_API_KEY"), reason="OPENAI_API_KEY not set"),
 ]
 
-MODEL = "gpt-5-mini"  # the agent under test
+MODEL = "gpt-5.4-mini"  # the agent under test
 JUDGE_MODEL = "gpt-5.1"  # groundedness, Reflect's critique, toxicity, topic judging
 
 
 def _llm() -> LLMClient:
-    return LLMClient(provider="openai", model=MODEL, reasoning="minimal")
+    return LLMClient(provider="openai", model=MODEL, reasoning="none")
 
 
 def _judge_llm() -> LLMClient:

@@ -123,7 +123,7 @@ def test_the_playground_stream_failure_is_an_error_trace(traced_db: Any) -> None
 def test_a_real_successful_stream_is_not_an_error(traced_db: Any) -> None:
     from fastaiagent.llm import LLMClient, UserMessage
 
-    llm = LLMClient(model="gpt-5-mini", reasoning="minimal")
+    llm = LLMClient(model="gpt-5.4-mini", reasoning="none")
     asyncio.run(_drain(llm.astream([UserMessage("Say: ok")])))
     spans = _llm_spans(traced_db)
     assert spans and all(s != "ERROR" for _, s, _ in spans), spans

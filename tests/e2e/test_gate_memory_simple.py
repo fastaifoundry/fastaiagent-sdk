@@ -40,7 +40,7 @@ def test_memory_facade_multiuser_no_cross_contamination(tmp_path: Path, monkeypa
     reset_config()
     reset_tracer()
 
-    llm = LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal")
+    llm = LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none")
 
     # ONE agent definition, ONE Memory — serves every user via the resolver.
     agent = Agent(
@@ -105,7 +105,7 @@ def test_memory_facade_streamed_runs_recall_their_own_user(tmp_path: Path, monke
     agent = Agent(
         name="assistant",
         system_prompt="You are a concise assistant. Use what you remember about the user.",
-        llm=LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
         memory=Memory(
             location=MemoryStore(db_path=str(db_path)),
             user_id=lambda ctx: ctx.state.user_id,
@@ -148,7 +148,7 @@ def test_memory_facade_summarize_fires(tmp_path: Path, monkeypatch) -> None:
     reset_config()
     reset_tracer()
 
-    llm = LLMClient(provider="openai", model="gpt-5-mini", reasoning="minimal")
+    llm = LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none")
     agent = Agent(
         name="chat",
         system_prompt="You are concise.",

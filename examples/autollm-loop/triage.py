@@ -31,7 +31,7 @@ DATASET = "ticket-triage"  # the dataset file the UI's Dataset Editor shows
 # model — working out a house rule from labelled failures is induction, and that
 # is what reasoning models are good at.
 MODEL = os.environ.get("TRIAGE_MODEL", "gpt-4.1-mini")
-PROPOSER_MODEL = os.environ.get("TRIAGE_PROPOSER_MODEL", "gpt-5")
+PROPOSER_MODEL = os.environ.get("TRIAGE_PROPOSER_MODEL", "gpt-5.5")
 
 # v1 — what a team would write on day one: the queues, the scale, the format.
 # None of the house rules (refund thresholds, plan-based outage priority, ...)

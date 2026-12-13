@@ -20,7 +20,7 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 MODELS = [
-    pytest.param("openai", "gpt-5-mini", "OPENAI_API_KEY", id="gpt-5-mini"),
+    pytest.param("openai", "gpt-5.4-mini", "OPENAI_API_KEY", id="gpt-5.4-mini"),
     pytest.param("gemini", "gemini-3.8-flash", "GEMINI_API_KEY", id="gemini-3.8-flash"),
     pytest.param("anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY", id="claude-haiku-4-5"),
 ]
@@ -91,13 +91,13 @@ def test_supervisor_middleware_sees_the_real_delegation() -> None:
     worker = Agent(
         name="billing",
         system_prompt="Answer invoice questions with get_invoice. Be brief.",
-        llm=LLMClient(provider="openai", model="gpt-5-mini"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini"),
         tools=[FunctionTool(name="get_invoice", fn=get_invoice)],
     )
     log: list[str] = []
     sup = Supervisor(
         name="lead",
-        llm=LLMClient(provider="openai", model="gpt-5-mini"),
+        llm=LLMClient(provider="openai", model="gpt-5.4-mini"),
         workers=[Worker(agent=worker, role="billing", description="invoice questions")],
         middleware=[_audit(log)],
     )

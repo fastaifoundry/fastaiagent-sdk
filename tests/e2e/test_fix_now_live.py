@@ -30,7 +30,7 @@ SSN = "123-45-6789"
 
 MODELS = [
     pytest.param("openai", "gpt-5.1", "OPENAI_API_KEY", id="gpt-5.1"),
-    pytest.param("openai", "gpt-5-mini", "OPENAI_API_KEY", id="gpt-5-mini"),
+    pytest.param("openai", "gpt-5.4-mini", "OPENAI_API_KEY", id="gpt-5.4-mini"),
     pytest.param("anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY", id="claude-haiku-4-5"),
 ]
 
@@ -152,7 +152,7 @@ def test_tool_choice_none_keeps_a_real_model_off_its_tools(provider, model, key)
 
 def test_agent_temperature_is_sent_and_honoured_by_a_model_that_accepts_it():
     # Stays on gpt-4o-mini on purpose: the point is a model that accepts a
-    # non-default temperature (gpt-5-mini rejects one — the next test).
+    # non-default temperature (gpt-5.5 rejects one — the next test).
     _need("OPENAI_API_KEY")
     agent, _ = _lookup_agent("openai", "gpt-4o-mini", temperature=0.0, max_tokens=40)
     assert agent.run("Reply with the single word: ready").output.strip()
@@ -165,7 +165,10 @@ def test_a_reasoning_model_rejects_a_non_default_temperature_itself():
     _need("OPENAI_API_KEY")
     from fastaiagent._internal.errors import LLMProviderError
 
-    agent, _ = _lookup_agent("openai", "gpt-5-mini", temperature=0.2)
+    # gpt-5.5 accepts only the default temperature. gpt-5-mini did too, until
+    # OpenAI retired it; gpt-5.4-mini accepts 0.2 with reasoning off, so it can't
+    # stand in here.
+    agent, _ = _lookup_agent("openai", "gpt-5.5", temperature=0.2)
     with pytest.raises(LLMProviderError, match="(?i)temperature"):
         agent.run("Reply with the single word: ready")
 
@@ -280,10 +283,10 @@ def test_the_openai_integration_traces_a_real_call_on_the_installed_sdk(stream):
     try:
         client = openai.OpenAI()
         kwargs = {
-            # GPT-5 takes max_completion_tokens (not max_tokens); minimal
-            # reasoning keeps the budget for the reply.
-            "model": "gpt-5-mini",
-            "reasoning_effort": "minimal",
+            # GPT-5 takes max_completion_tokens (not max_tokens); reasoning
+            # off keeps the budget for the reply.
+            "model": "gpt-5.4-mini",
+            "reasoning_effort": "none",
             "max_completion_tokens": 64,
             "messages": [{"role": "user", "content": "Reply with the single word: ready"}],
         }
@@ -321,8 +324,8 @@ def test_an_agent_on_an_injected_openai_client_runs_on_the_installed_sdk(mode):
         system_prompt="Use lookup_order to answer order questions.",
         llm=LLMClient(
             provider="openai",
-            model="gpt-5-mini",
-            reasoning="minimal",
+            model="gpt-5.4-mini",
+            reasoning="none",
             openai_client=openai.AsyncOpenAI(),
         ),
         tools=[FunctionTool(name="lookup_order", fn=lookup_order)],
