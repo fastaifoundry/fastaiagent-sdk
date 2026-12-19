@@ -59,8 +59,13 @@ def resolve_agent_fn(obj: Any) -> Callable[..., Any]:
 
     Accepts a plain callable, or any object exposing ``.run`` (e.g. an
     ``Agent``); ``Agent.run`` also gives eval access to ``.output`` /
-    ``.trace_id`` on its result.
+    ``.trace_id`` on its result. A ``Chain`` (1.113.0) gives ``chain.execute``:
+    each dataset row's ``input`` is then the chain's initial state, a dict.
     """
+    from fastaiagent.chain.chain import Chain
+
+    if isinstance(obj, Chain):
+        return cast("Callable[..., Any]", obj.execute)
     run = getattr(obj, "run", None)
     if not callable(obj) and callable(run):
         return cast("Callable[..., Any]", run)

@@ -5,8 +5,7 @@ tells you what happened on that run, not what the agent usually does: a pass
 can be luck, and so can a fail. Running each case several times and reading a
 **pass rate** per case ("4 of 5") separates a solid case from a flaky one.
 
-The SDK has no built-in "repeat" option yet. This page shows how to do it with
-`evaluate()` as it is today (since 1.89.0), and when it is worth the cost.
+Since 1.113.0, `evaluate(..., repeats=N)` does this in one call.
 
 ## What one run hides
 
@@ -34,21 +33,15 @@ time in five, and a CI gate on that run goes green the other four.
 | You decide | The SDK provides |
 |---|---|
 | The cases, and what counts as a good answer | `evaluate()`, which runs and scores each case and saves the run |
-| How many runs, and on which builds | `results.cases`, in dataset order, so case *n* is the same input in every run |
-| The pass rate each case must reach | `case_outcome()`, the same passed / failed / errored rule the Local UI uses |
-| The model spend: N runs cost N times one run | `concurrency=` on `evaluate()` |
+| How many runs, and on which builds | `repeats=N`: every row N times, side by side, as one run |
+| The pass rate each row must reach | `results.case_pass_rates()` and the gate metric `cases.pass_all_runs` |
+| The model spend: N runs cost N times one run | `concurrency=` on `evaluate()` caps calls in flight across all repeats |
 
-## The recipe
-
-Run the dataset several times, collect each case's outcome per run, and fail
-when a case falls below your rate:
+## Run it
 
 ```python
-from collections import defaultdict
-
 from fastaiagent import Agent, LLMClient
-from fastaiagent.eval import evaluate
-from fastaiagent.eval.compare import case_outcome
+from fastaiagent.eval import evaluate, gate
 
 agent = Agent(
     name="support",
@@ -57,33 +50,15 @@ agent = Agent(
         "Opened items get store credit, not a refund. Damaged parcels: ask "
         "the customer for a photo of the damage. Answer in one or two sentences."
     ),
-    llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
+    llm=LLMClient(provider="openai", model="gpt-5.4-mini", max_retries=2),
 )
 
-RUNS = 5        # how many times each case runs
-MIN_RATE = 0.8  # the pass rate every case must reach
+results = evaluate(agent.run, "cases.jsonl", scorers=["contains"], repeats=5, run_name="support")
+print(results.summary())          # ends with "repeats: 5 runs of 4 rows; 3/4 judged rows passed every run"
+print(results.case_pass_rates())  # one rate per dataset row, e.g. [1.0, 1.0, 1.0, 0.8]
 
-outcomes = defaultdict(list)  # case number -> one outcome per run
-for run in range(1, RUNS + 1):
-    results = evaluate(
-        agent.run, "cases.jsonl", scorers=["contains"], run_name=f"support-repeat-{run}"
-    )
-    # results.cases come back in dataset order, so case n is the same input in every run
-    for n, case in enumerate(results.cases):
-        outcomes[n].append(case_outcome({"error": case.error, "per_scorer": case.per_scorer}))
-
-below = []
-for n, runs in outcomes.items():
-    judged = [o for o in runs if o != "errored"]  # a run that could not be scored is not a fail
-    rate = judged.count("passed") / len(judged) if judged else None
-    shown = "no verdict" if rate is None else f"{judged.count('passed')}/{len(judged)}"
-    print(f"case {n + 1}: {shown}  errored: {runs.count('errored')}  {results.cases[n].input}")
-    if rate is None or rate < MIN_RATE:
-        below.append(n + 1)
-
-if below:
-    raise SystemExit(f"cases below {MIN_RATE:.0%}: {below}")
-print("every case reached the pass rate")
+report = gate(results, fail_under=["cases.pass_all_runs=1.0"], max_error_rate=0.1)
+assert report.outcome == "passed", report.describe()
 ```
 
 `cases.jsonl` holds one case per line:
@@ -93,14 +68,33 @@ print("every case reached the pass rate")
 {"input": "Who pays for return shipping?", "expected_output": "customer"}
 ```
 
-The script exits non-zero when a case misses the rate, so it works as a CI step
-as it stands. Each run is saved like any other eval run, so all five appear in
-the Local UI under their `run_name`, and you can open the answer that failed.
+What comes back:
 
-An errored outcome (the agent call failed, or a scorer could not run) is
-counted on its own and left out of the rate: a provider outage is not a wrong
-answer. A case with no verdict at all fails the step, so a broken scorer
-cannot pass it.
+- **One run.** `results.cases` holds N × rows cases, repeat by repeat (all of
+  repeat 0, then all of repeat 1, ...). Each case has `.repeat` (0-based) and
+  `.row` (its dataset row). `results.repeats` is N.
+- **A rate per row.** `results.case_pass_rates()` gives passed over judged
+  repeats for each row, in dataset order, or `None` for a row that was never
+  judged.
+- **A gate metric.** `cases.pass_all_runs` is the share of judged rows that
+  passed in every judged repeat. `cases.pass_all_runs=1.0` means every row
+  passed every run. With one run it equals `cases.pass_rate`.
+
+An errored repeat (the agent call failed, or a scorer could not run) is left
+out of its row's rate: a provider outage is not a wrong answer. Set
+`max_error_rate` so a run with too many of them is **invalid**, not passed.
+
+The same from the CLI and the pytest plugin:
+
+```bash
+fastaiagent eval run --agent app/agents.py:support --dataset cases.jsonl \
+  --scorers contains --repeats 5 --fail-under "cases.pass_all_runs=1.0" --max-error-rate 0.1
+pytest tests/evals --eval-repeats 5 --eval-fail-under "cases.pass_all_runs=1.0"
+```
+
+With `--eval-repeats`, each `evaluate_one` case runs N times and its test fails
+when any run fails (the message names the repeat). `evaluate_one(..., repeats=3)`
+sets it for one case.
 
 ## Choosing the number of runs and the rate
 
@@ -110,8 +104,11 @@ cannot pass it.
   cost proportionally more model calls.
 - **Which rate:** set it per kind of case. "Mostly right" may be fine for tone
   or wording. For a policy or a safety rule, one wrong answer in five is a
-  defect: require 5/5, or fix the cause. In the example the fix is in the
+  defect: require every run, or fix the cause. In the example the fix is in the
   prompt (state who pays for return shipping), not in the threshold.
+- **Cost:** a run makes about rows × repeats × (1 + judges) model calls. While
+  you are still writing cases, run a few of them with `repeats=1`; run the full
+  dataset with all repeats once the cases are right.
 - **Lowering randomness** helps less than it seems: a lower `temperature`
   narrows the spread without removing it, and GPT-5-class reasoning models
   refuse a `temperature` setting.
@@ -124,13 +121,15 @@ judgement, make it deterministic instead of repeating it: give the agent a
 model cannot produce by itself. Repeated runs are for questions only the model
 can answer.
 
-## Limits today
+## Limits
 
-- `gate()`, `pytest --eval-fail-under` and baseline comparison
-  (`compare_runs`) each judge **one** run. They do not know that five runs
-  belong together, so gate on the rate as in the recipe.
-- In connected mode an eval run reaches the plane only with a gate verdict
-  (`gate()` or the pytest gate). The recipe records none, so its runs stay
-  local; the traces of each case are exported as usual.
-- Rates per case live in your script. The Local UI shows each run, not the
-  combined rate.
+- The Local UI lists each repeat as its own case; it does not group them by row
+  yet.
+- Baseline comparison (`compare_runs`, `--eval-baseline`) pairs cases by
+  position, so compare runs made with the same `repeats`.
+- In connected mode a gated repeated run is sent like any run: the plane
+  receives every repeat as a case, with the same fields as before. `repeats`
+  itself stays in the local run record.
+
+Before 1.113.0 there was no `repeats=`; the same result needed a loop over
+`evaluate()` calls and `fastaiagent.eval.compare.case_outcome`, which still works.

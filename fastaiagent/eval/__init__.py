@@ -45,7 +45,9 @@ from fastaiagent.eval.builtins import (
     Latency,
     LengthBetween,
     RegexMatch,
+    RouteMatch,
 )
+from fastaiagent.eval.calibration import CalibrationReport, acalibrate_judge, calibrate_judge
 from fastaiagent.eval.compare import RunComparison, compare_runs, load_run
 from fastaiagent.eval.gate import GateReport, gate
 from fastaiagent.eval.harden import HardeningReport, Recommendation, aharden, harden
@@ -115,9 +117,14 @@ __all__ = [
     "Latency",
     "CostUnder",
     "Blocked",
+    "RouteMatch",
     # Agent CI: gates + baseline comparison
     "gate",
     "GateReport",
+    # Checking an LLM judge against labelled answers (1.113.0)
+    "calibrate_judge",
+    "acalibrate_judge",
+    "CalibrationReport",
     "compare_runs",
     "load_run",
     "RunComparison",

@@ -118,6 +118,15 @@ The executor walks edges in declaration order, applying these rules at each sour
 3. **`NodeType.condition` nodes** — the node returns `{"matched": handle}`; the outgoing edge whose `label` equals that `handle` wins, with the unlabeled or `"default"`-labeled edge as fallback.
 4. **Dead branches** — a node that no upstream branch routes to is silently skipped (it does not appear in `result.node_results`).
 
+!!! warning "An `==` condition needs the exact word"
+    `condition="{{node_results.classify.output}} == shipping"` ignores surrounding whitespace and
+    nothing else. A classifier that answers `Shipping`, `shipping.` or `**shipping**` silently
+    takes the default edge. `output_type=` on the classifier does not help: the node's output is
+    then the JSON text (`{"desk": "shipping"}`), which matches no word either. Route on meaning
+    with a [decision node](#routing-on-meaning-decision-nodes) (it needs OpenAI's Decisions API),
+    or keep the word, tell the classifier to answer it in lowercase alone, and measure it with
+    [route_match](../evaluation/chains.md) before relying on it.
+
 `chain.validate()` enforces two structural rules at design time: a source mixing conditional and unconditional edges may have **at most one** default, and a condition node's outgoing edges must label every `handle` it can return (or provide a default). It also asks, per node, whether the node has anything to run at all — see [Concepts](concepts.md#validation).
 
 ## Typed State
@@ -165,7 +174,10 @@ chain.add_node(
 ### What an agent node is given
 
 By default an agent node is given **the chain's input**, whatever came before it. That is right
-when each agent answers the user's request on its own terms.
+when each agent answers the user's request on its own terms. The input is the state as text: for
+`chain.execute({"message": "Where is A1001?"})` the agent reads `{'message': 'Where is A1001?'}`,
+every other state key included. Give it `input="{{state.message}}"` to hand it the message alone,
+and do so before you [evaluate the node on its own](../evaluation/chains.md#evaluate-each-agent-node).
 
 When an agent should work on what an earlier node produced, give it `input=` (*new in 1.105.0*),
 a template over the run:

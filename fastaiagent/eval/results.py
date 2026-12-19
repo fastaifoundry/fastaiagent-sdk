@@ -220,6 +220,11 @@ class EvalCaseRecord:
     # agent's behaviour, not an infra failure: the case IS scored (with no
     # output), and the ``blocked`` scorer checks it against ``expected_blocked``.
     blocked_by: str | None = None
+    # Which run of ``evaluate(..., repeats=N)`` this is (0-based), and which
+    # dataset row (1.113.0). ``row`` is None for a case recorded outside
+    # ``evaluate()``; it is then its own row.
+    repeat: int = 0
+    row: int | None = None
 
 
 def _scrubbed_reason(reason: str | None) -> str | None:
@@ -350,6 +355,42 @@ class EvalResults:
         self.scripted_models: bool = False
         self.dataset_name: str | None = None
         self.agent_name: str | None = None
+        #: How many times each dataset row was run (1.113.0).
+        self.repeats: int = 1
+
+    def _outcomes_by_row(self) -> dict[int, list[str]]:
+        from fastaiagent.eval.compare import case_outcome
+
+        rows: dict[int, list[str]] = {}
+        for i, c in enumerate(self.cases):
+            row = c.row if c.row is not None else i
+            rows.setdefault(row, []).append(
+                case_outcome({"error": c.error, "per_scorer": c.per_scorer})
+            )
+        return rows
+
+    def case_pass_rates(self) -> list[float | None]:
+        """Per dataset row, in dataset order: passed over judged repeats (1.113.0).
+
+        A repeat that errored (an outage, a paused agent, a scorer that could
+        not run) is left out: it is not a wrong answer. ``None`` for a row that
+        was never judged. With ``repeats=1`` each rate is 1.0, 0.0 or None.
+        """
+        out: list[float | None] = []
+        for _, seen in sorted(self._outcomes_by_row().items()):
+            judged = [o for o in seen if o != "errored"]
+            out.append(judged.count("passed") / len(judged) if judged else None)
+        return out
+
+    @property
+    def pass_all_runs_rate(self) -> float | None:
+        """The share of judged rows that passed in every judged repeat (1.113.0).
+
+        What the gate metric ``cases.pass_all_runs`` reads. ``None`` when no row
+        was judged.
+        """
+        rates = [r for r in self.case_pass_rates() if r is not None]
+        return sum(1 for r in rates if r == 1.0) / len(rates) if rates else None
 
     @property
     def case_counts(self) -> dict[str, Any]:
@@ -428,6 +469,15 @@ class EvalResults:
                 f"cases: {cc['case_pass_count']} passed, {cc['case_fail_count']} failed, "
                 f"{cc['case_error_count']} errored"
                 + (f" (pass_rate={rate:.0%})" if rate is not None else "")
+            )
+        if self.repeats > 1:
+            rates = self.case_pass_rates()
+            judged = [r for r in rates if r is not None]
+            every = sum(1 for r in judged if r == 1.0)
+            lines.append(
+                f"repeats: {self.repeats} runs of {len(rates)} rows; "
+                f"{every}/{len(judged)} judged rows passed every run"
+                + (f", {len(rates) - len(judged)} never judged" if len(judged) < len(rates) else "")
             )
         blocked: dict[str, int] = {}
         for case in self.cases:
@@ -547,6 +597,10 @@ class EvalResults:
         merged_metadata = {**_git_provenance(), **(metadata or {})}
         if self.scorer_config:
             merged_metadata.setdefault("scorer_config", self.scorer_config)
+        if self.repeats > 1:
+            # Local only (the plane payload has no metadata). Case ordinals are
+            # ``repeat * rows + row``, so a stored run's rows can be rebuilt.
+            merged_metadata.setdefault("repeats", self.repeats)
         if self.scripted_models:
             merged_metadata["scripted_models"] = True
         # Part D: only queue for platform export when export is actually on. A

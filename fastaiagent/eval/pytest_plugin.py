@@ -222,6 +222,12 @@ class _SessionCollector:
     # was saved with the save time as both, so it had no duration.
     started_at: str | None = None
     finished_at: str | None = None
+    # One per evaluate_one call: its repeats share the row (1.113.0).
+    rows: int = 0
+
+    def next_row(self) -> int:
+        self.rows += 1
+        return self.rows - 1
 
     def begin_case(self) -> None:
         if self.started_at is None:
@@ -233,9 +239,14 @@ class _SessionCollector:
 
     def build_results(self, *, persisted_only: bool = False) -> EvalResults:
         results = EvalResults()
-        for collected in self.cases:
-            if persisted_only and not collected.persist:
-                continue
+        kept = [c for c in self.cases if not (persisted_only and not c.persist)]
+        repeats = max((c.record.repeat for c in kept), default=0) + 1
+        if repeats > 1:
+            # Repeat-major, like ``evaluate(..., repeats=)``: the stored ordinal
+            # is then ``repeat * rows + row`` (1.113.0).
+            kept.sort(key=lambda c: (c.record.repeat, c.record.row or 0))
+        results.repeats = repeats
+        for collected in kept:
             results.add_case(collected.record)
             for name, sr in collected.scorer_results.items():
                 results.add(name, sr)
@@ -283,6 +294,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=0.0,
         metavar="DELTA",
         help="Allowed overall pass-rate drop vs --eval-baseline (default 0.0).",
+    )
+    group.addoption(
+        "--eval-repeats",
+        type=int,
+        default=1,
+        metavar="N",
+        help=(
+            "Run every evaluate_one case N times; a test fails when any run fails. "
+            "Gate with --eval-fail-under cases.pass_all_runs=1.0 (default 1)."
+        ),
     )
     group.addoption(
         "--eval-run-name",
@@ -622,6 +643,7 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
         case_name: str | None = None,
         persist: bool = True,
         expected_blocked: bool | str | list[str] | None = None,
+        repeats: int | None = None,
     ) -> EvalCaseRecord:
         # Resolve input / expected: explicit args > @case tag > @dataset row.
         in_text = input
@@ -645,137 +667,177 @@ def evaluate_one(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def
                 "or @dataset(...) on the test, or pass input= explicitly."
             )
 
-        from fastaiagent.eval._scoring import EvalSpanContext, agent_scope
+        def _attempt(rep: int) -> tuple[EvalCaseRecord, str | None, bool]:
+            from fastaiagent.eval._scoring import EvalSpanContext, agent_scope
 
-        span_ctx = (
-            EvalSpanContext(
-                run_id=collector.session_run_id,
-                run_name=collector.run_name,
-                kind="pytest",
-                case_ordinal=len(collector.cases),
+            span_ctx = (
+                EvalSpanContext(
+                    run_id=collector.session_run_id,
+                    run_name=collector.run_name,
+                    kind="pytest",
+                    case_ordinal=len(collector.cases),
+                )
+                if collector is not None
+                else None
             )
-            if collector is not None
-            else None
-        )
-        from fastaiagent._internal.scripted import scripted_model_recorder
-        from fastaiagent.eval._scoring import guardrail_block
+            from fastaiagent._internal.scripted import scripted_model_recorder
+            from fastaiagent.eval._scoring import guardrail_block
 
-        sig = inspect.signature(agent_fn)
-        error: str | None = None
-        output: Any = None
-        blocked_by: str | None = None
-        block_trace_id: str | None = None
-        if collector is not None:
-            collector.begin_case()
-        try:
-            with agent_scope(span_ctx), scripted_model_recorder() as answered_by_script:
-                output = agent_fn(in_text) if len(sig.parameters) >= 1 else agent_fn()
-        except Exception as e:
-            block = guardrail_block(e)
-            if block is not None:
-                # A guardrail stopped the run (1.110.0): the agent's behaviour,
-                # scored with no output, as in ``evaluate()``.
-                blocked_by = block.guardrail_name
-                block_trace_id = block.trace_id
+            sig = inspect.signature(agent_fn)
+            error: str | None = None
+            output: Any = None
+            blocked_by: str | None = None
+            block_trace_id: str | None = None
+            if collector is not None:
+                collector.begin_case()
+            try:
+                with agent_scope(span_ctx), scripted_model_recorder() as answered_by_script:
+                    output = agent_fn(in_text) if len(sig.parameters) >= 1 else agent_fn()
+            except Exception as e:
+                block = guardrail_block(e)
+                if block is not None:
+                    # A guardrail stopped the run (1.110.0): the agent's behaviour,
+                    # scored with no output, as in ``evaluate()``.
+                    blocked_by = block.guardrail_name
+                    block_trace_id = block.trace_id
+                else:
+                    # Infra failure: the agent never produced an output. Recorded as
+                    # errored (unscored) so it can't masquerade as a quality miss in
+                    # the aggregated run — and the test still fails loudly below.
+                    error = (describe_pause(e) or str(e))[:500]
             else:
-                # Infra failure: the agent never produced an output. Recorded as
-                # errored (unscored) so it can't masquerade as a quality miss in
-                # the aggregated run — and the test still fails loudly below.
-                error = (describe_pause(e) or str(e))[:500]
-        else:
-            # A paused run (approval policy / interrupt()) has no output either:
-            # scoring its "" graded a run that never finished as a wrong answer.
-            error = describe_pause(output)
+                # A paused run (approval policy / interrupt()) has no output either:
+                # scoring its "" graded a run that never finished as a wrong answer.
+                error = describe_pause(output)
 
-        if error is not None:
+            if error is not None:
+                record = EvalCaseRecord(
+                    input=in_text,
+                    expected_output=exp,
+                    actual_output=None,
+                    trace_id=None,
+                    per_scorer={},
+                    error=error,
+                    repeat=rep,
+                    row=row,
+                )
+                if collector is not None:
+                    collector.add_case(
+                        _CollectedCase(
+                            record=record,
+                            persist=persist,
+                            agent_name=infer_agent_name(agent_fn),
+                            scripted=bool(answered_by_script),
+                        )
+                    )
+                # Fails the test whatever ``assert_pass`` says, as it always did.
+                return (
+                    record,
+                    f"fastaiagent eval case errored (infra, not scored): {error}\n"
+                    f"  input: {in_text!r}",
+                    True,
+                )
+
+            if blocked_by is not None:
+                output_text = ""
+                trace_id = block_trace_id
+            elif hasattr(output, "output"):
+                from fastaiagent.eval._scoring import output_value
+
+                # A ChainResult's agent-node dict gives its text (1.113.0).
+                output_text = output_value(output)
+                trace_id = getattr(output, "trace_id", None)
+            else:
+                output_text = str(output)
+                trace_id = getattr(output, "trace_id", None)
+
+            from fastaiagent.eval._scoring import row_facts, score_case, trajectory_facts
+
+            facts: dict[str, Any] = {
+                "blocked_by": blocked_by,
+                **trajectory_facts(output),
+                **row_facts(eval_case),
+            }
+            if want_block is not None:
+                facts["expected_blocked"] = want_block
+
+            scorer_objs = _resolve_scorers(scorers)
+            # The shared guard (1.89.0): a scorer that raises is recorded as errored
+            # for this case, and the case is still added to the session run (it was
+            # lost). The agent's tool calls and the row's expectations reach the
+            # scorers, as in ``evaluate()``.
+            with scripted_model_recorder() as judged_by_script:
+                per_scorer, scored, scoring_trace_id = score_case(
+                    scorer_objs,
+                    input=str(in_text),
+                    output=output_text,
+                    expected=exp,
+                    score_kwargs=facts,
+                    span_context=span_ctx,
+                    subject_trace_id=trace_id,
+                )
+            scorer_results: dict[str, ScorerResult] = dict(scored)
+
             record = EvalCaseRecord(
                 input=in_text,
                 expected_output=exp,
-                actual_output=None,
-                trace_id=None,
-                per_scorer={},
-                error=error,
+                actual_output=None if blocked_by else output_text,
+                trace_id=trace_id,
+                per_scorer=per_scorer,
+                scoring_trace_id=scoring_trace_id,
+                blocked_by=blocked_by,
+                repeat=rep,
+                row=row,
             )
             if collector is not None:
                 collector.add_case(
                     _CollectedCase(
                         record=record,
+                        scorer_results=scorer_results,
                         persist=persist,
                         agent_name=infer_agent_name(agent_fn),
-                        scripted=bool(answered_by_script),
+                        scripted=bool(answered_by_script or judged_by_script),
                     )
                 )
-            pytest.fail(
-                f"fastaiagent eval case errored (infra, not scored): {error}\n  input: {in_text!r}"
-            )
 
-        if blocked_by is not None:
-            output_text = ""
-            trace_id = block_trace_id
-        elif hasattr(output, "output"):
-            output_text = output.output
-            trace_id = getattr(output, "trace_id", None)
-        else:
-            output_text = str(output)
-            trace_id = getattr(output, "trace_id", None)
+            from fastaiagent.eval.compare import case_outcome
 
-        from fastaiagent.eval._scoring import row_facts, score_case, trajectory_facts
-
-        facts: dict[str, Any] = {
-            "blocked_by": blocked_by,
-            **trajectory_facts(output),
-            **row_facts(eval_case),
-        }
-        if want_block is not None:
-            facts["expected_blocked"] = want_block
-
-        scorer_objs = _resolve_scorers(scorers)
-        # The shared guard (1.89.0): a scorer that raises is recorded as errored
-        # for this case, and the case is still added to the session run (it was
-        # lost). The agent's tool calls and the row's expectations reach the
-        # scorers, as in ``evaluate()``.
-        with scripted_model_recorder() as judged_by_script:
-            per_scorer, scored, scoring_trace_id = score_case(
-                scorer_objs,
-                input=str(in_text),
-                output=output_text,
-                expected=exp,
-                score_kwargs=facts,
-                span_context=span_ctx,
-                subject_trace_id=trace_id,
-            )
-        scorer_results: dict[str, ScorerResult] = dict(scored)
-
-        record = EvalCaseRecord(
-            input=in_text,
-            expected_output=exp,
-            actual_output=None if blocked_by else output_text,
-            trace_id=trace_id,
-            per_scorer=per_scorer,
-            scoring_trace_id=scoring_trace_id,
-            blocked_by=blocked_by,
-        )
-        if collector is not None:
-            collector.add_case(
-                _CollectedCase(
-                    record=record,
-                    scorer_results=scorer_results,
-                    persist=persist,
-                    agent_name=infer_agent_name(agent_fn),
-                    scripted=bool(answered_by_script or judged_by_script),
+            outcome = case_outcome({"error": None, "per_scorer": per_scorer})
+            if outcome == "failed":
+                return record, _format_failure(record), False
+            if outcome == "errored":
+                return (
+                    record,
+                    "fastaiagent eval case errored (scorer could not run, or none applied):\n"
+                    + _format_failure(record).split("\n", 1)[1],
+                    False,
                 )
-            )
+            return record, None, False
 
-        from fastaiagent.eval.compare import case_outcome
-
-        outcome = case_outcome({"error": None, "per_scorer": per_scorer})
-        if assert_pass and outcome == "failed":
-            pytest.fail(_format_failure(record))
-        if assert_pass and outcome == "errored":
-            pytest.fail(
-                "fastaiagent eval case errored (scorer could not run, or none applied):\n"
-                + _format_failure(record).split("\n", 1)[1]
-            )
-        return record
+        # ``--eval-repeats N`` / ``repeats=`` (1.113.0): the case runs N times;
+        # the test fails when any run fails. Each run is its own case in the
+        # session run, with ``repeat`` and ``row`` set, so the session gate can
+        # read ``cases.pass_all_runs``.
+        n_repeats = _repeats_for(request.config, repeats)
+        row = collector.next_row() if collector is not None else 0
+        first_failure: tuple[EvalCaseRecord, str] | None = None
+        last: EvalCaseRecord | None = None
+        for rep in range(n_repeats):
+            last, why, always = _attempt(rep)
+            if why is not None and (always or assert_pass) and first_failure is None:
+                prefix = f"repeat {rep + 1} of {n_repeats}: " if n_repeats > 1 else ""
+                first_failure = (last, prefix + why)
+        if first_failure is not None:
+            pytest.fail(first_failure[1])
+        assert last is not None
+        return last
 
     return _run
+
+
+def _repeats_for(config: pytest.Config, explicit: int | None) -> int:
+    """How many times a case runs: ``repeats=`` on the call, else ``--eval-repeats``."""
+    n = explicit if explicit is not None else config.getoption("--eval-repeats", default=1)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        pytest.fail(f"evaluate_one: repeats must be a whole number of at least 1, got {n!r}")
+    return n

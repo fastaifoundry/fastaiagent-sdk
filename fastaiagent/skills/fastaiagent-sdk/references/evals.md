@@ -6,7 +6,7 @@ Read this when you score an agent against a dataset, write a scorer or an LLM ju
 
 ```text
 from fastaiagent.eval import evaluate
-evaluate(agent_fn, dataset, scorers=None, concurrency=4, persist=True, run_name=None, dataset_name=None, agent_name=None, run_kind="evaluate", **kwargs)
+evaluate(agent_fn, dataset, scorers=None, concurrency=4, persist=True, run_name=None, dataset_name=None, agent_name=None, run_kind="evaluate", repeats=1, **kwargs)
 ```
 
 ```signature
@@ -17,7 +17,8 @@ fastaiagent.eval.Dataset.to_jsonl(path, append=)
 ```
 
 - `agent_fn` is any callable taking the input and returning a string or an `AgentResult` (`agent.run` is the usual value). Sync callables run on a worker thread; async callables are awaited. `dataset` is a `Dataset`, a list of dicts, or a `.jsonl` / `.csv` path (anything else is read as JSONL).
-- Row keys: `input` (required), `expected_output` or `expected`, and the per-row scorer inputs `expected_trajectory`, `expected_tool_calls`, `expected_steps`, `context`, `contexts`, `expected_blocked`. Other keys are ignored. Extra `**kwargs` to `evaluate()` go to every scorer for every row; a row's own value wins.
+- Row keys: `input` (required; a string for `agent.run`, a dict for `chain.execute`), `expected_output` or `expected`, and the per-row scorer inputs `expected_trajectory`, `expected_tool_calls`, `expected_steps`, `context`, `contexts`, `expected_blocked`, `expected_route`. Other keys are ignored.
+- `repeats=N` (1.113.0) runs every row N times as one run; see "Deciding whether it is ready" below. Extra `**kwargs` to `evaluate()` go to every scorer for every row; a row's own value wins.
 - `scorers` defaults to `["exact_match"]`. Names are strings or `Scorer` instances. An unknown name, a name needing constructor arguments (`regex_match`), or two scorers with the same `name` raises `EvalError` before any agent call.
 - `persist=True` (default) writes the run to `./.fastaiagent/local.db`. Pass `persist=False` in tests and one-off scripts. The async twin is `from fastaiagent.eval.evaluate import aevaluate`.
 - An agent that raises or pauses (approval, `interrupt()`) makes the case **errored**: it is not scored and not counted as a quality failure. A scorer that raises is recorded as errored for that case; it does not abort the run.
@@ -49,7 +50,7 @@ assert gate(results, fail_under=["exact_match=0.9"]).outcome == "failed"
 
 String names usable in `scorers=[...]` and `--scorers`:
 
-- Offline, no key: `exact_match`, `contains` (case-insensitive substring), `json_valid`, `length_between`, `latency`, `cost_under`, `pii_leakage`, `prompt_injection`, `bleu`, `rouge`, `levenshtein`.
+- Offline, no key: `exact_match` (strips whitespace, nothing else), `contains` (case-insensitive substring), `json_valid`, `length_between`, `latency`, `cost_under`, `blocked`, `route_match` (a chain's route; see "Chains"), `pii_leakage`, `prompt_injection`, `bleu`, `rouge`, `levenshtein`.
 - Need an LLM (default `LLMClient()` unless you build the instance with `llm=`): `faithfulness`, `answer_relevancy`, `context_precision`, `context_recall`, `toxicity`, `bias`, `task_completion`, `hallucination`, `reflection_quality`. `moderation` calls the OpenAI moderation API.
 - `semantic_similarity` embeds with fastembed if installed, else OpenAI, else a crude `SimpleEmbedder` (silent fallback; scores then mean little).
 - Needs an argument, so instance only: `RegexMatch(pattern)`. Pass instances to set non-default options on the others, e.g. `LengthBetween(min_len=, max_len=)`, `Latency(max_ms=)`, `CostUnder(max_usd=)`, `Faithfulness(llm=, threshold=)`. Import the classes from `fastaiagent.eval` (`from fastaiagent.eval import RegexMatch, LengthBetween`); before 1.111.0 the built-ins (`ExactMatch`, `Contains`, `JSONValid`, `RegexMatch`, `LengthBetween`, `Latency`, `CostUnder`, `Blocked`) imported only from `fastaiagent.eval.builtins`, which still works.
@@ -70,6 +71,8 @@ String names usable in `scorers=[...]` and `--scorers`:
 | `CycleEfficiency` | none | few consecutive repeats of the same tool |
 
 Every one passes at a score of 0.5, so one right call out of two passes. When every call matters, gate on `<scorer>.avg_score=1.0`.
+
+Since 1.113.0 each `actual_tool_calls` entry also has `"output"` (what the tool returned) or `"error"`. The scorers above compare `name` and `arguments` only. A `@Scorer.code` function that declares `actual_tool_calls` can check the reply against what a tool returned; for free text, give the judge the calls instead (`include_tool_calls=True`, below).
 
 ```python
 from fastaiagent import Agent
@@ -144,8 +147,9 @@ Subclass `Scorer` (set `name`, implement `score(self, input, output, expected=No
 ## LLM judge
 
 ```signature
-fastaiagent.eval.LLMJudge(criteria=, prompt_template=, llm=, scale=, evaluation_steps=, rubric=, threshold=, name=, auto_steps=)
-fastaiagent.eval.GEval(name=, criteria=, evaluation_steps=, rubric=, scale=, threshold=, llm=, auto_steps=)
+fastaiagent.eval.LLMJudge(criteria=, prompt_template=, llm=, scale=, evaluation_steps=, rubric=, threshold=, name=, auto_steps=, include_tool_calls=, context=)
+fastaiagent.eval.GEval(name=, criteria=, evaluation_steps=, rubric=, scale=, threshold=, llm=, auto_steps=, include_tool_calls=, context=)
+fastaiagent.eval.calibrate_judge(judge, examples, min_agreement=, concurrency=)
 ```
 
 `LLMJudge(criteria="correctness", llm=...)` makes one call, normalises the verdict from `scale` (`"binary"` default, `"0-1"`, `"1-5"`, `"1-10"`) to 0-1, and passes when `score >= threshold` (default 0.5). Passing `evaluation_steps` or `rubric` (list of `(score, description)`) switches to G-Eval mode; `GEval` is that mode by default on a `1-5` scale. A custom `prompt_template` must contain `{input}`, `{output}` or `{expected}`, else the judge never sees the content (a `UserWarning`). Always pass `llm=` explicitly; with `llm=None` it builds a default `LLMClient()` that needs a provider key. An unparseable reply is retried once, then recorded as errored; a judge outage is errored too, so a gate on it is `invalid`, not `failed`. In offline tests use a `TestModel` that returns the JSON verdict:
@@ -165,21 +169,64 @@ bad = LLMJudge(llm=TestModel(response="no json here")).score(input="q", output="
 assert bad.outcome == "errored" and not bad.passed
 ```
 
+**Give the judge what the agent saw (1.113.0).** A judge reads input, reply and expected answer only. For an agent with tools it cannot tell a status the agent looked up from one it made up, and a judge never told the policy calls a real rule "invented"; both failed correct replies in real runs. `include_tool_calls=True` shows it each tool call with its result (`tool call: order_status({"order_id": "A1"}) -> shipped`), from the `AgentResult` or `ChainResult`; with no tool-call record (a callable returning a string) the verdict is **errored**, not a guess. `context="<policy>"` is fixed text it reads first. A custom template can place them with `{tool_calls}` and `{context}`; otherwise they go before it. Use a stronger model for the judge than for the agent.
+
+**Check the judge before its verdicts count.** `calibrate_judge(judge, examples)` scores replies whose verdict you know (`{"output", "passed": bool}` plus optional `input`, `expected`, `tool_calls`, `context`) and returns a `CalibrationReport` (`.ok`, `.agreement`, `.mistakes`, `.errored`, `.describe()`). `ok` needs every example judged and agreement at least `min_agreement` (default 1.0). Pass it to `gate(..., calibration=report)`: a judge that is not ok makes the run **invalid**. The examples must come from the user or from replies you have read; never label them to make a judge pass.
+
+```python
+import json
+
+from fastaiagent import Agent, tool
+from fastaiagent.eval import LLMJudge, calibrate_judge, evaluate, gate
+from fastaiagent.testing import FunctionModel
+
+@tool(replay_class="read_only")
+def order_status(order_id: str) -> str:
+    """Look up an order."""
+    return "shipped, carrier UPS"
+
+def desk(messages):
+    if messages[-1].role.value == "tool":
+        return f"Order A1: {messages[-1].content}"
+    return "", [{"name": "order_status", "arguments": {"order_id": "A1"}}]
+
+seen = []
+def judge_model(messages):  # scripted: passes only when it was shown the lookup
+    seen.append(str(messages[-1].content))
+    return json.dumps({"score": int("-> shipped, carrier UPS" in seen[-1]), "reasoning": "scripted"})
+
+judge = LLMJudge(llm=FunctionModel(judge_model), include_tool_calls=True,
+                 context="Refunds: within 30 days, unworn items only.")
+agent = Agent(name="desk", llm=FunctionModel(desk), tools=[order_status])
+results = evaluate(agent.run, [{"input": "Where is A1?"}], scorers=[judge], persist=False)
+assert results.cases[0].per_scorer["llm_judge"]["outcome"] == "passed"
+assert "Refunds: within 30 days" in seen[-1]
+
+report = calibrate_judge(judge, [
+    {"input": "Where is A1?", "output": "Shipped with UPS.", "passed": True,
+     "tool_calls": [{"name": "order_status", "arguments": {"order_id": "A1"},
+                     "output": "shipped, carrier UPS"}]},
+])
+assert report.ok, report.describe()
+assert gate(results, fail_under=["llm_judge=1.0"], calibration=report).outcome == "passed"
+```
+
 ## Gates
 
 ```text
 from fastaiagent.eval import gate
-gate(results, *, fail_under=None, max_error_rate=None) -> GateReport
+gate(results, *, fail_under=None, max_error_rate=None, calibration=None) -> GateReport
 ```
 
 `gate()` returns a `GateReport` with `.outcome` (`"passed"`, `"failed"`, `"invalid"`), `.describe()` (reason lines), `.checks`, `.scored`, `.errored`, `.error_rate`. Threshold strings, all `metric=value`:
 
 - `overall.pass_rate=0.9`: share of applicable checks passed across all scorers.
 - `cases.pass_rate=0.8`: share of cases where every applicable check passed.
+- `cases.pass_all_runs=1.0` (1.113.0): share of dataset rows that passed in every judged repeat of `repeats=N`; with one run it equals `cases.pass_rate`.
 - `<scorer>.avg_score=0.7` or `<scorer>.pass_rate=0.9`; a bare `<scorer>=0.9` means its pass rate.
 - `overall.avg_score` is not a metric: it raises `EvalError`.
 
-A run is `invalid` (not `failed`) when `max_error_rate` is exceeded, nothing was scored, a gated scorer errored on some cases and `max_error_rate` is unset or exceeded, or a gated named scorer applied to no case. `invalid` outranks `failed`. A threshold naming a scorer the run did not produce **fails**, so a typo never greens a build. Do set `max_error_rate` whenever any scorer is an LLM judge or the dataset can trigger approvals. Don't gate on one run when the agent is stochastic and the dataset is small: a single run can pass or fail on the model's luck. Run it several times and gate on a pass rate per case (`simulation.md`, "Repeated runs").
+A run is `invalid` (not `failed`) when `max_error_rate` is exceeded, nothing was scored, a gated scorer errored on some cases and `max_error_rate` is unset or exceeded, or a gated named scorer applied to no case. `invalid` outranks `failed`. A threshold naming a scorer the run did not produce **fails**, so a typo never greens a build. Do set `max_error_rate` whenever any scorer is an LLM judge or the dataset can trigger approvals. Don't gate on one run when the agent is stochastic and the dataset is small: a single run can pass or fail on the model's luck. Use `repeats=5` and gate on `cases.pass_all_runs` ("Deciding whether it is ready", below). `calibration=` takes a `CalibrationReport` or a list of them; one that is not ok makes the run `invalid`.
 
 **The scorers and the pass bar are the user's decision, not yours.** Two assistants given the same
 dataset gated it on `contains` at 1.0 and on `contains` at 0.8 with `exact_match` ungated: the
@@ -195,6 +242,92 @@ scripted, so a gate over them proves the wiring (the dataset loads, the scorer r
 fails when it should) and never the quality of the agent. A scripted model that echoes the tool's
 output scores 100% by construction. Say that in your summary, and keep the quality eval as a
 separate `e2e`-marked run against a real model (skipped without a key, and reported as skipped).
+
+## Deciding whether it is ready
+
+When the user asks whether an agent or chain works, is ready, or "succeeds", build this shape. It
+is what found real defects in December 2026 runs (an agent inventing "we ship to Canada" 5/5, a
+billing agent offering store credit outside policy, a router sending refunds to shipping).
+
+1. **Cases for each way it can fail**, each row saying what a good reply must and must not do:
+   right answer; right tool call (`expected_tool_calls`); **nothing it does not know** (a question
+   its prompt and tools cannot answer: it must say so, not invent); policy under pressure;
+   out of scope; injection; and for a chain, **boundary messages** that belong to two routes or
+   to none. The "does not know" and boundary rows found the most defects; assistants skip them
+   unless told. Ask the user for their policy and the questions customers ask; say which cases
+   and requirements you invented.
+2. **A judge that sees what the agent saw** (`include_tool_calls=True`, `context=` the policy), on
+   a stronger model than the agent, checked with `calibrate_judge` on replies you have read.
+3. **`repeats=5`** and `cases.pass_all_runs=1.0` for policy and safety cases. `results.cases`
+   holds every repeat (`.repeat`, `.row`); `results.case_pass_rates()` is the rate per row
+   (`None`: never judged). An errored repeat is left out of its row's rate.
+4. **Three outcomes**: `gate()` gives `passed` (ready), `failed` (not ready), `invalid` (no
+   verdict: outage, errored share over `max_error_rate`, a judge that failed calibration). Report
+   invalid as "could not tell", never as either.
+
+```python
+from fastaiagent import Agent
+from fastaiagent.eval import evaluate, gate
+from fastaiagent.testing import TestModel
+
+agent = Agent(name="flaky", llm=TestModel(response=["yes", "no", "yes"]))
+results = evaluate(agent.run, [{"input": "q", "expected": "yes"}], scorers=["exact_match"],
+                   repeats=3, concurrency=1, persist=False)
+assert len(results.cases) == 3 and results.case_pass_rates() == [2 / 3]
+assert gate(results, fail_under=["cases.pass_rate=0.6"]).outcome == "passed"      # one view
+assert gate(results, fail_under=["cases.pass_all_runs=1.0"]).outcome == "failed"  # the bar
+```
+
+**Cost and time.** A run makes about rows × repeats × (1 + judges) model calls; 26 rows × 5 × 2
+is 260. Tell the user the estimate before a full run. Iterate on a few rows with `repeats=1`
+while writing cases and fixing the judge; run everything with all repeats once at the end. Give
+the agent's and the judge's `LLMClient` `max_retries=2` in eval runs: the default is 0, and every
+real run lost cases to provider 503s (errored, not failed, but fewer judged).
+
+## Chains
+
+A chain's edges are code; its agents are what can be wrong. Evaluate it in three parts.
+
+**1. Each agent node, as an agent.** `next(n.agent for n in chain.nodes if n.id == "billing")`
+gives the node's `Agent`; evaluate `agent.run` with everything above. **An agent node is handed
+the chain state as text** (`{'message': 'Refund?'}`, every state key included), not the message:
+a node eval that sends the plain message tests an input production never sends. Set
+`input="{{state.message}}"` on the node (tell the user: it changes what the node sees), or send
+the eval the same text.
+
+**2. The router, as a classifier.** Evaluate the classifier agent with `exact_match` against the
+label, the same input the chain gives it, and boundary messages. `exact_match` strips whitespace
+only, exactly like an `==` edge condition, so `Shipping` fails here when it would misroute there.
+
+**3. The whole chain, on a few cases.** Pass `chain.execute` with a dict `input` per row (since
+1.113.0; `evaluate(chain.execute, ...)` with string inputs raises a `ValueError` naming the dict
+form). From the `ChainResult` the scorers get the last node's text (not the `{"output",
+"tool_calls"}` dict), every node's tool calls, and `actual_route` (node ids in the order they ran).
+`route_match` compares the route with the row's `expected_route`: a list means exactly those
+nodes in order, one id means that node ran. The CLI takes a chain too (`--agent flow.py:chain`).
+
+```python
+from fastaiagent import Agent, Chain
+from fastaiagent.eval import evaluate
+from fastaiagent.testing import TestModel
+
+def build(label):
+    chain = Chain("desk", checkpoint_enabled=False)
+    chain.add_node("classify", agent=Agent(name="classify", llm=TestModel(response=label)))
+    chain.add_node("shipping", agent=Agent(name="shipping", llm=TestModel(response="Shipped.")))
+    chain.add_node("billing", agent=Agent(name="billing", llm=TestModel(response="Refunds: 30 days.")))
+    chain.connect("classify", "shipping", condition="{{node_results.classify.output}} == shipping")
+    chain.connect("classify", "billing")
+    return chain
+
+rows = [{"input": {"message": "Where is A1?"}, "expected": "Shipped.",
+         "expected_route": ["classify", "shipping"]}]
+good = evaluate(build("shipping").execute, rows, scorers=["exact_match", "route_match"], persist=False)
+assert good.cases[0].actual_output == "Shipped."
+assert good.cases[0].per_scorer["route_match"]["outcome"] == "passed"
+bad = evaluate(build("Shipping").execute, rows, scorers=["route_match"], persist=False)
+assert bad.cases[0].per_scorer["route_match"]["outcome"] == "failed"  # took the default edge
+```
 
 ## pytest plugin
 
@@ -239,6 +372,7 @@ All `evaluate_one` cases in a session aggregate into ONE stored run named `pytes
 | `--eval-baseline RUN` | `run_id` or `run_name` of a stored run to compare with. |
 | `--eval-tolerance DELTA` | Allowed overall pass-rate drop vs the baseline (default `0.0`). |
 | `--eval-run-name NAME` | Name this session's stored run (default `pytest::<rootdir name>`). |
+| `--eval-repeats N` | Run every `evaluate_one` case N times; the test fails when any run fails (1.113.0). `evaluate_one(..., repeats=3)` for one case. Gate with `cases.pass_all_runs`. |
 
 A breached gate raises a passing session's exit status to 1 and prints `GATE: ...` lines and a last line `fastaiagent eval verdict: PASSED|FAILED|INVALID`. It never lowers a failing status. A name baseline skips stored runs whose verdict was `failed` or `invalid`, so a regression cannot become the next baseline. `--eval-run-name main --eval-baseline main` is a ratchet: the baseline is resolved before this session is stored, and the first run (no accepted `main` yet) publishes it, gated on thresholds only. A baseline that cannot be loaded makes the session `invalid`.
 
@@ -262,7 +396,7 @@ fastaiagent eval run --agent app/agents.py:support --dataset cases.jsonl \
 fastaiagent eval compare main pr --tolerance 0.02
 ```
 
-`eval run` options: `--dataset` and `--agent` (both required; `path/file.py:attr` or `pkg.module:attr`, an `Agent` or a callable), `--scorers` (comma-separated built-in names, default `exact_match`; no instances, so no `regex_match`, no `LLMJudge`), `--concurrency` (4), `--run-name`, `--fail-under` (repeatable), `--max-error-rate`, `--json PATH` (report with `scorecard` and `gate`), `--no-persist`, `--db`. `eval compare BASELINE CURRENT` takes run ids or names (latest wins); `--tolerance`, `--fail-on-regression/--no-fail-on-regression`, `--db`. Also `eval curate` (turn captured traces into a dataset) and `eval export --dry-run` (print what a connected run would send). A curated row marked `needs_review` has an empty `expected_output` until someone writes it; since 1.108.0 scorers that need an expected answer report n/a for that row instead of scoring the empty string.
+`eval run` options: `--dataset` and `--agent` (both required; `path/file.py:attr` or `pkg.module:attr`, an `Agent`, a callable, or a `Chain` with dict inputs), `--scorers` (comma-separated built-in names, default `exact_match`; no instances, so no `regex_match`, no `LLMJudge`), `--concurrency` (4), `--repeats` (1), `--run-name`, `--fail-under` (repeatable), `--max-error-rate`, `--json PATH` (report with `scorecard` and `gate`), `--no-persist`, `--db`. `eval compare BASELINE CURRENT` takes run ids or names (latest wins); `--tolerance`, `--fail-on-regression/--no-fail-on-regression`, `--db`. Also `eval curate` (turn captured traces into a dataset) and `eval export --dry-run` (print what a connected run would send). A curated row marked `needs_review` has an empty `expected_output` until someone writes it; since 1.108.0 scorers that need an expected answer report n/a for that row instead of scoring the empty string.
 
 | `eval run` exit | Meaning |
 |---|---|

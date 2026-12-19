@@ -390,21 +390,7 @@ class SimulationResults:
 # --------------------------------------------------------------------------- #
 
 
-#: How much of a tool call's arguments, and of its result, the judge is shown.
-_TOOL_TEXT_LIMIT = 500
-
-
-def _clip(text: str) -> str:
-    return text if len(text) <= _TOOL_TEXT_LIMIT else text[:_TOOL_TEXT_LIMIT] + "…"
-
-
-def _tool_call_line(call: dict[str, Any]) -> str:
-    args = _clip(json.dumps(call.get("arguments") or {}, default=str))
-    if "error" in call:
-        result = "error: " + _clip(str(call["error"]))
-    else:
-        result = _clip(str(call.get("output", "")))
-    return f"tool call: {call.get('name', '')}({args}) -> {result}"
+from fastaiagent.eval._tool_text import tool_call_line as _tool_call_line  # noqa: E402
 
 
 def _format_transcript(transcript: list[TranscriptTurn], *, with_tool_calls: bool = True) -> str:

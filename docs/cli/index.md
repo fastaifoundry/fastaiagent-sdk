@@ -195,11 +195,14 @@ fastaiagent eval export --dry-run       # the literal JSON that would be sent
 Each `agent.<name>` span (root, or nested inside a chain/supervisor/swarm) becomes
 one case. See [Trace Curation](../evaluation/curation.md).
 
-`--agent` accepts `path/to/file.py:attr` or `pkg.module:attr` (a callable, or any
-object with a `.run` method). Thresholds use `<scorer>.<pass_rate|avg_score>=v`,
-`overall.pass_rate=v` (the checks rate) or `cases.pass_rate=v` (the cases rate,
-1.89.0); a bare scorer name means its `pass_rate`. `overall.avg_score` is
-refused.
+`--agent` accepts `path/to/file.py:attr` or `pkg.module:attr` (a callable, any
+object with a `.run` method, or a `Chain`, whose `execute` is run with each row's
+dict `input` as the initial state, 1.113.0). Thresholds use
+`<scorer>.<pass_rate|avg_score>=v`, `overall.pass_rate=v` (the checks rate),
+`cases.pass_rate=v` (the cases rate, 1.89.0) or `cases.pass_all_runs=v` (rows that
+passed every `--repeats` run, 1.113.0); a bare scorer name means its `pass_rate`.
+`overall.avg_score` is refused. `--repeats N` runs every row N times as one run
+and adds the per-row rates to the `--json` report.
 
 **Exit codes:** `0` gate passed · `1` quality gate failed (threshold miss or
 regression) · `3` run invalid (infra error rate exceeded, nothing scored, a

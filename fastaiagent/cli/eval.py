@@ -32,6 +32,13 @@ def run_eval(
     ),
     scorers: str = typer.Option("exact_match", help="Comma-separated scorer names"),
     concurrency: int = typer.Option(4, help="Concurrent cases"),
+    repeats: int = typer.Option(
+        1,
+        "--repeats",
+        min=1,
+        help="Run every row this many times as one run; gate with "
+        "'cases.pass_all_runs=1.0' to require every row to pass every run",
+    ),
     run_name: str | None = typer.Option(None, "--run-name", help="Name for the persisted run"),
     fail_under: list[str] = typer.Option(
         [],
@@ -81,6 +88,7 @@ def run_eval(
             persist=not no_persist and db is None,
             run_name=run_name,
             run_kind="cli",
+            repeats=repeats,
         )
         if not no_persist and db is not None:
             results.run_id = results.persist_local(
@@ -151,6 +159,16 @@ def run_eval(
             str(scorecard.cases.get("errored", 0)),
             "-",
         )
+    if results.repeats > 1:
+        judged_rows = [r for r in results.case_pass_rates() if r is not None]
+        table.add_row(
+            f"rows passing all {results.repeats} runs",
+            "-",
+            fmt(results.pass_all_runs_rate),
+            str(len(judged_rows)),
+            str(len(results.case_pass_rates()) - len(judged_rows)),
+            "-",
+        )
     console.print(table)
     for line in report.describe():
         console.print(f"[dim]{escape(line)}[/dim]")
@@ -163,6 +181,8 @@ def run_eval(
             "run_id": results.run_id,
             "run_name": run_name,
             "scorecard": scorecard.to_dict(),
+            "repeats": results.repeats,
+            "case_pass_rates": results.case_pass_rates() if results.repeats > 1 else None,
             "gate": {
                 "outcome": report.outcome,
                 "checks": [c.describe() for c in report.checks],

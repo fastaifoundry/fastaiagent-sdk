@@ -182,6 +182,11 @@ def _entries() -> tuple[CatalogEntry, ...]:
             "A guardrail blocked the run when the case's expected_blocked says it should.",
             needs_agent=True,
         ),
+        _det(
+            "route_match",
+            "A chain ran the nodes the case's expected_route names.",
+            needs_agent=True,
+        ),
         _det("bleu", "BLEU overlap with the expected output.", exp),
         _det("rouge", "ROUGE overlap with the expected output.", exp),
         _det("levenshtein", "Edit-distance similarity to the expected output.", exp),

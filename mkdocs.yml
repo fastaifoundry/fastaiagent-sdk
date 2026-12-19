@@ -204,6 +204,8 @@ nav:
       - Evaluation:
           - "Concepts & Mental Model": evaluation/concepts.md
           - evaluation/index.md
+          - "Designing a readiness eval": evaluation/readiness.md
+          - "Evaluating chains": evaluation/chains.md
           - "LLM-as-Judge": evaluation/llm-judge.md
           - "Pytest plugin": evaluation/pytest.md
           - "Agent CI (gates & baselines)": evaluation/agent-ci.md

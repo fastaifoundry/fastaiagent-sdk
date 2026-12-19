@@ -516,6 +516,17 @@ class Chain:
         they just don't nest under a chain-level parent. Matches the
         ``Agent.run(trace=False)`` contract.
         """
+        if isinstance(initial_state, (str, bytes)):
+            # A message passed where the state goes (1.113.0). It failed deep in
+            # ChainState with "dictionary update sequence element #0 has length
+            # 1; 2 is required". Still a ValueError, so existing handlers hold.
+            raise ValueError(
+                f"Chain {self.name!r}: execute() takes the initial state as a dict, "
+                f"not a {type(initial_state).__name__}. Pass e.g. "
+                "chain.execute({'message': text}). To evaluate a chain, give each "
+                "dataset row a dict input: {'input': {'message': ...}} and pass "
+                "chain.execute to evaluate()."
+            )
         store: Checkpointer | None = None
         if self.checkpoint_enabled:
             store = self._checkpointer or SQLiteCheckpointer()

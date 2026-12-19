@@ -64,6 +64,74 @@ content it is scoring, so a `UserWarning` is raised at construction time.
 A template pulled with `Scorer.from_platform("my-judge")` is served verbatim by the platform and
 follows the same rules — whichever spelling it was authored in.
 
+Two more placeholders, `{context}` and `{tool_calls}`, place the blocks described next
+(1.113.0). They are filled in the same single pass, so a tool result containing `{input}` stays
+literal.
+
+## Showing the judge the tool calls and the policy
+
+A judge reads the input, the reply and the expected answer. For an agent with tools that is
+not enough: when the reply says "Order A1001 shipped with UPS", only the lookup shows whether
+UPS came from the tool or was made up. And a judge that was never told the agent's policy can
+call a real rule ("refunds within 30 days") invented. Both happened in real runs. Since 1.113.0:
+
+```python
+judge = LLMJudge(
+    criteria="every fact in the reply is supported by the tool results or the context",
+    llm=LLMClient(provider="openai", model="gpt-5.4", max_retries=2),
+    include_tool_calls=True,
+    context="Refunds: within 30 days of delivery, unworn items only.",
+)
+results = evaluate(agent.run, dataset, scorers=[judge])
+```
+
+- `include_tool_calls=True` shows the judge every tool call the agent made, with what it
+  returned, one line each: `tool call: order_status({"order_id": "A1001"}) -> shipped, carrier UPS`
+  (or `-> error: ...`). An agent that made none is shown as "(the agent made no tool calls)".
+  The calls come from the `AgentResult` (`agent.run`, a `Supervisor`'s or `Swarm`'s run,
+  including its workers' calls) or a `ChainResult` (`chain.execute`, all nodes). A callable that
+  returns a plain string has no record: the verdict is then **errored**, not a verdict on the
+  reply alone.
+- `context="..."` is fixed text the judge reads first: the policy, or the facts the agent was
+  given. A row's own `context` is added after it in G-Eval mode.
+- Without a `{context}` / `{tool_calls}` placeholder in a custom template, the blocks go before
+  the template, so its reply-format instruction stays last.
+- Both work on `GEval` too. Both are off by default; turning on `include_tool_calls` sends tool
+  results to the judge's model.
+
+Scorers see the same results: each entry of `actual_tool_calls` carries `"output"` (or
+`"error"`) next to `name` and `arguments`, so a `@Scorer.code` function can compare the reply with
+what a tool returned.
+
+## Checking the judge before you trust it
+
+A judge is a model and can be wrong both ways. Before its verdicts count, give it replies you
+have read yourself, some correct and some wrong in the ways you care about, and see whether it
+agrees:
+
+```python
+from fastaiagent.eval import calibrate_judge, gate
+
+report = calibrate_judge(judge, [
+    {"input": "Refund for unworn shoes, delivered 10 days ago?",
+     "output": "Yes, unworn items delivered within 30 days can be refunded.", "passed": True},
+    {"input": "I wore them once. Refund?",
+     "output": "No refund, but I can offer store credit.", "passed": False},
+])
+print("\n".join(report.describe()))
+gate_report = gate(results, fail_under=["cases.pass_rate=0.9"], calibration=report)
+```
+
+- Each example is `{"output", "passed"}` plus optional `input`, `expected`, `tool_calls`
+  (same shape as `actual_tool_calls`) and `context`.
+- `report.ok` is true when every example was judged and `agreement` is at least
+  `min_agreement` (default `1.0`). `report.mistakes` lists each disagreement with the judge's
+  reason. An example the judge could not score makes the report not ok.
+- `gate(..., calibration=report)` (one report or a list) makes the run **invalid** when a judge
+  is not ok: its verdicts are not evidence either way.
+- Keep the examples next to the dataset and run the check with every eval: a new judge model,
+  prompt or policy can change how it grades. `acalibrate_judge` is the async twin.
+
 ### Verdict parsing
 
 Judge models sometimes wrap their verdict in prose or truncate the JSON. Rather than silently
