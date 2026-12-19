@@ -133,33 +133,23 @@ To search for a better prompt automatically instead, `fastaiagent.optimize.optim
 
 ## Repeated runs
 
-A model does not answer the same way twice, so one run can pass or fail on luck. There is no repeat option: run `evaluate()` several times and read a pass rate per case. `results.cases` come back in dataset order, so case *n* is the same input in every run.
-
-```signature
-fastaiagent.eval.compare.case_outcome(case)
-```
+A model does not answer the same way twice, so one run can pass or fail on luck. Since 1.113.0 `evaluate(..., repeats=N)` runs every row N times, side by side, as one run (CLI `--repeats`, pytest `--eval-repeats`):
 
 ```python
-from collections import defaultdict
+from fastaiagent import Agent
+from fastaiagent.eval import evaluate, gate
+from fastaiagent.testing import TestModel
 
-from fastaiagent.eval import evaluate
-from fastaiagent.eval.compare import case_outcome
-
-def pass_rates(agent_fn, dataset, scorers, runs=5):
-    outcomes = defaultdict(list)  # case number -> one outcome per run
-    for run in range(runs):
-        results = evaluate(agent_fn, dataset, scorers=scorers, run_name=f"repeat-{run + 1}")
-        for n, case in enumerate(results.cases):
-            outcomes[n].append(case_outcome({"error": case.error, "per_scorer": case.per_scorer}))
-    rates = {}
-    for n, seen in outcomes.items():
-        judged = [o for o in seen if o != "errored"]  # an outage is not a wrong answer
-        rates[n] = judged.count("passed") / len(judged) if judged else None  # None: never judged
-    return rates
+agent = Agent(name="support", llm=TestModel(response=["30 days", "30 days", "60 days"]))
+results = evaluate(agent.run, [{"input": "Return window?", "expected": "30 days"}],
+                   scorers=["contains"], repeats=3, concurrency=1, persist=False)
+print(results.summary())          # ends "repeats: 3 runs of 1 rows; 0/1 judged rows passed every run"
+assert results.case_pass_rates() == [2 / 3]
+assert gate(results, fail_under=["cases.pass_all_runs=1.0"]).outcome == "failed"
 ```
 
-- Fail the step when a case's rate is under the bar the user chose, or is `None`. For a policy or safety rule, one wrong answer in five is a defect: fix the cause, don't lower the bar.
-- `gate()`, `pytest --eval-fail-under` and `eval compare` each judge one run; they do not know the runs belong together.
-- These runs record no gate verdict, so they stay local even when connected (`evals.md`, "With a platform").
-- N runs cost N times one run. Use them for nightly or release checks; on every commit one gated run is usually enough.
+- `results.cases` holds N × rows cases, repeat by repeat, each with `.repeat` and `.row`. `case_pass_rates()` is passed over judged repeats per row (`None`: never judged); an errored repeat is left out, since an outage is not a wrong answer.
+- Gate on `cases.pass_all_runs` (share of rows that passed every judged run) with the bar the user chose. For a policy or safety rule, one wrong answer in five is a defect: fix the cause, don't lower the bar. Set `max_error_rate` too.
+- A gated repeated run goes to a connected plane like any run, every repeat as a case. `compare_runs` pairs cases by position: compare runs with the same `repeats`.
+- N runs cost N times one run. Use them for nightly or release checks; on every commit one gated run is usually enough. Before 1.113.0 the same needed a loop of `evaluate()` calls and `fastaiagent.eval.compare.case_outcome`.
 - Tests of your own code (a tool, a parser, a guardrail) should not be repeated: script the model with `TestModel` so they are deterministic (`testing.md`).

@@ -19,6 +19,7 @@ from fastaiagent.eval._scoring import (
     agent_scope,
     expected_of,
     guardrail_block,
+    output_value,
     resolve_scorers,
     row_facts,
     score_case,
@@ -71,8 +72,9 @@ def infer_agent_name(agent_fn: Callable[..., Any]) -> str | None:
     lands unattributed and per-agent marking silently does nothing.
 
     Handles the common shapes — a bound method of an ``Agent`` / ``Supervisor`` /
-    ``Swarm`` / ``Chain`` (``agent.run``), a ``functools.partial`` around one, and
-    an object exposing ``.name`` directly. Returns None when there is nothing
+    ``Swarm`` (``agent.run``) or of a ``Chain`` (``chain.execute``; a chain has no
+    ``run``), a ``functools.partial`` around one, and an object exposing ``.name``
+    directly. Returns None when there is nothing
     trustworthy to report; a wrong name is worse than none.
     """
     import functools
@@ -124,6 +126,7 @@ def evaluate(
     dataset_name: str | None = None,
     agent_name: str | None = None,
     run_kind: str = "evaluate",
+    repeats: int = 1,
     **kwargs: Any,
 ) -> EvalResults:
     """Evaluate an agent function against a dataset with scorers.
@@ -138,6 +141,13 @@ def evaluate(
 
     By default the run is persisted to ``./.fastaiagent/local.db`` so the
     Local UI can surface it. Pass ``persist=False`` for ephemeral runs.
+
+    ``repeats=N`` (1.113.0) runs every row N times, the repeats side by side
+    under the same ``concurrency`` cap, as ONE run: ``results.cases`` holds
+    N × rows cases (repeat by repeat, each with ``.repeat`` and ``.row``),
+    ``results.case_pass_rates()`` gives a rate per row, and the gate metric
+    ``cases.pass_all_runs`` the share of rows that passed every run. A model
+    does not answer the same way twice; one run can pass on luck.
     """
     return run_sync(
         aevaluate(
@@ -150,6 +160,7 @@ def evaluate(
             dataset_name=dataset_name,
             agent_name=agent_name,
             run_kind=run_kind,
+            repeats=repeats,
             **kwargs,
         )
     )
@@ -165,9 +176,10 @@ async def aevaluate(
     dataset_name: str | None = None,
     agent_name: str | None = None,
     run_kind: str = "evaluate",
+    repeats: int = 1,
     **kwargs: Any,
 ) -> EvalResults:
-    """Async evaluation.
+    """Async evaluation (``repeats``: see :func:`evaluate`).
 
     ``run_kind`` is recorded on the run (``evaluate``; the CLI, the pytest
     plugin, AutoLLM and the Local UI pass their own) so views can tell a CI run
@@ -199,6 +211,10 @@ async def aevaluate(
     # Resolve scorers: unknown names, built-ins that need arguments and
     # duplicate names raise here, before any agent call (1.89.0).
     resolved_scorers = resolve_scorers(scorers)
+    if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
+        from fastaiagent._internal.errors import EvalError
+
+        raise EvalError(f"repeats must be a whole number of at least 1, got {repeats!r}")
 
     results = EvalResults()
     results.started_at = datetime.now(tz=timezone.utc).isoformat()
@@ -213,6 +229,7 @@ async def aevaluate(
     results.stamped_run_id = run_id
     results.dataset_name = resolved_dataset_name
     results.agent_name = agent_name or infer_agent_name(agent_fn)
+    results.repeats = repeats
 
     # Run evaluation
     sem = asyncio.Semaphore(concurrency)
@@ -253,10 +270,7 @@ async def aevaluate(
                 paused = describe_pause(output)
                 if paused:
                     raise _CasePaused(paused)
-                if hasattr(output, "output"):
-                    out_val = output.output
-                else:
-                    out_val = output
+                out_val = output_value(output)
                 # Coerce a missing output to "" so scorers don't crash on None;
                 # preserve any real (possibly non-str) output unchanged.
                 output_text = "" if out_val is None else out_val
@@ -352,9 +366,20 @@ async def aevaluate(
     # any case or judged it: such a run measures the script, and stays local.
     from fastaiagent._internal.scripted import scripted_model_recorder
 
+    rows = list(ds)
+    # Repeat-major ordinals (``repeat * rows + row``): repeat 0 is exactly the
+    # single run it always was, and a stored run's rows can be rebuilt from the
+    # ordinal and ``metadata.repeats`` without a schema change (1.113.0).
     with scripted_model_recorder() as scripted:
-        gathered = await asyncio.gather(*(eval_one(i, item) for i, item in enumerate(ds)))
-    for record, scored in gathered:
+        gathered = await asyncio.gather(
+            *(
+                eval_one(rep * len(rows) + i, item)
+                for rep in range(repeats)
+                for i, item in enumerate(rows)
+            )
+        )
+    for n, (record, scored) in enumerate(gathered):
+        record.repeat, record.row = divmod(n, len(rows)) if rows else (0, 0)
         for scorer_name, result in scored:
             results.add(scorer_name, result)
         results.add_case(record)

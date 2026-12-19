@@ -158,16 +158,21 @@ Each item is a dict. The only required field is `input`. Other common fields:
 | `conversation` | Session scorers (not forwarded by `evaluate()`; see below) | Multi-turn chat history |
 | `expected_trajectory` | Trajectory scorers | Expected tool call sequence |
 | `expected_blocked` | Blocked | `true` / `false`, or the guardrail name(s) that must block the run (*1.110.0*) |
+| `expected_route` | RouteMatch | The chain nodes that should run: a list (exactly these, in order) or one node id (*1.113.0*; see [Evaluating chains](chains.md)) |
 | `tags` | Filtering | Labels for grouping test cases |
+
+`input` may be any value the agent callable takes: a string for `agent.run`, a dict (the
+initial state) for `chain.execute` (*1.113.0*).
 
 > **What `evaluate()` forwards to scorers:** per case, the eval loop passes
 > `input`, the agent's output, and `expected`/`expected_output`, plus these dataset
 > row fields when the row has them: `expected_trajectory`, `expected_tool_calls`,
-> `expected_steps`, `context`, `contexts` and `expected_blocked`. It also passes what the run
+> `expected_steps`, `context`, `contexts`, `expected_blocked` and `expected_route`. It also passes what the run
 > measured (`cost`, `cost_known`, `latency_ms`, and `blocked_by`: the guardrail that
 > blocked the run, or `None`), the agent's tool calls
-> (`actual_trajectory`, `actual_tool_calls`, `actual_steps`, only when the agent
-> returns an `AgentResult`), and any extra keyword arguments you give
+> (`actual_trajectory`, `actual_tool_calls` with each call's `output` or `error` since
+> 1.113.0, `actual_steps`, only when the agent returns an `AgentResult` or a
+> `ChainResult`), the chain's `actual_route`, and any extra keyword arguments you give
 > `evaluate()` (applied to every case; a row's own value wins for the row
 > fields). It does **not** forward `conversation` (or `goal`): pass them as
 > keyword arguments to `evaluate()` or call the scorer's `.score(...)` directly
@@ -351,7 +356,7 @@ results = evaluate(
 
 Available names (resolved by `evaluate()` automatically):
 
-- **Core:** `exact_match`, `contains`, `json_valid`, `regex_match`, `length_between`, `latency`, `cost_under`, `blocked`
+- **Core:** `exact_match`, `contains`, `json_valid`, `regex_match`, `length_between`, `latency`, `cost_under`, `blocked`, `route_match`
 - **RAG:** `faithfulness`, `answer_relevancy`, `context_precision`, `context_recall`
 - **Safety:** `toxicity`, `bias`, `pii_leakage`, `prompt_injection`, `moderation`
 - **Agent metrics:** `task_completion`, `hallucination`, `reflection_quality`

@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.113.0] - 2026-12-19 — Evals that can say whether an agent or a chain is ready
+
+A check of the packaged skill's eval guidance, run with live models on two tasks (an agent and
+a chain), found that a coding assistant following it wrote evals that pass and say little.
+They ran each case once, used a judge that never saw the tool results it was asked to check,
+gave chains string inputs that `evaluate()` reported as errors, and had no way to test which
+branch a chain took. This release adds the missing pieces to `evaluate()`, the judge and the
+gate, and rewrites the eval guidance around deciding whether something is ready.
+
+### Added
+
+- **`evaluate(..., repeats=N)`** (and `aevaluate`) runs every row N times in one run. Records
+  carry `repeat` and `row`; `EvalResults.case_pass_rates()` gives each row's pass rate and
+  `pass_all_runs_rate` the share of judged rows that passed every run. The summary says so.
+  `gate()` takes a new metric, `cases.pass_all_runs`. Also `fastaiagent eval run --repeats N`
+  (the JSON report gains `repeats` and `case_pass_rates`) and the pytest plugin's
+  `--eval-repeats N` / `evaluate_one(..., repeats=N)`, which fails on the first failing run
+  and names it.
+- **`LLMJudge(include_tool_calls=True, context=...)`** and the same options on `GEval`. The judge
+  sees each tool call with its output or error, and a fixed policy text, so it can check that
+  an answer matches what the tools returned or that the agent followed a rule. Templates may
+  place them with `{tool_calls}` and `{context}`. With `include_tool_calls=True` and no
+  tool-call record (a plain callable), the judge reports that it could not run.
+- **`calibrate_judge(judge, examples, min_agreement=1.0)`** (and `acalibrate_judge`) scores
+  hand-labelled examples and returns a `CalibrationReport`: agreement, the judge's mistakes,
+  and `ok`. `gate(..., calibration=report)` marks the gate invalid when the judge did not
+  agree well enough with the labels.
+- **Chains in `evaluate()`.** A row's `input` may be a dict, handed to `chain.execute` as the
+  initial state; the output scorers score the last agent node's text; the trajectory scorers
+  see every agent node's tool calls. A new built-in scorer, **`route_match`**, compares the
+  nodes a chain ran with a row's `expected_route` (a node name, or the whole route as a list).
+  `fastaiagent eval run --agent module:chain` resolves a `Chain` to `chain.execute`.
+- Docs: "Designing a readiness eval" and "Evaluating chains" pages; the repeated-runs,
+  LLM-judge, trajectory, agent-CI, CLI and chains pages updated. The packaged skill's evals,
+  simulation and teams references say how to decide whether something is ready and how to
+  evaluate a chain's nodes and router.
+
+### Changed
+
+- **Each entry of `actual_tool_calls` now also carries the tool's `output`, or its `error`,**
+  when the run recorded one. Scorers reading only `name` and `arguments` are unaffected; one
+  that compares whole entries for equality will see the new key.
+- **A chain passed to `evaluate()` is now scored.** It used to report every row as errored,
+  because it has no `.run`. Rows with a string `input` still error: `Chain.execute` takes a
+  dict, and now says so in a `ValueError` that names the dict form.
+
+### Fixed
+
+- **`LLMJudge` crashed on a dict input** (`re.sub` on a non-string). Dict and list inputs,
+  outputs and expectations are now rendered as JSON.
+- **The chains docs implied a classifier's answer routes on meaning.** An `==` condition
+  ignores surrounding whitespace only, so `Shipping`, `shipping.` or `**shipping**` take the
+  default edge, and `output_type=` on the classifier makes its output JSON text. The page now
+  says so and points at measuring the router.
+
 ## [1.112.0] - 2026-12-13 — Retired models, and the deep-research page run as written
 
 A check of the Deep Research Agent flagship against 1.111.0 found the pipeline working and the

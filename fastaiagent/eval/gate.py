@@ -22,7 +22,7 @@ from typing import Any
 from fastaiagent._internal.errors import EvalError
 from fastaiagent.eval.results import EvalResults, Scorecard
 
-_FIELDS = ("pass_rate", "avg_score")
+_FIELDS = ("pass_rate", "avg_score", "pass_all_runs")
 
 
 @dataclass
@@ -146,12 +146,19 @@ def gate(
     *,
     fail_under: list[str] | None = None,
     max_error_rate: float | None = None,
+    calibration: Any = None,
 ) -> GateReport:
     """Apply thresholds + infra validity to a run and return a :class:`GateReport`.
 
     Metrics: ``overall.pass_rate`` (the checks rate: applicable verdicts across
     scorers), ``cases.pass_rate`` (passed cases over passed + failed cases,
-    1.89.0), ``<scorer>.pass_rate`` / ``<scorer>.avg_score``.
+    1.89.0), ``cases.pass_all_runs`` (1.113.0: the share of dataset rows that
+    passed in every judged repeat of ``evaluate(..., repeats=N)``; with one run
+    it equals ``cases.pass_rate``), ``<scorer>.pass_rate`` / ``<scorer>.avg_score``.
+
+    ``calibration`` (1.113.0) is a :class:`~fastaiagent.eval.CalibrationReport`,
+    or a list of them: a judge that did not pass its check makes the run
+    invalid, since its verdicts are not evidence either way.
 
     A run is **invalid** (not failed) when:
 
@@ -219,11 +226,21 @@ def gate(
             actual = scorecard.overall_pass_rate
             gated = list(scorecard.metrics)
         elif t.metric == "cases":
-            if t.field != "pass_rate":
-                raise EvalError(f"cases.{t.field} is not a metric; use cases.pass_rate.")
-            actual = scorecard.cases.get("pass_rate") if scorecard.cases else None
+            if t.field == "pass_all_runs":
+                actual = results.pass_all_runs_rate if results.cases else None
+            elif t.field == "pass_rate":
+                actual = scorecard.cases.get("pass_rate") if scorecard.cases else None
+            else:
+                raise EvalError(
+                    f"cases.{t.field} is not a metric; use cases.pass_rate or cases.pass_all_runs."
+                )
             gated = list(scorecard.metrics)
         else:
+            if t.field == "pass_all_runs":
+                raise EvalError(
+                    f"{t.metric}.pass_all_runs is not a metric: pass_all_runs is per "
+                    "dataset row (cases.pass_all_runs)."
+                )
             m = by_name.get(t.metric)
             actual = getattr(m, t.field) if m is not None else None
             gated = [m] if m is not None else []
@@ -233,6 +250,11 @@ def gate(
         # silently pass a build.
         passed = actual is not None and actual >= t.minimum
         checks.append(ThresholdCheck(threshold=t, actual=actual, passed=passed))
+
+    reports = calibration if isinstance(calibration, list) else [calibration]
+    for report in reports:
+        if report is not None and not report.ok:
+            invalid.append(f"judge calibration: {report.describe()[0]}")
 
     return GateReport(
         checks=checks,

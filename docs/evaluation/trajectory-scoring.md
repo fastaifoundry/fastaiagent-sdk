@@ -106,6 +106,12 @@ Trajectory scorers compare the agent's **actual** tool calls against an
 - **Actual**: when `agent_fn` returns an `AgentResult` (`agent.run`,
   `agent.arun`), its `tool_calls` become `actual_trajectory` (tool names),
   `actual_tool_calls` (names and arguments) and `actual_steps` (the count).
+  Since 1.113.0 each `actual_tool_calls` entry also carries `"output"` (what the
+  tool returned) or `"error"`; the scorers on this page compare names and
+  arguments only, so their verdicts are unchanged. A `ChainResult`
+  (`chain.execute`) gives every node's tool calls in the order the nodes ran,
+  and `actual_route` (the node ids) for `route_match`; see
+  [Evaluating chains](chains.md).
 - **Expected**: a dataset row's own `expected_trajectory`,
   `expected_tool_calls` and `expected_steps` are forwarded to the scorers for
   that row. A run-wide `evaluate(..., expected_trajectory=[...])` still works

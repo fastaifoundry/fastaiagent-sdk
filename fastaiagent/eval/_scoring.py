@@ -31,7 +31,46 @@ ROW_KEYS: tuple[str, ...] = (
     "context",
     "contexts",
     "expected_blocked",
+    "expected_route",
 )
+
+
+def is_chain_result(output: Any) -> bool:
+    """Whether ``output`` is a ``ChainResult`` (1.113.0). Imported lazily: the
+    eval layer must not pull the chain package in for an agent-only eval."""
+    from fastaiagent.chain.chain import ChainResult
+
+    return isinstance(output, ChainResult)
+
+
+def _chain_tool_calls(output: Any) -> list[dict[str, Any]]:
+    """Every tool call the chain's nodes made, in the order the nodes ran.
+
+    An agent node's ``node_results`` entry is ``{"output", "tool_calls"}``; a
+    tool or transformer node's is whatever it returned, and contributes none.
+    """
+    calls: list[dict[str, Any]] = []
+    for result in (output.node_results or {}).values():
+        if isinstance(result, dict) and isinstance(result.get("tool_calls"), list):
+            calls.extend(c for c in result["tool_calls"] if isinstance(c, dict))
+    return calls
+
+
+def output_value(output: Any) -> Any:
+    """The answer to score, from whatever the agent callable returned.
+
+    An ``AgentResult`` (or anything with ``.output``) gives its ``.output``. A
+    ``ChainResult`` whose last node was an agent holds ``{"output", "tool_calls"}``
+    there (1.113.0): the text is the answer. Before, the dict itself was scored,
+    and every string scorer errored on it (``'dict' object has no attribute
+    'lower'``), so no chain could be evaluated end to end.
+    """
+    if not hasattr(output, "output"):
+        return output
+    value = output.output
+    if is_chain_result(output) and isinstance(value, dict) and "output" in value:
+        return value["output"]
+    return value
 
 
 def guardrail_block(exc: BaseException) -> Any:
@@ -116,9 +155,16 @@ def trajectory_facts(output: Any) -> dict[str, Any]:
     record and passed. Returns ``{}`` when the output carries no tool-call
     record (a plain string): the trajectory scorers then report errored.
     """
-    calls = getattr(output, "tool_calls", None)
+    facts: dict[str, Any] = {}
+    if is_chain_result(output):
+        # A chain (1.113.0): its nodes' tool calls, and the nodes that ran, in
+        # order, for ``route_match`` and any scorer that declares ``actual_route``.
+        calls: Any = _chain_tool_calls(output)
+        facts["actual_route"] = list((output.node_results or {}).keys())
+    else:
+        calls = getattr(output, "tool_calls", None)
     if not isinstance(calls, list):
-        return {}
+        return facts
     names: list[str] = []
     structured: list[dict[str, Any]] = []
     for c in calls:
@@ -128,12 +174,24 @@ def trajectory_facts(output: Any) -> dict[str, Any]:
         if name is None:
             continue
         names.append(str(name))
-        structured.append({"name": str(name), "arguments": c.get("arguments", {})})
-    return {
-        "actual_trajectory": names,
-        "actual_tool_calls": structured,
-        "actual_steps": len(names),
-    }
+        entry: dict[str, Any] = {"name": str(name), "arguments": c.get("arguments", {})}
+        # What the tool returned, or why it failed (1.113.0). Without it no
+        # scorer could check the answer against the lookup it came from: the
+        # commonest tool-agent failure, a made-up status, was invisible.
+        # Scorers that compare calls read ``name`` and ``arguments`` only.
+        if "error" in c:
+            entry["error"] = c["error"]
+        elif "output" in c:
+            entry["output"] = c["output"]
+        structured.append(entry)
+    facts.update(
+        {
+            "actual_trajectory": names,
+            "actual_tool_calls": structured,
+            "actual_steps": len(names),
+        }
+    )
+    return facts
 
 
 def expected_of(item: dict[str, Any]) -> Any:

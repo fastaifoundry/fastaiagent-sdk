@@ -235,6 +235,52 @@ class Blocked(Scorer):
         )
 
 
+class RouteMatch(Scorer):
+    """Whether a chain took the route the case expects (1.113.0).
+
+    The case says which nodes should run with ``expected_route`` on the dataset
+    row:
+
+    * a list of node ids: exactly those nodes ran, in that order
+      (``["classify", "billing"]``);
+    * one node id: that node ran (``"billing"``), whatever else did.
+
+    ``actual_route`` (the ids in ``ChainResult.node_results``, in the order they
+    ran) is supplied by :func:`fastaiagent.eval.evaluate` and ``evaluate_one``
+    when the agent callable returns a ``ChainResult`` (``chain.execute``). A row
+    with no ``expected_route`` is skipped; a result that is not a chain's is
+    errored, since there is no route to compare.
+    """
+
+    name = "route_match"
+
+    def score(
+        self, input: str, output: str, expected: str | None = None, **kw: Any
+    ) -> ScorerResult:
+        want = kw.get("expected_route")
+        if want is None or want == []:
+            return ScorerResult.not_applicable("No expected_route on this case")
+        got = kw.get("actual_route")
+        if got is None:
+            return ScorerResult.error(
+                "No route recorded: the agent callable did not return a ChainResult. "
+                "Evaluate chain.execute, with a dict input per row."
+            )
+        if isinstance(want, str):
+            passed = want in got
+            expectation = f"{want} to run"
+        else:
+            passed = list(got) == [str(n) for n in want]
+            expectation = " -> ".join(str(n) for n in want)
+        ran = " -> ".join(got) or "no node"
+        return ScorerResult(
+            score=1.0 if passed else 0.0,
+            passed=passed,
+            reason=f"Ran {ran} (expected {expectation})",
+            details={"route": list(got)},
+        )
+
+
 # Registry of built-in scorers by name
 BUILTIN_SCORERS: dict[str, type[Scorer]] = {
     # Core
@@ -246,6 +292,7 @@ BUILTIN_SCORERS: dict[str, type[Scorer]] = {
     "latency": Latency,
     "cost_under": CostUnder,
     "blocked": Blocked,
+    "route_match": RouteMatch,
 }
 
 

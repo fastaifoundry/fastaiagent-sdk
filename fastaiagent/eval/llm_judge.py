@@ -61,14 +61,57 @@ _RETRY_INSTRUCTION = (
 )
 
 
-def render_judge_template(template: str, input: str, output: str, expected: str) -> str:
+#: How the ``LLMJudge(context=, include_tool_calls=)`` blocks are introduced (1.113.0).
+_BLOCK_HEADINGS = {
+    "context": "Context the agent works under (its policy and the facts it was given):",
+    "tool_calls": (
+        "Tool calls the agent made before replying, in order, with what each returned. "
+        "A fact in the reply that comes from one of these results is not invented:"
+    ),
+}
+
+#: SDK-side placeholders (1.113.0) for ``LLMJudge(include_tool_calls=, context=)``.
+#: Plane-authored templates never contain them; the plane does not run these judges.
+_EXTRA_PLACEHOLDER_RE = re.compile(
+    r"\{\{input\}\}|\{\{output\}\}|\{\{expected_output\}\}|\{\{expected\}\}"
+    r"|\{\{tool_calls\}\}|\{\{context\}\}"
+    r"|\{expected_output\}|\{expected\}|\{input\}|\{output\}|\{tool_calls\}|\{context\}"
+)
+
+
+def render_judge_template(
+    template: str,
+    input: str,
+    output: str,
+    expected: str,
+    extra: dict[str, str] | None = None,
+) -> str:
     """Interpolate a judge prompt template, accepting every placeholder alias.
 
     Canonical spelling is ``{input}``/``{output}``/``{expected}``; ``{expected_output}``
     and the double-brace forms are accepted as legacy aliases. Uses a single regex pass
     rather than ``str.format``, so a literal JSON exemplar like ``{"score": ...}`` in the
     template survives untouched.
+
+    ``extra`` (1.113.0) fills ``{tool_calls}`` and ``{context}`` in the same pass, so
+    a tool result that contains the text ``{input}`` is never substituted.
     """
+    input, output, expected = _as_text(input), _as_text(output), _as_text(expected)
+    if extra:
+        full = {
+            "{{input}}": input,
+            "{input}": input,
+            "{{output}}": output,
+            "{output}": output,
+            "{{expected}}": expected,
+            "{expected}": expected,
+            "{{expected_output}}": expected,
+            "{expected_output}": expected,
+        }
+        for key, value in extra.items():
+            full["{" + key + "}"] = value
+            full["{{" + key + "}}"] = value
+        return _EXTRA_PLACEHOLDER_RE.sub(lambda m: full.get(m.group(0), m.group(0)), template)
     mapping = {
         "{{input}}": input,
         "{input}": input,
@@ -80,6 +123,17 @@ def render_judge_template(template: str, input: str, output: str, expected: str)
         "{expected_output}": expected,
     }
     return _PLACEHOLDER_RE.sub(lambda m: mapping[m.group(0)], template)
+
+
+def _as_text(value: Any) -> str:
+    """A template value as text. A dict input (a chain's initial state, 1.113.0)
+    reached ``re.sub`` as a dict and the judge raised ``TypeError``: errored on
+    every case. Structured values are shown as JSON."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, default=str, ensure_ascii=False)
+    return "" if value is None else str(value)
 
 
 class _UnparseableVerdictError(Exception):
@@ -198,6 +252,7 @@ def _build_geval_prompt(
     output: str,
     expected: str | None,
     context: str | None,
+    tool_calls: str | None = None,
 ) -> str:
     """Build the G-Eval chain-of-thought judging prompt.
 
@@ -216,6 +271,8 @@ def _build_geval_prompt(
         parts.append(f"Reference / expected output:\n{expected}")
     if context:
         parts.append(f"Context:\n{context}")
+    if tool_calls:
+        parts.append(f"{_BLOCK_HEADINGS['tool_calls']}\n{tool_calls}")
     parts.append(f"Actual output:\n{output}")
     parts.append(
         "Work through each evaluation step, then assign a single overall score from "
@@ -268,6 +325,8 @@ class LLMJudge(Scorer):
         threshold: float = 0.5,
         name: str | None = None,
         auto_steps: bool = False,
+        include_tool_calls: bool = False,
+        context: str | None = None,
     ):
         self.criteria = criteria
         self.prompt_template = prompt_template or self._default_prompt()
@@ -277,6 +336,11 @@ class LLMJudge(Scorer):
         self.rubric = rubric
         self.threshold = threshold
         self.auto_steps = auto_steps
+        #: Show the judge the agent's tool calls and their results (1.113.0).
+        self.include_tool_calls = include_tool_calls
+        #: Fixed text the judge reads first: the policy or facts the agent works
+        #: under (1.113.0). Without it a judge calls a real rule "invented".
+        self.context = context
         self._force_geval = False
         if name is not None:
             self.name = name
@@ -302,6 +366,8 @@ class LLMJudge(Scorer):
             "threshold": self.threshold,
             "evaluation_steps": self.evaluation_steps,
             "rubric": self.rubric,
+            "include_tool_calls": self.include_tool_calls,
+            "has_context": self.context is not None,
             "provider": getattr(llm, "provider", None) if llm is not None else None,
             "model": getattr(llm, "model", None) if llm is not None else None,
         }
@@ -331,9 +397,31 @@ class LLMJudge(Scorer):
         self, input: str, output: str, expected: str | None = None, **kwargs: Any
     ) -> ScorerResult:
         """Score using LLM judge (async) — dispatches legacy vs. G-Eval."""
+        if self.include_tool_calls:
+            calls = kwargs.get("actual_tool_calls")
+            if not isinstance(calls, list):
+                # Asked to judge with the tool calls and given none: a verdict
+                # would be on the reply alone, the very blind spot this option
+                # closes. Could not run, never a clean verdict.
+                return ScorerResult.error(
+                    "include_tool_calls=True, but no tool-call record reached the judge: "
+                    "the agent callable must return an AgentResult (agent.run) or a "
+                    "ChainResult (chain.execute), or pass actual_tool_calls= to score()"
+                )
         if not self._geval_mode:
             return await self._ascore_legacy(input, output, expected, **kwargs)
         return await self._ascore_geval(input, output, expected, **kwargs)
+
+    def _extra_blocks(self, kwargs: dict[str, Any]) -> dict[str, str]:
+        """The ``context`` and ``tool_calls`` blocks this judge shows, by name."""
+        from fastaiagent.eval._tool_text import tool_calls_block
+
+        blocks: dict[str, str] = {}
+        if self.context:
+            blocks["context"] = self.context
+        if self.include_tool_calls:
+            blocks["tool_calls"] = tool_calls_block(kwargs.get("actual_tool_calls") or [])
+        return blocks
 
     async def _ascore_legacy(
         self, input: str, output: str, expected: str | None = None, **kwargs: Any
@@ -343,7 +431,21 @@ class LLMJudge(Scorer):
 
         llm = self._llm or LLMClient()
 
-        prompt = render_judge_template(self.prompt_template, input, output, expected or "N/A")
+        blocks = self._extra_blocks(kwargs)
+        prompt = render_judge_template(
+            self.prompt_template, input, output, expected or "N/A", extra=blocks or None
+        )
+        # A template that does not place a block gets it first, so the judge
+        # reads the policy and what the agent looked up before the reply, and
+        # the template's reply-format instruction stays last.
+        lead = [
+            _BLOCK_HEADINGS[k] + "\n" + v
+            for k, v in blocks.items()
+            if "{" + k + "}" not in self.prompt_template
+            and "{{" + k + "}}" not in self.prompt_template
+        ]
+        if lead:
+            prompt = "\n\n".join([*lead, prompt])
 
         try:
             raw, reasoning = await _complete_and_parse(
@@ -378,7 +480,9 @@ class LLMJudge(Scorer):
         from fastaiagent.llm import LLMClient, SystemMessage, UserMessage
 
         llm = self._llm or LLMClient()
-        context = _resolve_context(kwargs)
+        blocks = self._extra_blocks(kwargs)
+        # The judge's own context (the policy) first, then the row's.
+        context = "\n\n".join(c for c in (blocks.get("context"), _resolve_context(kwargs)) if c)
 
         try:
             steps = await self._ensure_steps(llm)
@@ -387,10 +491,11 @@ class LLMJudge(Scorer):
                 steps=steps,
                 rubric=self.rubric,
                 scale=self.scale,
-                input=input,
-                output=output,
+                input=_as_text(input),
+                output=_as_text(output),
                 expected=expected,
-                context=context,
+                context=context or None,
+                tool_calls=blocks.get("tool_calls"),
             )
             raw, reasoning = await _complete_and_parse(
                 llm,
@@ -480,6 +585,8 @@ class GEval(LLMJudge):
         threshold: float = 0.5,
         llm: Any = None,
         auto_steps: bool = True,
+        include_tool_calls: bool = False,
+        context: str | None = None,
     ):
         super().__init__(
             criteria=criteria,
@@ -491,5 +598,7 @@ class GEval(LLMJudge):
             threshold=threshold,
             name=name,
             auto_steps=auto_steps,
+            include_tool_calls=include_tool_calls,
+            context=context,
         )
         self._force_geval = True

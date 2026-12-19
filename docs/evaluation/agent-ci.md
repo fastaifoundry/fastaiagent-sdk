@@ -64,6 +64,7 @@ applicable check on it passed. See
 | `--eval-baseline RUN` | `run_id` or `run_name` to compare against. |
 | `--eval-tolerance DELTA` | Allowed pass-rate drop vs the baseline (default `0.0`). |
 | `--eval-run-name NAME` | Name this session's persisted run (publish a baseline). |
+| `--eval-repeats N` | Run every `evaluate_one` case N times; a test fails when any run fails (*1.113.0*). See [Repeated runs](repeated-runs.md). |
 
 No options means no gating — the plugin stays invisible until you ask for it.
 
@@ -73,6 +74,7 @@ No options means no gating — the plugin stays invisible until you ask for it.
 |---|---|
 | `overall.pass_rate=0.9` | 90% of the checks must pass: verdicts that applied, across all scorers |
 | `cases.pass_rate=0.8` | 80% of the judged cases must pass (*1.89.0*) |
+| `cases.pass_all_runs=1.0` | every judged dataset row passed in every repeat (*1.113.0*; equals `cases.pass_rate` with one run) |
 | `geval.avg_score=0.7` | that scorer's mean score, over the cases it applied to |
 | `exact_match=0.9` | bare scorer name = its `pass_rate` |
 
