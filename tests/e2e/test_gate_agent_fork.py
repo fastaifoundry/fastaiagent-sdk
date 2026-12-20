@@ -16,10 +16,10 @@ from tests.e2e.conftest import require_env
 pytestmark = pytest.mark.e2e
 
 
-def test_agent_afork_diverges_and_leaves_original_intact(tmp_path: Path) -> None:
-    import os
-
-    os.environ.setdefault("E2E_SKIP_PLATFORM", "1")
+def test_agent_afork_diverges_and_leaves_original_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("E2E_SKIP_PLATFORM", "1")
     require_env()
 
     from fastaiagent import Agent, LLMClient
@@ -51,7 +51,9 @@ def test_agent_afork_diverges_and_leaves_original_intact(tmp_path: Path) -> None
     assert "4" in (orig.output or "")
 
 
-def test_agent_afork_without_input_branches_from_a_real_turn(tmp_path: Path) -> None:
+def test_agent_afork_without_input_branches_from_a_real_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The no-input fork, against a live model, over what the checkpointer holds.
 
     Since 1.65.0 every finished run ends with a ``run_end`` tombstone, and
@@ -69,9 +71,7 @@ def test_agent_afork_without_input_branches_from_a_real_turn(tmp_path: Path) -> 
     None of that raised. It is asserted here rather than in a unit test because
     the snapshot it reads is the one a real model's turn actually wrote.
     """
-    import os
-
-    os.environ.setdefault("E2E_SKIP_PLATFORM", "1")
+    monkeypatch.setenv("E2E_SKIP_PLATFORM", "1")
     require_env()
 
     from fastaiagent import Agent, LLMClient

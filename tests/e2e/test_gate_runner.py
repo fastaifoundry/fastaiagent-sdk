@@ -94,10 +94,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"detail": "not found"})
 
 
-def test_runner_daemon_full_loop_live(tmp_path: Any) -> None:
-    import os
-
-    os.environ.setdefault("E2E_SKIP_PLATFORM", "1")
+def test_runner_daemon_full_loop_live(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("E2E_SKIP_PLATFORM", "1")
     require_env()  # OPENAI_API_KEY — the runner executes a real gpt-5.4-mini agent
 
     from fastaiagent import Agent, LLMClient

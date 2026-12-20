@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Plane e2e gates silently skipped their plane step after an unrelated gate ran.** Seven
+  gates that need only a model key set `E2E_SKIP_PLATFORM=1` with `os.environ.setdefault`
+  and never undid it, so every plane gate later in the same session skipped connect, push
+  and verify (7 in one full local run). The gates now set it with `monkeypatch`, and an
+  autouse fixture in `tests/e2e/conftest.py` puts the flag back after every e2e test. Tests
+  only; nothing in the package changes.
+
 ## [1.113.0] - 2026-12-19 — Evals that can say whether an agent or a chain is ready
 
 A check of the packaged skill's eval guidance, run with live models on two tasks (an agent and
