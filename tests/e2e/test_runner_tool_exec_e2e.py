@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -111,9 +110,9 @@ def _clean_platform():
 
 
 def test_runner_executes_tool_exec_against_local_connector(
-    isolated_local_db, _clean_platform
+    isolated_local_db, _clean_platform, monkeypatch
 ) -> None:
-    os.environ.setdefault("E2E_SKIP_PLATFORM", "1")  # local stand-in plane
+    monkeypatch.setenv("E2E_SKIP_PLATFORM", "1")  # local stand-in plane
     require_env()  # OPENAI_API_KEY — the local connector makes a real LLM call
 
     import fastaiagent

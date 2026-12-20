@@ -28,12 +28,12 @@ pytestmark = pytest.mark.e2e
 _TOOL_SPAN_TYPES = {"tool", "tool_call", "worker_call"}
 
 
-def test_replay_class_on_real_llm_tool_span(isolated_local_db: Any) -> None:
+def test_replay_class_on_real_llm_tool_span(
+    isolated_local_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # This gate reads the LOCAL trace DB (not the platform), so only the core
-    # LLM key is required — bypass the platform env check.
-    import os
-
-    os.environ.setdefault("E2E_SKIP_PLATFORM", "1")
+    # LLM key is required — bypass the platform env check, for this test only.
+    monkeypatch.setenv("E2E_SKIP_PLATFORM", "1")
     require_env()
 
     from fastaiagent import Agent, LLMClient

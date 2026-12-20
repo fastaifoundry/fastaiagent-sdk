@@ -272,6 +272,24 @@ def _fresh_connection_per_connected_module(request: pytest.FixtureRequest) -> An
         reset_connection()
 
 
+@pytest.fixture(autouse=True)
+def _restore_skip_platform_flag() -> Any:
+    """Put ``E2E_SKIP_PLATFORM`` back as it was after every e2e test.
+
+    Gates that need only a model key set it to get past :func:`require_env`'s
+    platform check. Seven did so with ``os.environ.setdefault`` and never undid it,
+    so every plane gate that ran later in the same session silently skipped its
+    plane step (7 in one full local run on 2026-12-20). A skip is not a check, and
+    a gate should not change what the next gate tests.
+    """
+    before = os.environ.get("E2E_SKIP_PLATFORM")
+    yield
+    if before is None:
+        os.environ.pop("E2E_SKIP_PLATFORM", None)
+    else:
+        os.environ["E2E_SKIP_PLATFORM"] = before
+
+
 def require_anthropic() -> None:
     """Skip/fail the current test when ``ANTHROPIC_API_KEY`` is not set.
 

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -184,8 +183,10 @@ def _make_agent_config() -> dict:
     return agent.to_dict()
 
 
-def test_runner_pushes_live_playground_trace(isolated_local_db, _clean_platform) -> None:
-    os.environ.setdefault("E2E_SKIP_PLATFORM", "1")  # local stand-in plane, not a remote one
+def test_runner_pushes_live_playground_trace(
+    isolated_local_db, _clean_platform, monkeypatch
+) -> None:
+    monkeypatch.setenv("E2E_SKIP_PLATFORM", "1")  # local stand-in plane, not a remote one
     require_env()  # OPENAI_API_KEY — runs a real gpt-5.4-mini agent
 
     cmd = {
@@ -217,8 +218,8 @@ def test_runner_pushes_live_playground_trace(isolated_local_db, _clean_platform)
     store.close()
 
 
-def test_runner_pushes_eval_run_traces(isolated_local_db, _clean_platform) -> None:
-    os.environ.setdefault("E2E_SKIP_PLATFORM", "1")
+def test_runner_pushes_eval_run_traces(isolated_local_db, _clean_platform, monkeypatch) -> None:
+    monkeypatch.setenv("E2E_SKIP_PLATFORM", "1")
     require_env()
 
     cmd = {
