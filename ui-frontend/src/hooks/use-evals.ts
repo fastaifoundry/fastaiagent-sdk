@@ -74,6 +74,19 @@ export function useRerunEval() {
   });
 }
 
+/** Store a person's verdict on a case; `passed: null` clears it (1.114.0). */
+export function useLabelCase(runId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { caseId: string; passed: boolean | null; note: string }) =>
+      api.put(
+        `/evals/${encodeURIComponent(runId)}/cases/${encodeURIComponent(v.caseId)}/label`,
+        { passed: v.passed, note: v.note }
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["eval", runId] }),
+  });
+}
+
 export function useEvalCompare(a: string | undefined, b: string | undefined) {
   return useQuery({
     queryKey: ["eval-compare", a, b],

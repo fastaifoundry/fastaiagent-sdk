@@ -256,6 +256,98 @@ describe("RunEvalDialog", () => {
     ]);
   });
 
+  it("runs each question several times when asked, and says what that costs", async () => {
+    const posts = stubApi(options(), () =>
+      json({ ...OK_RESULT, repeats: 5, rows: { passed_every_run: 1, judged: 2, total: 3 } })
+    );
+    renderDialog();
+
+    const repeats = await screen.findByLabelText("Runs per question");
+    expect(repeats).toHaveValue("1");
+    fireEvent.click(box("llm_judge"));
+    fireEvent.change(screen.getByLabelText("llm_judge criteria"), { target: { value: "ok" } });
+    expect(screen.getByTestId("run-eval-warnings")).not.toHaveTextContent("The agent runs");
+    fireEvent.change(repeats, { target: { value: "5" } });
+    const warnings = screen.getByTestId("run-eval-warnings");
+    expect(warnings).toHaveTextContent("The agent runs 15 times (3 rows × 5 runs), tools included");
+    expect(warnings).toHaveTextContent("~15 judge calls (3 rows × 5 runs × 1 judge scorer)");
+    run();
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.repeats).toBe(5);
+    expect(await screen.findByTestId("run-eval-result")).toHaveTextContent(
+      "1 of 2 questions passed all 5 runs"
+    );
+
+    // A dataset check gives the same answer every time: no repeats, no choice of it.
+    fireEvent.click(screen.getByRole("radio", { name: /dataset check/i }));
+    expect(screen.queryByLabelText("Runs per question")).toBeNull();
+  });
+
+  it("shows the judge the policy and the tool results only when asked", async () => {
+    const posts = stubApi(options());
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "exact_match" }));
+    fireEvent.click(box("llm_judge"));
+    fireEvent.change(screen.getByLabelText("llm_judge criteria"), { target: { value: "ok" } });
+    run();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const [plain] = posts[0]!.scorers as Record<string, unknown>[];
+    expect(plain).not.toHaveProperty("include_tool_calls");
+    expect(plain).not.toHaveProperty("context");
+
+    fireEvent.click(box("llm_judge show tool results"));
+    fireEvent.change(screen.getByLabelText(/Policy or facts/), {
+      target: { value: " Refunds: 30 days. " },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /run again/i }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect((posts[1]!.scorers as unknown[])[0]).toMatchObject({
+      include_tool_calls: true,
+      context: "Refunds: 30 days.",
+    });
+
+    // No agent runs in a dataset check, so the tool option goes away and is not sent.
+    fireEvent.click(screen.getByRole("radio", { name: /dataset check/i }));
+    expect(screen.queryByRole("checkbox", { name: "llm_judge show tool results" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^run/i }));
+    await waitFor(() => expect(posts).toHaveLength(3));
+    expect((posts[2]!.scorers as Record<string, unknown>[])[0]).not.toHaveProperty(
+      "include_tool_calls"
+    );
+  });
+
+  it("takes a judge model that is not in the list", async () => {
+    const posts = stubApi(options());
+    renderDialog();
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "exact_match" }));
+    fireEvent.click(box("task_completion"));
+    fireEvent.change(screen.getByLabelText("task_completion judge model"), {
+      target: { value: "-1" },
+    });
+    run();
+    expect(await screen.findByRole("alert")).toHaveTextContent("type the judge model's name");
+    expect(posts).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText("task_completion other judge provider"), {
+      target: { value: "anthropic" },
+    });
+    fireEvent.change(screen.getByLabelText("task_completion other judge model"), {
+      target: { value: " our-own-judge " },
+    });
+    run();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.scorers).toEqual([
+      {
+        type: "builtin",
+        name: "task_completion",
+        model: { provider: "anthropic", model: "our-own-judge" },
+      },
+    ]);
+  });
+
   it("sends a judge built-in with its model, and geval steps and rubric", async () => {
     const posts = stubApi(options());
     renderDialog();

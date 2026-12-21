@@ -46,6 +46,23 @@ A dataset curated from `favorites` is safe to [optimize](optimization.md) on: th
 few-shot lever also draws demos from your favorites, but never one whose input is a
 case the candidates are scored on.
 
+## Finding out how an agent fails
+
+The filters find runs that were starred, blocked or crashed. A wrong answer usually has none of
+those marks: an invented delivery date completes like any other run. To find these, someone has to
+read replies against what the tools returned. A workable order:
+
+1. **Read** 30 to 50 stored replies, or let a coding assistant with the
+   [SDK's skill](../getting-started/coding-assistants.md) read them and suggest the kinds of failure
+   it sees.
+2. **Confirm** the kinds yourself. Which of them break a rule is your decision, not the assistant's.
+3. **Count** each kind with one [judge](llm-judge.md) on a model you choose, over the stored
+   replies. The agent and its tools do not run again. Each judged reply is sent to that model's
+   provider, with its tool results.
+4. **Check** each judge against [replies you labelled](llm-judge.md#label-replies-in-the-local-ui)
+   before you trust its count.
+5. **Add cases** for each kind to your [readiness eval](readiness.md).
+
 ## Infrastructure errors are not gold
 
 A trace can fail for reasons the agent can't fix — endpoint 500, timeout,

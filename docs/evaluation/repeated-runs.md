@@ -92,6 +92,9 @@ fastaiagent eval run --agent app/agents.py:support --dataset cases.jsonl \
 pytest tests/evals --eval-repeats 5 --eval-fail-under "cases.pass_all_runs=1.0"
 ```
 
+Without code: **Run eval** on a dataset's page in the Local UI has **Runs per question**
+([Datasets](../ui/datasets.md), *1.114.0*).
+
 With `--eval-repeats`, each `evaluate_one` case runs N times and its test fails
 when any run fails (the message names the repeat). `evaluate_one(..., repeats=3)`
 sets it for one case.
@@ -113,6 +116,91 @@ sets it for one case.
   narrows the spread without removing it, and GPT-5-class reasoning models
   refuse a `temperature` setting.
 
+## Reading a repeated run
+
+*1.114.0.* The run's page in the [Local UI](../ui/index.md#eval-runs) shows one line per dataset
+row, in dataset order, with how many of its runs passed ("4 of 5"). Open a row to see each run's
+reply and verdict.
+
+## Comparing two repeated runs
+
+An agent nobody touched does not repeat itself: a row that passed 5 of 5 yesterday can pass 4 of 5
+today. `compare_runs`, `fastaiagent eval compare` and the UI's Compare page therefore compare a
+repeated run **row by row**, on each row's pass rate (1.114.0):
+
+| Row | Counted as |
+|---|---|
+| 5/5 → 2/5 | regressed |
+| 2/5 → 5/5 | improved |
+| 5/5 → 4/5, 5/5 → 3/5 | within run-to-run variation (`comparison.shifted`) |
+
+A row is **regressed** when it passed every run before and none now, or when a fall this large
+would show up for at most 1 in 10 unchanged rows (Fisher's exact test, one-sided, p ≤ 0.1).
+**Improved** is the same in the other direction. With few runs only large changes can be told
+apart, so a row you care about that sits in `shifted` needs more repeats, not a guess. Two runs do
+not need the same `repeats`.
+
+```text
+regressed=0 improved=0 unchanged_pass=1 unchanged_fail=3
+counted per row, over 5 and 5 runs of each; within run-to-run variation=2
+  within variation: "I wore them once. Can I get store credit?" (passed 5/5 -> 4/5)
+  within variation: "Can I return unworn shoes after 10 days?" (passed 5/5 -> 4/5)
+```
+
+Before 1.114.0 each repeat was paired with one repeat of the other run. The same unchanged agent,
+run twice (6 questions, 5 repeats), was reported as "3 regressed, 1 improved".
+
+**The CI verdict is a separate rule and did not change.** `eval compare` and `--eval-baseline` fail
+when the overall pass rate falls by more than the tolerance, whatever the row counts say. That
+catches what single rows cannot show: many rows each falling a little can be a real change. The
+default tolerance is 0, so an unchanged agent can still fail on one unlucky reply (the output then
+says that no row clearly regressed): set
+`--tolerance` / `--eval-tolerance` above 0 for a model that varies, or gate on
+`cases.pass_all_runs`.
+
+## Try it yourself
+
+[`examples/119_eval_repeats_and_judge_check.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/examples/119_eval_repeats_and_judge_check.py)
+runs all of this on a small shoe-shop agent, with a policy that covers some questions and not
+others. You need an OpenAI key; the first step makes about 80 model calls.
+
+```bash
+pip install -U "fastaiagent[ui]"
+export OPENAI_API_KEY=sk-...
+curl -O https://raw.githubusercontent.com/fastaifoundry/fastaiagent-sdk/main/examples/119_eval_repeats_and_judge_check.py
+
+# 1. The same agent twice, 5 runs per question, then the comparison
+python 119_eval_repeats_and_judge_check.py run
+
+# 2. Open Evals -> shop-desk-a, open some cases, mark each reply Right or Wrong
+fastaiagent ui
+
+# 3. Check the judge against your labels
+python 119_eval_repeats_and_judge_check.py check
+```
+
+Run all three in the same folder: the runs and your labels are in `./.fastaiagent/local.db`. To try
+another judge on the same labels, set its provider and model:
+
+```bash
+JUDGE_PROVIDER=anthropic JUDGE_MODEL=claude-haiku-5-5 python 119_eval_repeats_and_judge_check.py check
+```
+
+The parts that matter:
+
+```python
+from fastaiagent.eval import calibrate_judge, compare_runs, evaluate, load_run
+
+for name in ("shop-desk-a", "shop-desk-b"):          # the agent does not change
+    evaluate(agent.run, QUESTIONS, scorers=[judge], repeats=5, run_name=name)
+
+print("\n".join(compare_runs("shop-desk-a", "shop-desk-b").describe()))
+
+# after you labelled some replies of shop-desk-a in the Local UI
+report = calibrate_judge(judge, load_run("shop-desk-a"), min_agreement=0.9)
+print("\n".join(report.describe()))
+```
+
 ## Tests of your own code are different
 
 When a test checks your code (a tool, a guardrail, a parser), not the model's
@@ -123,10 +211,8 @@ can answer.
 
 ## Limits
 
-- The Local UI lists each repeat as its own case; it does not group them by row
-  yet.
-- Baseline comparison (`compare_runs`, `--eval-baseline`) pairs cases by
-  position, so compare runs made with the same `repeats`.
+- A comparison of repeated runs does not report score drift: scores vary between
+  repeats of the same row anyway.
 - In connected mode a gated repeated run is sent like any run: the plane
   receives every repeat as a case, with the same fields as before. `repeats`
   itself stays in the local run record.

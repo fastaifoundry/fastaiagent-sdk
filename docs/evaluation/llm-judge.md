@@ -132,6 +132,54 @@ gate_report = gate(results, fail_under=["cases.pass_rate=0.9"], calibration=repo
 - Keep the examples next to the dataset and run the check with every eval: a new judge model,
   prompt or policy can change how it grades. `acalibrate_judge` is the async twin.
 
+### Two ways to be wrong
+
+*1.114.0.* Agreement alone can mislead. With 2 bad replies among 40, a judge that passes everything
+agrees 95% of the time and finds nothing. The report counts the two errors apart:
+
+```text
+judge 'openai/gpt-6-luna': agreed on 23/29 judged examples (79%; required 90%), 0 could not be judged -> NOT OK
+  passed 0 of 14 wrong replies; failed 6 of 15 right replies
+```
+
+- `report.wrong_passes` (of `report.labelled_wrong`): bad replies the judge let through. These reach
+  your customers.
+- `report.wrong_fails`: good replies it failed. These cost you time and block good releases.
+- With no bad reply among the examples, the report says it cannot tell whether the judge finds any.
+
+`report.ok` is still about agreement; decide for yourself how many of each you accept.
+
+### Label replies in the Local UI
+
+*1.114.0.* You don't have to write the examples by hand. Run your agent once, open the run in the
+[Local UI](../ui/index.md#label-a-reply), and mark replies **Right** or **Wrong**. Then check any
+judge against those labels:
+
+```python
+from fastaiagent.eval import calibrate_judge, load_run
+
+report = calibrate_judge(judge, load_run("support-monday"))
+```
+
+It uses the labelled cases only, with each case's tool calls read back from its trace. A run with no
+label raises an error. To try it on a small ready-made agent, see
+[Try it yourself](repeated-runs.md#try-it-yourself).
+
+- **Labels stay on your machine**, in `local.db`. They are not sent to the plane, even for a gated
+  run.
+- **Tune on some replies, measure on others.** If you reword a judge until it agrees with a set of
+  labels, its agreement on that same set says little.
+- **Read the disagreements.** Sometimes the label is wrong. In one check, three judges failed
+  replies that refused "store credit under our policy", which had been labelled right. The policy
+  never mentions store credit. Decide which rule you mean and write it into the criteria.
+
+### Which model to use
+
+Yours to choose. A judge takes any `LLMClient`, so a hosted model from any supported provider or a
+small open model on your own hardware all work the same way, and the check above tells you whether
+the one you picked is good enough. Expect differences: on replies from one support agent, small
+hosted models found 7 or 8 of 8 bad replies, and a 2B local model found 1 of the 6 it was shown.
+
 ### Verdict parsing
 
 Judge models sometimes wrap their verdict in prose or truncate the JSON. Rather than silently
@@ -230,10 +278,11 @@ GEval(name="q", criteria="quality", scale="1-5")      # 1 to 5, normalized to 0â
 
 ## DecisionJudge (Decisions API)
 
-*New in 1.84.0.* `DecisionJudge` asks [OpenAI's Decisions API](../llm/decisions.md)
-instead of a chat model. It gets a probability back, so there's no verdict to
-parse, no retry on an unreadable reply, and the score is calibrated rather than
-self-reported.
+*New in 1.84.0, and optional.* Nothing in the SDK switches to it by itself: you use it by writing
+`DecisionJudge` in your code. `DecisionJudge` asks [OpenAI's Decisions API](../llm/decisions.md)
+instead of a chat model, so it needs an OpenAI key; `LLMJudge` does the same job with any
+provider. It gets a probability back, so there's no verdict to parse, no retry on an unreadable
+reply, and the score is calibrated rather than self-reported.
 
 - **Predicate** (default): `criteria` is a statement that should be true of a good
   output, and the score is its probability.
@@ -260,7 +309,12 @@ graded = DecisionJudge(
 - `template` takes the same `{input}` / `{output}` / `{expected}` placeholders, and
   their aliases, as `LLMJudge`. The rendered case is sent as **evidence**, never
   mixed into the question.
-- A refusal or a failed call scores `0.0` with the reason spelled out, never a pass.
+- `include_tool_calls=True` and `context="..."` (*1.114.0*) work as on `LLMJudge`: the judge sees
+  each tool call with its result, and your policy. Without a tool-call record the verdict is errored.
+- The wording of the statement matters a lot. Two phrasings of one rule gave 7 and 15 false alarms on
+  the same 40 replies, so [check it](#checking-the-judge-before-you-trust-it) like any other judge.
+- A refusal or a failed call is **errored** with the reason spelled out, never a pass and never a
+  fail.
 - A judge that couldn't judge raises at construction. That covers empty criteria,
   a single level, a template with no placeholder, and a threshold outside 0..1.
 - In `simulate()`, the judge is re-aimed at each success criterion. Failure

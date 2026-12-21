@@ -10,6 +10,8 @@ This module is the single home for that logic:
   alignment and per-scorer delta computation the UI route now delegates to.
 * :func:`compare_cases` — every case in one bucket: regressed / improved /
   unchanged / errored / only in one run, plus score drift (1.89.0).
+* :func:`compare_rows` — the same for runs made with ``repeats=N``: dataset rows
+  are compared by how many of their repeats passed, not repeat by repeat (1.114.0).
 * :func:`compare_runs` — the same, plus the rate deltas, as a plain dataclass
   for pytest and the CLI to gate on.
 
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -167,6 +170,14 @@ def scorer_deltas(a: dict[str, Any], b: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _input_key(case: dict[str, Any]) -> str | None:
+    try:
+        return json.dumps(case.get("input"), sort_keys=True)
+    except (TypeError, ValueError):
+        logger.debug("Failed to serialize eval case input for comparison", exc_info=True)
+        return None
+
+
 def align_cases(
     cases_a: list[dict[str, Any]], cases_b: list[dict[str, Any]]
 ) -> tuple[
@@ -187,13 +198,7 @@ def align_cases(
     dataset could hold different inputs — and a comparison paired them anyway.
     """
 
-    def input_key(case: dict[str, Any]) -> str | None:
-        try:
-            return json.dumps(case.get("input"), sort_keys=True)
-        except (TypeError, ValueError):
-            logger.debug("Failed to serialize eval case input for comparison", exc_info=True)
-            return None
-
+    input_key = _input_key
     index_b: dict[Any, int] = {}
     by_input: dict[str, list[int]] = {}
     for i, c in enumerate(cases_b):
@@ -251,6 +256,9 @@ class CaseComparison:
     only_in_a: list[dict[str, Any]] = field(default_factory=list)
     only_in_b: list[dict[str, Any]] = field(default_factory=list)
     drifted: list[dict[str, Any]] = field(default_factory=list)
+    shifted: list[dict[str, Any]] = field(default_factory=list)
+    """Repeated runs only (1.114.0): rows whose pass count moved, but by no more
+    than the same agent can move between two runs. See :func:`compare_rows`."""
 
 
 def compare_cases(
@@ -288,6 +296,153 @@ def compare_cases(
     return out
 
 
+def run_repeats(run: dict[str, Any]) -> int:
+    """How many times each row ran (``metadata.repeats``); 1 when not recorded."""
+    meta = run.get("metadata")
+    value = meta.get("repeats") if isinstance(meta, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 1 else 1
+
+
+def group_rows(cases: list[dict[str, Any]], repeats: int) -> list[list[dict[str, Any]]]:
+    """A run's cases as dataset rows, each a list of its repeats (1.114.0).
+
+    A case saved since 1.114.0 says which row it is (``row_index``). An older
+    repeated run is rebuilt from its ordinals (``repeat * rows + row``), and by
+    input when they do not line up, as in a pytest session whose cases ran a
+    different number of times.
+    """
+    if repeats <= 1:
+        return [[c] for c in cases]
+    keys: list[Any] = [c.get("row_index") for c in cases]
+    if any(k is None for k in keys):
+        inputs = [_input_key(c) for c in cases]
+        rows = len(cases) // repeats
+        by_position = [i % rows if rows else i for i in range(len(cases))]
+        lines_up = len(cases) == rows * repeats and all(
+            inputs[i] == inputs[by_position[i]] for i in range(len(cases))
+        )
+        by_input = [i if k is None else k for i, k in enumerate(inputs)]
+        keys = by_position if lines_up else by_input
+    grouped: dict[Any, list[dict[str, Any]]] = {}
+    for key, case in zip(keys, cases):
+        grouped.setdefault(key, []).append(case)
+    return list(grouped.values())
+
+
+def row_tally(cases: list[dict[str, Any]]) -> dict[str, int]:
+    """``{"passed", "judged", "total"}`` over one row's repeats. An errored repeat
+    is not judged: it is not a wrong answer."""
+    outcomes = [case_outcome(c) for c in cases]
+    passed = outcomes.count("passed")
+    return {
+        "passed": passed,
+        "judged": passed + outcomes.count("failed"),
+        "total": len(cases),
+    }
+
+
+#: A drop this unlikely between two runs of an unchanged agent counts as a change.
+_CLEAR_CHANGE_P = 0.1
+
+
+def _is_clear_drop(before: dict[str, int], after: dict[str, int]) -> bool:
+    """Whether ``after`` passing less often is more than run-to-run variation.
+
+    True when every judged repeat passed before and none does now, or when a
+    one-sided Fisher exact test puts the drop at 0.1 or less. With 5 repeats,
+    5/5 -> 2/5 is clear and 5/5 -> 3/5 is not.
+    """
+    pa, na, pb, nb = before["passed"], before["judged"], after["passed"], after["judged"]
+    if pa == na and pb == 0:
+        return True
+    passes, total = pa + pb, na + nb
+    ways = sum(
+        math.comb(passes, k) * math.comb(total - passes, nb - k)
+        for k in range(max(0, nb - (total - passes)), pb + 1)
+    )
+    return ways / math.comb(total, nb) <= _CLEAR_CHANGE_P
+
+
+def _shown_repeat(cases: list[dict[str, Any]], prefer: str) -> dict[str, Any]:
+    """The repeat that stands for its row: the first with outcome ``prefer``, else
+    the first judged one, else the first."""
+    outcomes = [case_outcome(c) for c in cases]
+    for wanted in ((prefer,), ("passed", "failed")):
+        for case, outcome in zip(cases, outcomes):
+            if outcome in wanted:
+                return case
+    return cases[0]
+
+
+def align_rows(
+    rows_a: list[list[dict[str, Any]]], rows_b: list[list[dict[str, Any]]]
+) -> tuple[
+    list[tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+    list[list[dict[str, Any]]],
+    list[list[dict[str, Any]]],
+]:
+    """:func:`align_cases` for grouped rows: by row position, then by input."""
+
+    def stand_ins(rows: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        return [{"ordinal": i, "input": r[0].get("input"), "rows": r} for i, r in enumerate(rows)]
+
+    pairs, only_a, only_b = align_cases(stand_ins(rows_a), stand_ins(rows_b))
+    return (
+        [(a["rows"], b["rows"]) for a, b in pairs],
+        [a["rows"] for a in only_a],
+        [b["rows"] for b in only_b],
+    )
+
+
+def compare_rows(
+    rows_a: list[list[dict[str, Any]]], rows_b: list[list[dict[str, Any]]]
+) -> CaseComparison:
+    """Compare repeated runs row by row, on how many repeats passed (1.114.0).
+
+    Pairing repeat 3 with repeat 3 made an unchanged agent look like it had
+    regressed: a row that passes 4 times in 5 fails a different repeat each run.
+    Here a row is ``regressed`` / ``improved`` only on a clear move, and
+    ``shifted`` on a smaller one. Each entry has ``runs_a`` and ``runs_b``
+    (:func:`row_tally`); its ``a`` and ``b`` are one repeat from each side that
+    shows the change. A row no repeat of which was judged on either side is
+    ``errored``. Score drift is not computed for repeated runs.
+    """
+    pairs, only_a, only_b = align_rows(rows_a, rows_b)
+    out = CaseComparison(only_in_a=[r[0] for r in only_a], only_in_b=[r[0] for r in only_b])
+    for ra, rb in pairs:
+        ta, tb = row_tally(ra), row_tally(rb)
+        if not ta["judged"] or not tb["judged"]:
+            side = "b" if ta["judged"] else ("a" if tb["judged"] else "both")
+            entry = _row_entry(ra, rb, ta, tb, "passed", "passed")
+            out.errored.append({**entry, "side": side})
+            continue
+        # Compared as whole numbers: 3/3 and 5/5 are the same rate.
+        move = tb["passed"] * ta["judged"] - ta["passed"] * tb["judged"]
+        if move < 0:
+            entry = _row_entry(ra, rb, ta, tb, "passed", "failed")
+            (out.regressed if _is_clear_drop(ta, tb) else out.shifted).append(entry)
+        elif move > 0:
+            entry = _row_entry(ra, rb, ta, tb, "failed", "passed")
+            (out.improved if _is_clear_drop(tb, ta) else out.shifted).append(entry)
+        elif ta["passed"] == ta["judged"]:
+            out.unchanged_pass += 1
+        else:
+            out.unchanged_fail += 1
+    return out
+
+
+def _row_entry(
+    ra: list[dict[str, Any]],
+    rb: list[dict[str, Any]],
+    ta: dict[str, int],
+    tb: dict[str, int],
+    prefer_a: str,
+    prefer_b: str,
+) -> dict[str, Any]:
+    a, b = _shown_repeat(ra, prefer_a), _shown_repeat(rb, prefer_b)
+    return {"a": a, "b": b, "scorer_deltas": scorer_deltas(a, b), "runs_a": ta, "runs_b": tb}
+
+
 @dataclass
 class RunComparison:
     """Case-matched comparison of run ``a`` (baseline) vs run ``b`` (current)."""
@@ -310,6 +465,16 @@ class RunComparison:
     pass_rate_comparable: bool = True
     """False when the two runs stored ``pass_rate`` under different rules: a
     run persisted before 1.89.0 counted errored and skipped verdicts as fails."""
+    shifted: list[dict[str, Any]] = field(default_factory=list)
+    """Repeated runs only (1.114.0): rows that passed more or less often, within
+    what the same agent does between two runs. Not in :attr:`has_regressions`."""
+    repeats_a: int = 1
+    repeats_b: int = 1
+
+    @property
+    def by_row(self) -> bool:
+        """The counts are dataset rows, because a run repeated them (1.114.0)."""
+        return self.repeats_a > 1 or self.repeats_b > 1
 
     @property
     def has_regressions(self) -> bool:
@@ -329,12 +494,19 @@ class RunComparison:
             f"regressed={len(self.regressed)} improved={len(self.improved)} "
             f"unchanged_pass={self.unchanged_pass} unchanged_fail={self.unchanged_fail}",
         ]
+        if self.by_row:
+            lines.append(
+                f"counted per row, over {self.repeats_a} and {self.repeats_b} runs of each; "
+                f"within run-to-run variation={len(self.shifted)}"
+            )
         if self.case_pass_rate_delta is not None:
             lines.append(f"cases pass_rate delta {self.case_pass_rate_delta:+.4f}")
         if self.errored or self.only_in_a or self.only_in_b or self.drifted:
             lines.append(
                 f"errored={len(self.errored)} only_in_baseline={len(self.only_in_a)} "
-                f"only_in_current={len(self.only_in_b)} score_drift={len(self.drifted)}"
+                f"only_in_current={len(self.only_in_b)}"
+                # Not computed for repeated runs, so not reported as 0.
+                + ("" if self.by_row else f" score_drift={len(self.drifted)}")
             )
         if not self.pass_rate_comparable:
             lines.append(
@@ -342,13 +514,25 @@ class RunComparison:
                 "counted errored and skipped checks as failures; the pass_rate delta "
                 "is not like for like. Re-run and re-publish the baseline."
             )
+
+        def runs(entry: dict[str, Any]) -> str:
+            before, after = entry["runs_a"], entry["runs_b"]
+            return (
+                f"passed {before['passed']}/{before['judged']} -> "
+                f"{after['passed']}/{after['judged']}"
+            )
+
+        def snippet(entry: dict[str, Any]) -> str:
+            text = json.dumps(entry["a"].get("input"), default=str)
+            return text if len(text) <= 80 else text[:77] + "..."
+
         for entry in self.regressed:
-            case = entry["a"]
             changed = [d["scorer"] for d in entry["scorer_deltas"] if d["changed"]]
-            snippet = json.dumps(case.get("input"), default=str)
-            if len(snippet) > 80:
-                snippet = snippet[:77] + "..."
-            lines.append(f"  regressed: {snippet} (scorers: {', '.join(changed) or 'n/a'})")
+            counts = f"{runs(entry)}; " if "runs_a" in entry else ""
+            scorers = f"scorers: {', '.join(changed) or 'n/a'}"
+            lines.append(f"  regressed: {snippet(entry)} ({counts}{scorers})")
+        for entry in self.shifted:
+            lines.append(f"  within variation: {snippet(entry)} ({runs(entry)})")
         return lines
 
 
@@ -388,6 +572,10 @@ def load_run(
     was ``failed`` or ``invalid``, so a regression can never become the next
     baseline just by being the newest run with that name (1.89.0). An exact
     ``run_id`` is always honoured.
+
+    A case someone marked right or wrong in the Local UI has ``human_passed``
+    (1 or 0), ``human_note`` and, when its trace is still there, ``tool_calls``
+    (1.114.0), so the whole result can be handed to ``calibrate_judge``.
     """
     from fastaiagent._internal.config import get_config
     from fastaiagent.ui.db import init_local_db
@@ -412,10 +600,15 @@ def load_run(
             "SELECT * FROM eval_cases WHERE run_id = ? ORDER BY ordinal",
             (row["run_id"],),
         )
-        return {
-            "run": _unpack(dict(row), _JSON_RUN_KEYS),
-            "cases": [_unpack(dict(c), _JSON_CASE_KEYS) for c in cases],
-        }
+        unpacked = [_unpack(dict(c), _JSON_CASE_KEYS) for c in cases]
+        labelled = [c for c in unpacked if c.get("human_passed") is not None]
+        if labelled:
+            from fastaiagent.eval._tool_text import tool_calls_by_trace
+
+            calls = tool_calls_by_trace(db, [c["trace_id"] for c in labelled if c["trace_id"]])
+            for case in labelled:
+                case["tool_calls"] = calls.get(case["trace_id"])
+        return {"run": _unpack(dict(row), _JSON_RUN_KEYS), "cases": unpacked}
     finally:
         db.close()
 
@@ -427,10 +620,19 @@ def compare_runs(
     db_path: str | Path | None = None,
 ) -> RunComparison:
     """Compare two persisted runs (baseline first). Accepts run refs (see
-    :func:`load_run`) or already-loaded ``{"run", "cases"}`` dicts."""
+    :func:`load_run`) or already-loaded ``{"run", "cases"}`` dicts.
+
+    When either run was made with ``repeats=N``, dataset rows are compared by how
+    many of their repeats passed (:func:`compare_rows`, 1.114.0), so the counts
+    are rows and a move the same agent makes between two runs is in ``shifted``.
+    """
     a = load_run(baseline, db_path=db_path) if isinstance(baseline, str) else baseline
     b = load_run(current, db_path=db_path) if isinstance(current, str) else current
-    cmp = compare_cases(a["cases"], b["cases"])
+    repeats_a, repeats_b = run_repeats(a["run"]), run_repeats(b["run"])
+    if repeats_a > 1 or repeats_b > 1:
+        cmp = compare_rows(group_rows(a["cases"], repeats_a), group_rows(b["cases"], repeats_b))
+    else:
+        cmp = compare_cases(a["cases"], b["cases"])
     rate_a = summarize_cases(a["cases"])["case_pass_rate"]
     rate_b = summarize_cases(b["cases"])["case_pass_rate"]
     return RunComparison(
@@ -451,4 +653,7 @@ def compare_runs(
             round(rate_b - rate_a, 4) if rate_a is not None and rate_b is not None else None
         ),
         pass_rate_comparable=summary_version(a["run"]) == summary_version(b["run"]),
+        shifted=cmp.shifted,
+        repeats_a=repeats_a,
+        repeats_b=repeats_b,
     )

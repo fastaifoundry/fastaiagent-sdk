@@ -8,7 +8,8 @@ criteria and model). A spec is a dict:
 * ``{"type": "builtin", "name": "task_completion", "model": {"provider": "openai",
   "model": "gpt-4o-mini"}}``: an LLM-backed built-in with its judge model;
 * ``{"type": "llm_judge", "criteria": "...", "scale": "1-5", "threshold": 0.6,
-  "model": {...}, "name": "tone"}``;
+  "model": {...}, "name": "tone"}``, and optionally ``"include_tool_calls": true`` and
+  ``"context": "<policy>"`` (1.114.0; ``geval`` takes both too);
 * ``{"type": "geval", "criteria": "...", "evaluation_steps": [...],
   "rubric": [[1, "wrong"], [5, "right"]], "model": {...}}``.
 
@@ -293,6 +294,10 @@ class LLMJudgeSpec(_Spec):
     scale: str = "binary"
     threshold: float = Field(default=0.5, ge=0.0, le=1.0)
     model: JudgeModel | None = None
+    include_tool_calls: bool = False
+    """Show the judge each tool call with its result (1.114.0)."""
+    context: str | None = Field(default=None, max_length=8000)
+    """Fixed text the judge reads first, such as the policy (1.114.0)."""
 
     @field_validator("scale")
     @classmethod
@@ -434,6 +439,8 @@ def build_scorer(raw: str | dict[str, Any]) -> Scorer:
             scale=spec.scale,
             threshold=spec.threshold,
             llm=_client(spec.model),
+            include_tool_calls=spec.include_tool_calls,
+            context=spec.context,
         )
     return LLMJudge(
         name=spec.name or "llm_judge",
@@ -441,6 +448,8 @@ def build_scorer(raw: str | dict[str, Any]) -> Scorer:
         scale=spec.scale,
         threshold=spec.threshold,
         llm=_client(spec.model),
+        include_tool_calls=spec.include_tool_calls,
+        context=spec.context,
     )
 
 

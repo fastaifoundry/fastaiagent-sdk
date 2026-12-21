@@ -80,6 +80,7 @@ Each is a mistake assistants make today.
 | Safety checks on input, output or tool calls | `references/guardrails.md` |
 | Measuring quality: `evaluate`, scorers, the pytest plugin, gates | `references/evals.md` |
 | Deciding whether an agent or a chain works or is ready: which cases, a judge that sees tool results, repeats, evaluating chain nodes and routes | `references/evals.md`, "Deciding whether it is ready" and "Chains" |
+| Finding out how an agent fails from its stored traces, counting each kind of failure, checking a judge against a person's labels | `references/evals.md`, "Finding how it fails" and "LLM judge" |
 | Testing a conversation (`simulate`), generating scenarios, suggested fixes (`harden`), improving a prompt automatically (`optimize`, "AutoLLM"), `Scorecard`, repeated runs | `references/simulation.md` |
 | Answering from documents (RAG): `LocalKB`, `PlatformKB`, embedders, a KB as a tool | `references/knowledge.md` |
 | Serving an agent over HTTP (`fastaiagent agent serve`, FastAPI), status codes, per-user memory behind a server | `references/serving.md` |
@@ -1929,7 +1930,13 @@ assert bad.outcome == "errored" and not bad.passed
 
 **Give the judge what the agent saw (1.113.0).** A judge reads input, reply and expected answer only. For an agent with tools it cannot tell a status the agent looked up from one it made up, and a judge never told the policy calls a real rule "invented"; both failed correct replies in real runs. `include_tool_calls=True` shows it each tool call with its result (`tool call: order_status({"order_id": "A1"}) -> shipped`), from the `AgentResult` or `ChainResult`; with no tool-call record (a callable returning a string) the verdict is **errored**, not a guess. `context="<policy>"` is fixed text it reads first. A custom template can place them with `{tool_calls}` and `{context}`; otherwise they go before it. Use a stronger model for the judge than for the agent.
 
-**Check the judge before its verdicts count.** `calibrate_judge(judge, examples)` scores replies whose verdict you know (`{"output", "passed": bool}` plus optional `input`, `expected`, `tool_calls`, `context`) and returns a `CalibrationReport` (`.ok`, `.agreement`, `.mistakes`, `.errored`, `.describe()`). `ok` needs every example judged and agreement at least `min_agreement` (default 1.0). Pass it to `gate(..., calibration=report)`: a judge that is not ok makes the run **invalid**. The examples must come from the user or from replies you have read; never label them to make a judge pass.
+**Check the judge before its verdicts count.** `calibrate_judge(judge, examples)` scores replies whose verdict you know (`{"output", "passed": bool}` plus optional `input`, `expected`, `tool_calls`, `context`) and returns a `CalibrationReport` (`.ok`, `.agreement`, `.mistakes`, `.errored`, `.describe()`). `ok` needs every example judged and agreement at least `min_agreement` (default 1.0). Pass it to `gate(..., calibration=report)`: a judge that is not ok makes the run **invalid**.
+
+- **Read the two errors apart (1.114.0).** `.wrong_passes` of `.labelled_wrong` is bad replies the judge let through; `.wrong_fails` is good replies it failed. Agreement hides this: with 2 bad replies in 40, a judge that passes everything agrees 95% of the time and finds nothing. With no bad reply among the examples the report cannot say whether the judge finds any.
+- **Labels from the Local UI (1.114.0).** A person marks each case Right or Wrong on the run's page (`fastaiagent ui`, Evals, the run, open a case); then `calibrate_judge(judge, load_run("<run name>"))` uses those labels, with the tool calls from the traces. Labels stay in `local.db` and are never sent anywhere.
+- **The labels are a person's.** If you drafted them, call them your draft, and have the user confirm them before you report an agreement figure. Never label to make a judge pass.
+- **Don't measure on what you tuned on.** Reword the criteria against one set of labelled replies, then report agreement on others the judge has not been adjusted to.
+- **A disagreement can be the label's fault.** Show the user the reply and the judge's reason: replies refusing "store credit under our policy" were labelled right, and three judges objected that the policy never mentions store credit. The user decides which rule is meant; write it into the criteria.
 
 ```python
 import json
@@ -1968,6 +1975,69 @@ report = calibrate_judge(judge, [
 assert report.ok, report.describe()
 assert gate(results, fail_under=["llm_judge=1.0"], calibration=report).outcome == "passed"
 ```
+
+**Which model judges is the user's choice.** Use the provider and model the project already uses, or ask; any `LLMClient` works (OpenAI, Anthropic, a local model through Ollama), and calibration says whether it is good enough. A 2B local model found 1 bad reply in 6 where small hosted models found 7 or 8 in 8. `DecisionJudge(criteria, llm=, levels=, threshold=, include_tool_calls=, context=)` uses OpenAI's Decisions API: cheap and fast for yes/no checks, but OpenAI only, and moving a few words of the statement doubled its false alarms on the same replies. It is opt-in: use it when the user asks for it or the project already does, never as a default.
+
+## Finding how it fails
+
+When the user asks what goes wrong, why quality is poor, or what to test, start from what the agent already did. The order matters: you suggest, a person confirms, a judge counts.
+
+1. **Read real runs.** `TraceStore` for the replies and tool calls (below), `curate_from_traces` for the questions. Go through the SDK; don't query or change `local.db` with SQL. Read each reply against its tool results and the policy, not only the ones marked failed: an invented answer has status `completed`.
+2. **Suggest the kinds of failure**, three to six, each with two or three replies quoted and a count marked as your estimate. Name what is wrong ("gives a delivery date no tool returned"), not a topic ("shipping"). Grouping replies by embedding similarity finds topics, not failures: right and wrong answers to one question land together.
+3. **Stop here: end your turn with the list and your questions**, before you write cases, judges or labels, even when the request also says "then build the evals". Ask which kinds are real, what the policy is where replies disagree with it or it is silent, and which borderline replies are fine. Cases written before that answer encode your guess of the policy. Only when nobody can answer (a CI job, an instruction not to ask) carry on, and call the kinds, labels and requirements drafts in your summary.
+4. **Say what counting costs and sends, then count.** One judge per confirmed kind makes about replies × kinds model calls, and each sends the reply, its tool results and the policy to the judge's provider. Tell the user both before running it on real customer traces. Every reworded judge that counts again costs the same again: settle the wording on ten or so replies first, and ask before you go past the number you quoted.
+5. **Have the user label some replies**, right and wrong ones of each kind, and tell them how: run `fastaiagent ui` in the project, open Evals, the run by its name, a case, then **Right** or **Wrong**. Don't write a label file for them to correct. When they are done, `calibrate_judge(judge, load_run("<run name>"))` checks each judge. Until then report counts as unchecked.
+6. **Turn each kind into cases** for the readiness eval below, so a fix can be shown to work.
+
+This counts over stored replies. The agent and its tools do not run again, and each case links to the trace it came from:
+
+```python
+import json
+from collections import defaultdict
+
+from fastaiagent import Agent, tool
+from fastaiagent.agent import AgentResult
+from fastaiagent.eval import LLMJudge, evaluate
+from fastaiagent.testing import FunctionModel
+from fastaiagent.trace import TraceStore
+
+@tool(replay_class="read_only")
+def order_status(order_id: str) -> str:
+    """Look up an order."""
+    return "shipped, carrier UPS"
+
+def desk(messages):  # scripted: adds a delivery date the tool never gave
+    if messages[-1].role.value == "tool":
+        return f"Order A1: {messages[-1].content}, arriving tomorrow"
+    return "", [{"name": "order_status", "arguments": {"order_id": "A1"}}]
+
+for _ in range(2):  # stands in for the runs already in local.db
+    Agent(name="desk", llm=FunctionModel(desk), tools=[order_status]).run("Where is A1?")
+
+def call_of(a):
+    result = {"error": a.get("tool.error")} if a.get("tool.status") != "ok" else {"output": a.get("tool.result")}
+    return {"tool_name": a["tool.name"], "arguments": json.loads(a.get("tool.args") or "{}"), **result}
+
+stored, store = defaultdict(list), TraceStore.default()
+for t in store.list_traces(last_hours=168, limit=200, agent_name="desk", exclude_sources=True):
+    spans = store.get_trace(t.trace_id).spans
+    run = next(s.attributes for s in spans if s.name == "agent.desk")
+    if "agent.output" in run:  # absent when the run failed or trace payloads are off
+        calls = [call_of(s.attributes) for s in spans if s.name.startswith("tool.")]
+        stored[run["agent.input"]].append(
+            AgentResult(output=run["agent.output"], tool_calls=calls, trace_id=t.trace_id))
+
+def scripted(messages):  # use the project's own model: llm=LLMClient(..., max_retries=2)
+    return json.dumps({"score": int("arriving" not in str(messages[-1].content)), "reasoning": "x"})
+
+judge = LLMJudge(name="invented_date", llm=FunctionModel(scripted), include_tool_calls=True,
+                 criteria="Pass unless the reply gives a delivery date no tool result contains.")
+rows = [{"input": question} for question, replies in stored.items() for _ in replies]
+counted = evaluate(lambda q: stored[q].pop(), rows, scorers=[judge], run_name="replies-week")
+assert [c.per_scorer["invented_date"]["outcome"] for c in counted.cases] == ["failed", "failed"]
+```
+
+`<scorer>` pass rates in `counted.summary()` are then the count for each kind.
 
 ## Gates
 
@@ -2184,7 +2254,9 @@ fastaiagent.eval.compare_runs(baseline, current, db_path=)
 fastaiagent.eval.load_run(run_ref, db_path=, accepted_only=)
 ```
 
-`compare_runs(baseline, current)` takes run ids or names (the latest run with a name wins) and returns a `RunComparison`: `regressed` and `improved` (cases that changed outcome), `errored` (either side could not run; never counted as a regression), `only_in_a` and `only_in_b` (cases with no partner), `drifted` (same outcome, score moved by 0.1 or more), `pass_rate_delta`, the `has_regressions` property and `describe()` (the lines `eval compare` prints). Cases are matched by position when the inputs agree, else by input. `load_run(name, accepted_only=True)` skips runs whose gate was `failed` or `invalid`, as the pytest baseline does.
+`compare_runs(baseline, current)` takes run ids or names (the latest run with a name wins) and returns a `RunComparison`: `regressed` and `improved` (cases that changed outcome), `errored` (either side could not run; never counted as a regression), `only_in_a` and `only_in_b` (cases with no partner), `drifted` (same outcome, score moved by 0.1 or more), `pass_rate_delta`, the `has_regressions` property and `describe()` (the lines `eval compare` prints). Cases are matched by position when the inputs agree, else by input.
+
+When either run used `repeats=N`, it compares **per row** (1.114.0): a row counts as regressed or improved only on a clear change in its pass rate (5/5 to 2/5; 5/5 to 3/5 is not), and smaller moves are in `shifted`, printed as "within run-to-run variation". `by_row`, `repeats_a` and `repeats_b` say so. Before, every repeat was paired with a repeat, and an unchanged agent showed regressions. Don't report a `shifted` row as a regression or as an improvement; more repeats settle it. The pass/fail of `eval compare` and `--eval-baseline` is still the overall pass-rate drop against the tolerance, so give repeated runs a tolerance above 0. `load_run(name, accepted_only=True)` skips runs whose gate was `failed` or `invalid`, as the pytest baseline does.
 
 ```python
 from fastaiagent import Agent

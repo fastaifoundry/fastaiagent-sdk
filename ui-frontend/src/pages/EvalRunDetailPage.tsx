@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowDown,
@@ -38,6 +38,7 @@ import { TableSkeleton } from "@/components/shared/LoadingSkeleton";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { AgentCiPanel } from "@/components/evals/AgentCiPanel";
 import { CaseDiffCard } from "@/components/evals/CaseDiffCard";
+import { LabelAgreement } from "@/components/evals/CaseReview";
 import { EvalRunHeadline } from "@/components/evals/EvalRunHeadline";
 import { HardeningCard } from "@/components/evals/HardeningCard";
 import { PassRateBar } from "@/components/evals/PassRateBar";
@@ -49,7 +50,13 @@ import { caseCounts, caseValueText, formatRate, isEchoRun } from "@/lib/evalDisp
 import { formatCost, formatDurationMs, formatTokens } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { evalCaseOutcome, evalVerdictOutcome } from "@/lib/types";
-import type { EvalCaseFilters, EvalCaseOutcome, EvalCaseRow, EvalRunRow } from "@/lib/types";
+import type {
+  EvalCaseFilters,
+  EvalCaseOutcome,
+  EvalCaseRow,
+  EvalRepeatedRow,
+  EvalRunRow,
+} from "@/lib/types";
 
 const CASE_OUTCOME_CHIP: Record<EvalCaseOutcome, string> = {
   passed: "bg-fa-success/10 text-fa-success",
@@ -173,6 +180,7 @@ export function EvalRunDetailPage() {
   const { runId } = useParams<{ runId: string }>();
   const [filters, setFilters] = useState<EvalCaseFilters>({});
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [openRow, setOpenRow] = useState<number | null>(null);
   const [sort, setSort] = useState<CaseSort | null>(null);
   const query = useEvalRun(runId, filters);
   const rerun = useRerunEval();
@@ -204,6 +212,18 @@ export function EvalRunDetailPage() {
 
   const { run, total_cases } = query.data;
   const cases = sortCases(query.data.cases, sort);
+  const rows = query.data.rows ?? null;
+  const groups = rows ? groupByRow(rows, cases) : null;
+  const caseRow = (c: EvalCaseRow, repeat?: number) => (
+    <CaseRow
+      key={c.case_id}
+      case_={c}
+      repeat={repeat}
+      scorerNames={scorerNames}
+      expanded={expanded === c.case_id}
+      onToggle={() => setExpanded((cur) => (cur === c.case_id ? null : c.case_id))}
+    />
+  );
   // From the run row, not the (filtered) case list on screen.
   const counts = caseCounts(run);
   const meta = run.metadata ?? {};
@@ -301,11 +321,13 @@ export function EvalRunDetailPage() {
         </Banner>
       )}
 
-      <EvalRunHeadline run={run} />
+      <EvalRunHeadline run={run} rows={rows} />
 
       {run.scorer_summary && Object.keys(run.scorer_summary).length > 0 && (
         <ScorerChips summary={run.scorer_summary} />
       )}
+
+      {query.data.label_agreement && <LabelAgreement agreement={query.data.label_agreement} />}
 
       {run.gate && <AgentCiPanel gate={run.gate} runId={run.run_id} />}
 
@@ -314,7 +336,9 @@ export function EvalRunDetailPage() {
           <CardTitle className="text-sm">
             Cases
             <span className="ml-2 text-xs font-normal text-muted-foreground">
-              {cases.length} of {total_cases} shown
+              {groups && rows
+                ? `${groups.length} of ${rows.length} rows shown, each run up to ${Math.max(...rows.map((r) => r.total))} times`
+                : `${cases.length} of ${total_cases} shown`}
             </span>
             {counts.errored > 0 && (
               <span
@@ -409,17 +433,23 @@ export function EvalRunDetailPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {cases.map((c) => (
-                  <CaseRow
-                    key={c.case_id}
-                    case_={c}
-                    scorerNames={scorerNames}
-                    expanded={expanded === c.case_id}
-                    onToggle={() =>
-                      setExpanded((cur) => (cur === c.case_id ? null : c.case_id))
-                    }
-                  />
-                ))}
+                {groups
+                  ? groups.map((g) => (
+                      <Fragment key={g.row.row}>
+                        <RepeatedRow
+                          row={g.row}
+                          cases={g.cases}
+                          scorerNames={scorerNames}
+                          expanded={openRow === g.row.row}
+                          onToggle={() =>
+                            setOpenRow((cur) => (cur === g.row.row ? null : g.row.row))
+                          }
+                        />
+                        {openRow === g.row.row &&
+                          g.cases.map((c) => caseRow(c, g.row.case_ids.indexOf(c.case_id) + 1))}
+                      </Fragment>
+                    ))
+                  : cases.map((c) => caseRow(c))}
               </TableBody>
             </Table>
           )}
@@ -442,13 +472,85 @@ export function EvalRunDetailPage() {
   );
 }
 
+interface RowGroup {
+  row: EvalRepeatedRow;
+  cases: EvalCaseRow[];
+}
+
+/** The listed cases under their dataset row; a row with none listed is left out. */
+function groupByRow(rows: EvalRepeatedRow[], cases: EvalCaseRow[]): RowGroup[] {
+  const rowOf = new Map(rows.flatMap((row) => row.case_ids.map((id) => [id, row] as const)));
+  const groups = new Map<number, RowGroup>();
+  for (const c of cases) {
+    const row = rowOf.get(c.case_id);
+    if (!row) continue;
+    const group = groups.get(row.row) ?? { row, cases: [] };
+    group.cases.push(c);
+    groups.set(row.row, group);
+  }
+  return [...groups.values()];
+}
+
+/** One dataset row of a repeated run: how many of its runs passed. */
+function RepeatedRow({
+  row,
+  cases,
+  scorerNames,
+  expanded,
+  onToggle,
+}: {
+  row: EvalRepeatedRow;
+  cases: EvalCaseRow[];
+  scorerNames: string[];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const first = cases[0]!;
+  const outcome: EvalCaseOutcome =
+    row.judged === 0 ? "errored" : row.passed === row.judged ? "passed" : "failed";
+  const errored = row.total - row.judged;
+  return (
+    <TableRow data-testid={`repeated-row-${row.row}`}>
+      <TableCell>
+        <button
+          type="button"
+          aria-label={expanded ? "Collapse row" : "Expand row"}
+          onClick={onToggle}
+          className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-muted"
+        >
+          {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+        </button>
+      </TableCell>
+      <TableCell className="font-mono text-xs text-muted-foreground">{row.row}</TableCell>
+      <TableCell>
+        <span
+          className={cn(
+            "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 font-mono text-xs",
+            CASE_OUTCOME_CHIP[outcome]
+          )}
+          title={errored > 0 ? `${errored} run${errored === 1 ? "" : "s"} could not be judged` : undefined}
+        >
+          {row.judged === 0 ? "not judged" : `${row.passed} of ${row.judged}`}
+        </span>
+      </TableCell>
+      <TableCell colSpan={5 + scorerNames.length} className="max-w-[600px] truncate font-mono text-xs">
+        {caseValueText(first.input, 200)}
+      </TableCell>
+      <TableCell />
+    </TableRow>
+  );
+}
+
 function CaseRow({
   case_,
+  repeat,
   scorerNames,
   expanded,
   onToggle,
 }: {
   case_: EvalCaseRow;
+  /** Which run of its row this is, from 1, when rows were repeated. */
+  repeat?: number;
   scorerNames: string[];
   expanded: boolean;
   onToggle: () => void;
@@ -474,7 +576,7 @@ function CaseRow({
           </button>
         </TableCell>
         <TableCell className="font-mono text-xs text-muted-foreground">
-          {case_.ordinal}
+          {repeat ? `run ${repeat}` : case_.ordinal}
         </TableCell>
         <TableCell>
           <span
@@ -592,7 +694,7 @@ function CaseRow({
             colSpan={9 + scorerNames.length}
             className="bg-muted/30 p-4"
           >
-            <CaseDiffCard case_={case_} />
+            <CaseDiffCard case_={case_} canLabel />
           </TableCell>
         </TableRow>
       )}

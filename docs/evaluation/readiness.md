@@ -35,7 +35,9 @@ Free-text replies need an `LLMJudge`. Three things decide whether its verdicts m
 - **A stronger model than the agent.** A `gpt-5.4` judge agreed with hand labels 24 times out of
   24 where a `gpt-5.4-mini` judge agreed 18 times.
 - **Checked before it counts.** `calibrate_judge(judge, examples)` with replies you labelled
-  yourself; pass the report to `gate(..., calibration=report)`.
+  yourself; pass the report to `gate(..., calibration=report)`. Since 1.114.0 you can label replies
+  in the Local UI and pass `load_run("<run name>")` instead of a list. Look at the bad replies the
+  judge let through, not only at how often it agreed.
 
 See [LLM-as-Judge](llm-judge.md).
 

@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.114.0] - 2026-12-21 — Repeated runs compared fairly, and a person's labels to check the judge
+
+Running one unchanged agent twice (6 questions, 5 repeats) was reported as "3 regressed, 1
+improved". This release compares repeated runs row by row, lets a person mark replies right or
+wrong in the Local UI and check any judge against those marks, and teaches the packaged skill how to
+find out what goes wrong in stored traces. Agent code is not affected; everything reads the traces
+and eval runs you already have.
+
+### Changed
+
+- **`compare_runs`, `fastaiagent eval compare` and the Compare page count dataset rows when a run
+  used `repeats=N`.** A row is regressed or improved only on a clear change in its pass rate (5/5 to
+  2/5); a smaller move (5/5 to 4/5) goes to the new `comparison.shifted`, shown as "within
+  run-to-run variation". Before, each repeat was paired with one repeat of the other run. Code that
+  reads `len(comparison.regressed)` for repeated runs gets rows, not repeats. Runs without repeats
+  compare as before, and the CI verdict is unchanged: the overall pass-rate drop against the
+  tolerance.
+
+### Added
+
+- **Right / Wrong labels in the Local UI.** Open a case of an eval run to mark its reply, with an
+  optional note. The page then shows how often the run's judges agree with you. Labels stay in
+  `local.db` and are never sent to a plane.
+- **`calibrate_judge(judge, load_run("<run>"))`** checks any judge against those labels, with each
+  case's tool calls read back from its trace.
+- **Wrong passes and wrong fails.** `CalibrationReport.wrong_passes`, `.wrong_fails` and
+  `.labelled_wrong`, also in `describe()`: a judge that passes everything can agree 95% of the time.
+  `report.ok` is unchanged.
+- **`DecisionJudge(include_tool_calls=, context=)`**, as `LLMJudge` has since 1.113.0. The Decisions
+  API stays optional: nothing uses it unless your code names it.
+- **The run page groups repeated runs by row** ("4 of 5"), and an open case lists the tools the agent
+  called with what each returned.
+- **Run eval in the Local UI**: runs per question (1, 3, 5 or 10), a policy text for your judge, an
+  option to show it what the agent's tools returned (off by default), and **Other model…** to type any
+  judge model. The model list now also has GPT-5.4, Luna, Terra and the Claude 5.5 / 5.6 models.
+- **Example `119_eval_repeats_and_judge_check.py`**: two repeated runs of one agent, the comparison,
+  and a judge of your choice checked against replies you labelled.
+- **Skill: "Finding how it fails".** The assistant reads stored replies and suggests the kinds of
+  failure, a person confirms them, and a judge on the project's own model counts them, without running
+  the agent again. It says what counting costs and which provider gets the text first.
+
 ### Fixed
 
 - **Plane e2e gates silently skipped their plane step after an unrelated gate ran.** Seven

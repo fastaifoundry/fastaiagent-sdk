@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { ExternalLink, Play } from "lucide-react";
 import ReactDiffViewer, { DiffMethod } from "react-diff-viewer-continued";
 import { CaseMediaPreview } from "@/components/evals/CaseMediaPreview";
+import { CaseLabel, ToolCallList } from "@/components/evals/CaseReview";
 import { VerdictTable } from "@/components/evals/VerdictTable";
 import { caseValueText, comparableText, containsDescriptor } from "@/lib/evalDisplay";
 import type { EvalCaseRow, EvalScorerDelta } from "@/lib/types";
@@ -21,6 +22,8 @@ interface Props {
   thisLabel?: string;
   /** Label for the "other run" column. */
   otherLabel?: string;
+  /** Offer the person's own verdict (the run page; not a comparison). */
+  canLabel?: boolean;
 }
 
 function stringifyForDiff(value: unknown): string {
@@ -150,6 +153,7 @@ export function CaseDiffCard({
   otherActual: otherActualProp,
   thisLabel = "This run",
   otherLabel = "Other run",
+  canLabel = false,
 }: Props) {
   const otherActual = otherCase ? otherCase.actual_output : otherActualProp;
   const hasOther = otherCase !== undefined || otherActualProp !== undefined;
@@ -217,6 +221,8 @@ export function CaseDiffCard({
         </div>
       )}
 
+      {case_.tool_calls && <ToolCallList calls={case_.tool_calls} />}
+
       <VerdictTable
         perScorer={case_.per_scorer ?? {}}
         scoringTraceId={case_.scoring_trace_id}
@@ -263,6 +269,8 @@ export function CaseDiffCard({
             dark={dark}
           />
         ))}
+
+      {canLabel && !case_.error && <CaseLabel case_={case_} />}
     </div>
   );
 }

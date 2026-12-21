@@ -389,6 +389,9 @@ export interface DatasetRunEvalResult {
   cases?: RunEvalCaseCounts;
   /** Scorer verdicts across all cases (1.89.0). */
   checks?: RunEvalCheckCounts;
+  repeats?: number;
+  /** Dataset rows, for a run with repeats (1.114.0). */
+  rows?: { passed_every_run: number; judged: number; total: number } | null;
 }
 
 export interface RunEvalCaseCounts {
@@ -493,6 +496,10 @@ export interface LLMJudgeScorerSpec {
   scale: JudgeScale;
   threshold: number;
   model?: JudgeModelOption;
+  /** Show the judge each tool call with its result (1.114.0). */
+  include_tool_calls?: boolean;
+  /** Fixed text the judge reads first, such as a policy (1.114.0). */
+  context?: string;
 }
 
 export interface GEvalScorerSpec {
@@ -504,6 +511,8 @@ export interface GEvalScorerSpec {
   scale: JudgeScale;
   threshold: number;
   model?: JudgeModelOption;
+  include_tool_calls?: boolean;
+  context?: string;
 }
 
 export type ScorerSpec = BuiltinScorerSpec | LLMJudgeScorerSpec | GEvalScorerSpec;
@@ -515,6 +524,8 @@ export interface RunEvalBody {
   /** A plain string is the built-in of that name. */
   scorers: (string | ScorerSpec)[];
   run_name?: string;
+  /** Runs per dataset row, 1 to 10; 1 when omitted (1.114.0). */
+  repeats?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -708,6 +719,45 @@ export interface EvalCaseRow {
   cost_usd?: number | null;
   cost_known?: boolean;
   tokens?: number | null;
+  // 1.114.0
+  /** What the agent's tools returned, from the trace. Null when not known. */
+  tool_calls?: EvalToolCall[] | null;
+  /** A person's own verdict: 1 right, 0 wrong, null not labelled. */
+  human_passed?: number | null;
+  human_note?: string | null;
+}
+
+export interface EvalToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+  output?: unknown;
+  error?: string;
+}
+
+/** Verdicts against a person's labels, over the labelled cases a check judged. */
+export interface EvalLabelTally {
+  judged: number;
+  agreed: number;
+  wrong_passes: number;
+  wrong_fails: number;
+}
+
+export interface EvalLabelAgreement {
+  labelled: number;
+  overall: EvalLabelTally;
+  scorers: Record<string, EvalLabelTally>;
+}
+
+/** How many of a dataset row's repeats passed. Errored repeats are not judged. */
+export interface EvalRowTally {
+  passed: number;
+  judged: number;
+  total: number;
+}
+
+export interface EvalRepeatedRow extends EvalRowTally {
+  row: number;
+  case_ids: string[];
 }
 
 /** A case's overall outcome. `errored` is infra, not agent quality. */
@@ -736,6 +786,9 @@ export interface EvalRunDetail {
   run: EvalRunRow;
   cases: EvalCaseRow[];
   total_cases: number;
+  /** A `repeats=N` run's rows; null when each row ran once (1.114.0). */
+  rows?: EvalRepeatedRow[] | null;
+  label_agreement?: EvalLabelAgreement | null;
 }
 
 export interface EvalCaseFilters {
@@ -776,6 +829,9 @@ export interface EvalComparePair {
   a: EvalCaseRow;
   b: EvalCaseRow;
   scorer_deltas: EvalScorerDelta[];
+  /** Repeated runs only (1.114.0): how often the row passed on each side. */
+  runs_a?: EvalRowTally;
+  runs_b?: EvalRowTally;
 }
 
 export interface EvalCompareErroredPair extends EvalComparePair {
@@ -808,6 +864,11 @@ export interface EvalCompareResponse {
   expected_changed?: number;
   /** Both runs recorded the same agent fingerprint. */
   same_agent_version?: boolean;
+  // 1.114.0
+  /** The buckets hold dataset rows, because a run repeated them. */
+  by_row?: boolean;
+  /** Rows that moved, but no more than an unchanged agent does. */
+  shifted?: EvalComparePair[];
 }
 
 /** A case value's image/PDF stored as a descriptor, its bytes kept out (1.89.0). */

@@ -399,6 +399,31 @@ Trajectory scorers show the expected and actual tool lists. **Trace** and
 
 ![Eval run detail](screenshots/25-eval-detail.png)
 
+The card also lists the **tools the agent called** with what each returned (*1.114.0*), so you can
+tell a fact the agent looked up from one it made up, or says that it called none. When the trace is
+gone, or its content was not recorded, the card shows neither.
+
+##### Runs with repeats
+
+*1.114.0.* For a run made with [`repeats=N`](../evaluation/repeated-runs.md), the page lists one line
+per dataset row with how many of its runs passed, and a **Passed every run** tile. Open a row to see
+each run.
+
+![A repeated run: one line per question, from 5 of 5 runs passed to 0 of 5](screenshots/1114-eval-repeats.png)
+
+##### Label a reply
+
+*1.114.0.* Open a case and mark it **Right** or **Wrong**, with a note if you like. Nothing else asks
+you to: a run without labels looks as it did before. Once a run has labels, the page shows how
+often its judges agree with you, with the wrong replies they passed and the right ones they failed
+counted apart. The same labels check any other judge from code, see
+[Label replies in the Local UI](../evaluation/llm-judge.md#label-replies-in-the-local-ui).
+
+Labels are kept in `local.db` on your machine and never sent to a plane. A case whose agent run
+errored has no reply to label.
+
+![An open case: the reply, the tool it called, the judge's verdict and the Right / Wrong buttons](screenshots/1114-eval-label.png)
+
 #### Compare two runs
 
 From any run detail page, click **Compare with…** (or visit
@@ -416,6 +441,10 @@ The compare page puts every case in one bucket:
   current run. Both used to be dropped without a word.
 - **Score drift** (*1.89.0*) — same outcome, but a scorer's score moved by
   0.1 or more.
+- **Within run-to-run variation** (*1.114.0*) — only for runs with repeats, where
+  the page compares dataset rows instead of single cases: the row's pass rate
+  moved, but no more than an unchanged agent's does. See
+  [Comparing two repeated runs](../evaluation/repeated-runs.md#comparing-two-repeated-runs).
 
 The header shows the deltas for the cases rate, the checks rate, agent cost
 and eval cost, and warns when one run was stored before 1.89.0, whose checks

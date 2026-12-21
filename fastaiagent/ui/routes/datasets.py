@@ -768,6 +768,9 @@ class RunEvalBody(BaseModel):
     )
     """Names, or specs (see :mod:`fastaiagent.eval.scorer_specs`)."""
     run_name: str | None = None
+    repeats: int = Field(default=1, ge=1, le=10)
+    """How many times each row runs, as ``evaluate(repeats=)`` (1.114.0). Capped:
+    the request waits for the whole run."""
 
 
 class RunEvalResult(BaseModel):
@@ -793,6 +796,9 @@ class RunEvalResult(BaseModel):
     """``{passed, failed, errored, pass_rate}`` (1.89.0)."""
     checks: dict[str, Any] = Field(default_factory=dict)
     """``{passed, failed, errored, skipped, pass_rate}``: scorer verdicts."""
+    repeats: int = 1
+    rows: dict[str, int] | None = None
+    """``{passed_every_run, judged, total}`` dataset rows, when ``repeats`` > 1."""
 
 
 def _runner_kind(runner: Any) -> str:
@@ -1009,6 +1015,11 @@ def run_eval_on_dataset(
                     f"Scorer '{entry.name}' needs an agent: it measures the agent's run, "
                     "and a dataset check runs none"
                 )
+            if echo_mode and getattr(spec, "include_tool_calls", False):
+                raise EvalError(
+                    "A dataset check runs no agent, so there are no tool calls to show the "
+                    "judge; turn that option off or pick an agent"
+                )
             provider = judge_provider(spec)
             if provider is not None:
                 uses_judge = True
@@ -1056,6 +1067,7 @@ def run_eval_on_dataset(
             agent_name=agent_name,
             persist=False,
             run_kind=kind,
+            repeats=body.repeats,
         )
     except EvalError as e:
         # Two scorers with one name: the request is wrong, not the server.
@@ -1066,6 +1078,7 @@ def run_eval_on_dataset(
         "mode": "echo" if echo_mode else "agent",
         "scorers": saved_specs,
         "run_name": body.run_name,
+        **({"repeats": body.repeats} if body.repeats > 1 else {}),
     }
     run_id = results.persist_local(
         db_path=ctx.db_path,
@@ -1087,8 +1100,19 @@ def run_eval_on_dataset(
     pass_rate = pass_count / scored if scored else None
     checks = results.check_counts
     rated = checks["passed"] + checks["failed"]
+    rates = results.case_pass_rates()
     return RunEvalResult(
         run_id=run_id,
+        repeats=body.repeats,
+        rows=(
+            {
+                "passed_every_run": sum(r == 1.0 for r in rates),
+                "judged": sum(r is not None for r in rates),
+                "total": len(rates),
+            }
+            if body.repeats > 1
+            else None
+        ),
         pass_rate=pass_rate,
         pass_count=pass_count,
         fail_count=fail_count,

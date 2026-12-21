@@ -140,6 +140,71 @@ def test_a_real_agent_with_spec_scorers(client: Any) -> None:
     assert case["per_scorer"]["regex_match"]["passed"] is True
 
 
+def test_repeats_run_every_row_that_many_times(client: Any) -> None:
+    """1.114.0: what ``evaluate(repeats=)`` does, from the dialog, and again on a rerun."""
+    c, _ = client
+    r = c.post(
+        "/api/datasets/orders/run-eval",
+        json={"agent_name": "support", "scorers": ["contains"], "repeats": 3},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["total_cases"], body["repeats"]) == (9, 3)
+    # Row 0 is right every time, row 1 wrong every time, row 2 has nothing to check.
+    assert body["rows"] == {"passed_every_run": 1, "judged": 2, "total": 3}
+    page = c.get(f"/api/evals/{body['run_id']}").json()
+    assert [(x["passed"], x["judged"]) for x in page["rows"]] == [(3, 3), (0, 3), (0, 0)]
+    again = c.post(f"/api/evals/{body['run_id']}/rerun").json()
+    assert (again["total_cases"], again["repeats"]) == (9, 3)
+
+    once = c.post(
+        "/api/datasets/orders/run-eval", json={"agent_name": "support", "scorers": ["contains"]}
+    ).json()
+    assert (once["total_cases"], once["rows"]) == (3, None)
+
+
+@pytest.mark.parametrize("repeats", [0, 11, "many"])
+def test_repeats_outside_one_to_ten_are_refused(client: Any, repeats: Any) -> None:
+    c, _ = client
+    body = {"agent_name": "support", "scorers": ["contains"], "repeats": repeats}
+    assert c.post("/api/datasets/orders/run-eval", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("kind", ["llm_judge", "geval"])
+def test_a_judge_spec_can_show_tool_results_and_a_policy(kind: str, monkeypatch) -> None:  # noqa: ANN001
+    from fastaiagent.eval.scorer_specs import build_scorer
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+    judge = build_scorer(
+        {
+            "type": kind,
+            "criteria": "Nothing invented.",
+            "evaluation_steps": ["Compare."],
+            "include_tool_calls": True,
+            "context": "Refunds: 30 days.",
+        }
+        if kind == "geval"
+        else {
+            "type": kind,
+            "criteria": "Nothing invented.",
+            "include_tool_calls": True,
+            "context": "Refunds: 30 days.",
+        }
+    )
+    prompts: list[str] = []
+
+    def model(messages: list[Any]) -> str:
+        prompts.append(str(messages[-1].content))
+        return json.dumps({"score": 1, "reasoning": "x"})
+
+    judge._llm = FunctionModel(model)  # type: ignore[attr-defined]
+    calls = [{"name": "lookup_order", "arguments": {"order_id": "A1"}, "output": "shipped"}]
+    judge.score("Where is A1?", "Shipped.", actual_tool_calls=calls)
+    assert "-> shipped" in prompts[-1] and "Refunds: 30 days." in prompts[-1]
+    plain = build_scorer({"type": "llm_judge", "criteria": "c"})
+    assert plain.include_tool_calls is False and plain.context is None  # type: ignore[attr-defined]
+
+
 @pytest.mark.parametrize(
     ("body", "needle"),
     [
@@ -185,6 +250,13 @@ def test_a_real_agent_with_spec_scorers(client: Any) -> None:
         ({"agent_name": "support", "scorers": ["contains", "contains"]}, "Two scorers"),
         ({"mode": "echo", "scorers": ["latency"]}, "needs an agent"),
         ({"mode": "echo", "scorers": ["tool_usage_accuracy"]}, "needs an agent"),
+        (
+            {
+                "mode": "echo",
+                "scorers": [{"type": "llm_judge", "criteria": "c", "include_tool_calls": True}],
+            },
+            "no tool calls to show",
+        ),
     ],
     ids=[
         "no-agent-no-mode",
@@ -199,6 +271,7 @@ def test_a_real_agent_with_spec_scorers(client: Any) -> None:
         "duplicate",
         "echo-latency",
         "echo-trajectory",
+        "echo-tool-calls",
     ],
 )
 def test_every_refusal_is_a_readable_422(client: Any, body: dict, needle: str) -> None:
