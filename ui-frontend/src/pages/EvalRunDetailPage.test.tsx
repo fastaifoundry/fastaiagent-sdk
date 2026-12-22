@@ -328,3 +328,59 @@ describe("EvalRunDetailPage case time and cost (1.108.0)", () => {
     expect(order()).toEqual(["slow", "quick", "untraced"]);
   });
 });
+
+describe("EvalRunDetailPage repeated runs", () => {
+  const FAILED = { exact_match: { passed: false, score: 0 } };
+  const at = (id: string, ordinal: number, over: Partial<EvalCaseRow> = {}): EvalCaseRow => ({
+    ...CASE,
+    case_id: id,
+    ordinal,
+    input: ordinal % 2 ? "second question" : "first question",
+    ...over,
+  });
+
+  it("shows one line per dataset row, and its runs when opened", async () => {
+    mockRun({
+      run: run({ metadata: { repeats: 2 } }),
+      cases: [at("a1", 0), at("b1", 1), at("a2", 2, { per_scorer: FAILED }), at("b2", 3)],
+      total_cases: 4,
+      rows: [
+        { row: 0, case_ids: ["a1", "a2"], passed: 1, judged: 2, total: 2 },
+        { row: 1, case_ids: ["b1", "b2"], passed: 2, judged: 2, total: 2 },
+      ],
+    });
+    renderPage();
+    expect(await screen.findByTestId("repeated-row-0")).toHaveTextContent("1 of 2");
+    expect(screen.getByTestId("repeated-row-1")).toHaveTextContent("2 of 2");
+    expect(stat("Passed every run")).toHaveTextContent("1/2");
+    expect(screen.queryByText("run 2")).not.toBeInTheDocument();
+    await userEvent.click(screen.getAllByLabelText("Expand row")[0]!);
+    expect(screen.getByText("run 1")).toBeInTheDocument();
+    expect(screen.getByTestId("case-outcome-a2")).toHaveTextContent("failed");
+    expect(screen.queryByTestId("case-outcome-b1")).not.toBeInTheDocument();
+  });
+
+  it("keeps a row's count when a filter hides some of its runs", async () => {
+    mockRun({
+      run: run({ metadata: { repeats: 2 } }),
+      cases: [at("a2", 2, { per_scorer: FAILED })],
+      total_cases: 4,
+      rows: [
+        { row: 0, case_ids: ["a1", "a2"], passed: 1, judged: 2, total: 2 },
+        { row: 1, case_ids: ["b1", "b2"], passed: 2, judged: 2, total: 2 },
+      ],
+    });
+    renderPage();
+    expect(await screen.findByTestId("repeated-row-0")).toHaveTextContent("1 of 2");
+    expect(screen.queryByTestId("repeated-row-1")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByLabelText("Expand row"));
+    expect(screen.getByText("run 2")).toBeInTheDocument();
+  });
+
+  it("lists cases one by one when nothing was repeated", async () => {
+    mockRun({ run: run(), cases: [CASE], total_cases: 1, rows: null });
+    renderPage();
+    expect(await screen.findByTestId("case-outcome-c1")).toBeInTheDocument();
+    expect(stat("Failed")).toHaveTextContent("2");
+  });
+});

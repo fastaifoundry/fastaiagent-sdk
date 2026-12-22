@@ -244,14 +244,20 @@ def compare_evals(
     table.add_row("delta", f"{comparison.pass_rate_delta:+.4f}")
     if comparison.case_pass_rate_delta is not None:
         table.add_row("cases pass_rate delta", f"{comparison.case_pass_rate_delta:+.4f}")
-    table.add_row("regressed cases", str(len(comparison.regressed)))
-    table.add_row("improved cases", str(len(comparison.improved)))
+    # A repeated run is compared per dataset row (1.114.0).
+    unit = "rows" if comparison.by_row else "cases"
+    table.add_row(f"regressed {unit}", str(len(comparison.regressed)))
+    table.add_row(f"improved {unit}", str(len(comparison.improved)))
+    if comparison.by_row:
+        table.add_row("within run-to-run variation", str(len(comparison.shifted)))
     table.add_row("unchanged pass/fail", f"{comparison.unchanged_pass}/{comparison.unchanged_fail}")
     table.add_row("errored (either run)", str(len(comparison.errored)))
     table.add_row(
         "only in baseline / current", f"{len(comparison.only_in_a)}/{len(comparison.only_in_b)}"
     )
-    table.add_row("score drift", str(len(comparison.drifted)))
+    # Not computed for repeated runs: "0" would read as checked and clean.
+    drift = "not compared" if comparison.by_row else str(len(comparison.drifted))
+    table.add_row("score drift", drift)
     console.print(table)
     for line in comparison.describe():
         console.print(f"[dim]{escape(line)}[/dim]")
@@ -261,6 +267,11 @@ def compare_evals(
         console.print(
             f"[red]REGRESSION — pass-rate dropped {drop:.4f} (tolerance {tolerance}).[/red]"
         )
+        if comparison.by_row and not comparison.regressed:
+            console.print(
+                f"[dim]No single row clearly regressed; {len(comparison.shifted)} moved a little. "
+                "If that is the model varying, allow for it with --tolerance.[/dim]"
+            )
         raise typer.Exit(_EXIT_QUALITY_FAILED)
 
 

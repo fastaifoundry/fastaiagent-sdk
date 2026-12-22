@@ -56,9 +56,27 @@ and a header full of bulk affordances:
     read the agent's tool calls against each row's `expected_trajectory` /
     `expected_tool_calls` / `expected_steps`) and RAG scorers (each row's
     `context`). A scorer the dataset cannot feed is disabled with the reason.
+  - **What your judge sees** (*1.114.0*). `llm_judge` and `geval` take a
+    **policy or facts** text the judge reads first, and an option to **show the
+    judge what the agent's tools returned**. Without it a judge can call a fact
+    the agent looked up "made up". It is off until you tick it, because it sends
+    the tool results to the judge model.
+  - **Judge model.** Any model of a provider with a key on the server, or a
+    local one. Pick **Other model…** (*1.114.0*) to type a name the list does
+    not have. The Decisions API is not offered here; use
+    [`DecisionJudge`](../evaluation/llm-judge.md#decisionjudge-decisions-api)
+    in code if you want it.
+  - **Runs per question** (*1.114.0*): 1, 3, 5 or 10. With more than one, the
+    result says how many questions passed every run, the run's page groups the
+    runs by question, and **Run again** repeats the same number. The agent
+    really runs that often, its tools included. See
+    [Repeated runs](../evaluation/repeated-runs.md).
   - **Warnings** before you run: rows missing what a scorer needs (those cases
-    are n/a), image or PDF rows under text scorers, and roughly how many judge
-    calls the run makes.
+    are n/a), image or PDF rows under text scorers, and roughly how many agent
+    runs and judge calls the run makes.
+
+    ![The judge's options: a policy text, the tick box that shows it the tool results, and a typed judge model](screenshots/1114-run-eval-judge.png)
+
   - The result shows cases passed / failed / errored, the checks rate and a
     link to `/evals/{run_id}`. Every invalid request (an unknown scorer, a bad
     parameter, a regex that does not compile, a judge model with no key, the

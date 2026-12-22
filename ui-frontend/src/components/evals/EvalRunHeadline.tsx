@@ -1,7 +1,7 @@
 import { StatCard } from "@/components/shared/StatCard";
 import { caseCounts, costLabel, formatRate } from "@/lib/evalDisplay";
 import { formatDateTime, formatDurationMs } from "@/lib/format";
-import type { EvalRunRow } from "@/lib/types";
+import type { EvalRepeatedRow, EvalRunRow } from "@/lib/types";
 
 const CHECKS_TITLE =
   "Checks = passed verdicts / (passed + failed verdicts). This is overall.pass_rate, what --eval-fail-under gates. Checks that could not run (errored) or do not apply (n/a) are counted, never rated.";
@@ -17,8 +17,15 @@ function durationMs(run: Pick<EvalRunRow, "started_at" | "finished_at">): number
  * errored, then the checks rate the gate reads, then cost and timing.
  * Counts come from the run row, never the filtered case list.
  */
-export function EvalRunHeadline({ run }: { run: EvalRunRow }) {
+export function EvalRunHeadline({
+  run,
+  rows,
+}: {
+  run: EvalRunRow;
+  rows?: EvalRepeatedRow[] | null;
+}) {
   const c = caseCounts(run);
+  const judgedRows = (rows ?? []).filter((r) => r.judged > 0);
   const checkPassed = run.pass_count ?? 0;
   const checkFailed = run.fail_count ?? 0;
   const checkHint = [
@@ -47,7 +54,16 @@ export function EvalRunHeadline({ run }: { run: EvalRunRow }) {
         title="Passed cases / (passed + failed cases). Errored cases are left out."
         valueTitle={run.case_pass_rate == null ? "No case reached a verdict" : undefined}
       />
-      <StatCard label="Failed" value={String(c.failed)} hint="cases" />
+      {rows ? (
+        <StatCard
+          label="Passed every run"
+          value={`${judgedRows.filter((r) => r.passed === r.judged).length}/${judgedRows.length}`}
+          hint="dataset rows"
+          title="Rows that passed in every judged repeat. This is cases.pass_all_runs."
+        />
+      ) : (
+        <StatCard label="Failed" value={String(c.failed)} hint="cases" />
+      )}
       <StatCard
         label="Errored"
         value={String(c.errored)}

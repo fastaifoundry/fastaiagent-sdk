@@ -102,7 +102,7 @@ Every integration below treats one as "could not decide":
 |---|---|
 | `decide()` | a `Refusal` in `r.answers`; `r.refused` is `True` |
 | Guardrails (`backend="decisions"`) | the rule **could not run**: `errored=True`, and `on_error` decides |
-| `DecisionJudge` | score `0.0`, not passed, with a reason saying so |
+| `DecisionJudge` | the check is **errored**, with a reason saying so: neither a pass nor a fail |
 | Chain decision node | the **default** edge |
 | Supervisor `routing="decisions"` | the `fallback_worker` |
 | `decision_tool` | `{"refused": true}` for that question |

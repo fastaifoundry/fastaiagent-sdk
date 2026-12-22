@@ -149,9 +149,7 @@ def record_gate_result(
     from fastaiagent.eval.gate import VALID_GATE_OUTCOMES
 
     if gate_outcome not in VALID_GATE_OUTCOMES:
-        raise ValueError(
-            f"gate_outcome must be one of {VALID_GATE_OUTCOMES}, got {gate_outcome!r}"
-        )
+        raise ValueError(f"gate_outcome must be one of {VALID_GATE_OUTCOMES}, got {gate_outcome!r}")
     meta: dict[str, Any] = {}
     try:
         from fastaiagent._internal.config import get_config
@@ -401,9 +399,7 @@ class EvalResults:
         """
         from fastaiagent.eval.compare import summarize_cases
 
-        return summarize_cases(
-            [{"error": c.error, "per_scorer": c.per_scorer} for c in self.cases]
-        )
+        return summarize_cases([{"error": c.error, "per_scorer": c.per_scorer} for c in self.cases])
 
     @property
     def case_pass_rate(self) -> float | None:
@@ -658,8 +654,8 @@ class EvalResults:
                     """INSERT INTO eval_cases
                        (case_id, run_id, ordinal, input, expected_output,
                         actual_output, trace_id, per_scorer, error, project_id,
-                        scoring_trace_id, blocked_by)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        scoring_trace_id, blocked_by, row_index, repeat_index)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         case_id,
                         run_id,
@@ -673,6 +669,8 @@ class EvalResults:
                         pid,
                         case.scoring_trace_id,
                         case.blocked_by,
+                        case.row,
+                        case.repeat,
                     ),
                 )
                 for idx, item in enumerate(media):
@@ -858,9 +856,7 @@ class Scorecard:
             else:
                 lines.append(f"{m.name:<22} not evaluable  (n=0{extra})")
         lines.append("-" * 50)
-        overall = (
-            f"{self.overall_pass_rate:.0%}" if self.overall_pass_rate is not None else "n/a"
-        )
+        overall = f"{self.overall_pass_rate:.0%}" if self.overall_pass_rate is not None else "n/a"
         lines.append(f"checks pass_rate={overall}  (overall.pass_rate)")
         if self.cases:
             rate = self.cases.get("pass_rate")

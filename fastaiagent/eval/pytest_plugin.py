@@ -548,10 +548,12 @@ def _apply_baseline_gate(
                 # stamp the run read as pre-1.89.0, so every baseline gate said
                 # "not like for like" (1.95.0).
                 "summary_version": SUMMARY_VERSION,
+                "metadata": {"repeats": results.repeats},
             },
             "cases": [
                 {
                     "ordinal": i,
+                    "row_index": c.record.row,
                     "input": c.record.input,
                     "per_scorer": c.record.per_scorer,
                     "error": c.record.error,
@@ -588,6 +590,11 @@ def _apply_baseline_gate(
             f"GATE: REGRESSION — overall pass-rate dropped {drop:.4f} "
             f"vs baseline {comparison.run_a.get('run_id')} (tolerance {tolerance})"
         )
+        if comparison.by_row and not comparison.regressed:
+            collector.gate_lines.append(
+                f"GATE: no single row clearly regressed; {len(comparison.shifted)} moved a "
+                "little. If that is the model varying, allow for it with --eval-tolerance."
+            )
         return "regressed"
     return "passed"
 

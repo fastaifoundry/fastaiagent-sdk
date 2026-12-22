@@ -77,6 +77,7 @@ Each is a mistake assistants make today.
 | Safety checks on input, output or tool calls | `references/guardrails.md` |
 | Measuring quality: `evaluate`, scorers, the pytest plugin, gates | `references/evals.md` |
 | Deciding whether an agent or a chain works or is ready: which cases, a judge that sees tool results, repeats, evaluating chain nodes and routes | `references/evals.md`, "Deciding whether it is ready" and "Chains" |
+| Finding out how an agent fails from its stored traces, counting each kind of failure, checking a judge against a person's labels | `references/evals.md`, "Finding how it fails" and "LLM judge" |
 | Testing a conversation (`simulate`), generating scenarios, suggested fixes (`harden`), improving a prompt automatically (`optimize`, "AutoLLM"), `Scorecard`, repeated runs | `references/simulation.md` |
 | Answering from documents (RAG): `LocalKB`, `PlatformKB`, embedders, a KB as a tool | `references/knowledge.md` |
 | Serving an agent over HTTP (`fastaiagent agent serve`, FastAPI), status codes, per-user memory behind a server | `references/serving.md` |

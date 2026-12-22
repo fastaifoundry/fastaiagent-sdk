@@ -263,4 +263,29 @@ describe("EvalComparePage", () => {
     expect(panel).toHaveTextContent("Expected and Actual (B) · Identical");
     expect(screen.queryByText(/@@ -0,1 \+0,1 @@/)).toBeNull();
   });
+
+  it("does not call variation between repeated runs a regression", async () => {
+    mockCompare({
+      by_row: true,
+      case_pass_rate_delta: -0.07,
+      shifted: [
+        {
+          a: kase("a", 0),
+          b: kase("b", 0),
+          scorer_deltas: [],
+          runs_a: { passed: 5, judged: 5, total: 5 },
+          runs_b: { passed: 4, judged: 5, total: 5 },
+        },
+      ],
+    });
+    renderWithProviders(<EvalComparePage />, { route: "/evals/compare?a=base&b=head" });
+    const summary = await screen.findByTestId("compare-summary");
+    expect(summary).toHaveTextContent("1 moved within run-to-run variation");
+    expect(summary).not.toHaveTextContent("net regression");
+    // Score drift is not computed per row, so the page must not say no score moved.
+    expect(screen.getByText(/No case errored and every row matched\./)).toBeInTheDocument();
+    expect(screen.queryByText(/no score moved/)).toBeNull();
+    fireEvent.click(within(screen.getByTestId("compare-shifted")).getByRole("button"));
+    expect(screen.getByTestId("row-runs")).toHaveTextContent("passed 5 of 5 → 4 of 5");
+  });
 });

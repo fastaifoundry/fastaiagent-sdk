@@ -52,6 +52,8 @@ const FAMILIES: { family: ScorerFamily; label: string }[] = [
   { family: "rag", label: "RAG" },
 ];
 
+const REPEATS = [1, 3, 5, 10];
+
 const SCALES: JudgeScale[] = ["binary", "0-1", "1-5", "1-10"];
 
 /** Catalog entries that are their own spec type, never `{type: "builtin"}`. */
@@ -59,6 +61,9 @@ const OWN_SPEC_TYPES = new Set(["llm_judge", "geval"]);
 
 /** Deterministic scorers that read the run, not its text. */
 const NON_TEXT_SCORERS = new Set(["latency", "cost_under"]);
+
+/** A model the list does not have: every org runs its own. */
+const OTHER_MODEL = -1;
 
 const NEEDS_AGENT_REASON = "needs an agent: it measures the agent's run";
 
@@ -70,10 +75,15 @@ interface RubricRow {
 interface ScorerConfig {
   /** Raw input values, by param name. */
   params: Record<string, string>;
-  /** Index into `judge_models`. */
+  /** Index into `judge_models`, or `OTHER_MODEL` for the typed one. */
   model: number;
+  otherProvider: string;
+  otherModel: string;
   steps: string[];
   rubric: RubricRow[];
+  /** `llm_judge` and `geval` only: what else the judge is shown. */
+  toolCalls: boolean;
+  policy: string;
 }
 
 function defaultJudgeModel(models: JudgeModelOption[]): number {
@@ -87,8 +97,12 @@ function initialConfig(scorer: ScorerOption, models: JudgeModelOption[]): Scorer
       scorer.params.map((p) => [p.name, p.default == null ? "" : String(p.default)])
     ),
     model: defaultJudgeModel(models),
+    otherProvider: models[defaultJudgeModel(models)]?.provider ?? "",
+    otherModel: "",
     steps: [],
     rubric: [],
+    toolCalls: false,
+    policy: "",
   };
 }
 
@@ -114,9 +128,14 @@ function numberOr(raw: string | undefined, fallback: number): number {
 function buildScorerSpec(
   scorer: ScorerOption,
   config: ScorerConfig,
-  judgeModels: JudgeModelOption[]
+  judgeModels: JudgeModelOption[],
+  mode: "agent" | "echo"
 ): string | ScorerSpec {
-  const model = scorer.judge ? judgeModels[config.model] : undefined;
+  const model = !scorer.judge
+    ? undefined
+    : config.model === OTHER_MODEL
+      ? { provider: config.otherProvider, model: config.otherModel.trim() }
+      : judgeModels[config.model];
   const modelPart = model ? { model: { provider: model.provider, model: model.model } } : {};
   if (OWN_SPEC_TYPES.has(scorer.name)) {
     const thresholdDefault = scorer.params.find((p) => p.name === "threshold")?.default;
@@ -129,6 +148,9 @@ function buildScorerSpec(
         typeof thresholdDefault === "number" ? thresholdDefault : 0.5
       ),
       ...modelPart,
+      // A dataset check runs no agent, so it has no tool calls to show.
+      ...(config.toolCalls && mode === "agent" ? { include_tool_calls: true } : {}),
+      ...(config.policy.trim() ? { context: config.policy.trim() } : {}),
     };
     if (scorer.name === "llm_judge") return { type: "llm_judge", ...base };
     const steps = config.steps.map((s) => s.trim()).filter(Boolean);
@@ -161,7 +183,8 @@ function buildScorerSpec(
 function runWarnings(
   options: RunEvalOptions,
   active: ScorerOption[],
-  mode: "agent" | "echo"
+  mode: "agent" | "echo",
+  repeats: number
 ): string[] {
   const f = options.dataset_features;
   const out: string[] = [];
@@ -189,9 +212,14 @@ function runWarnings(
     );
   }
   const judges = active.filter((s) => s.judge).length;
+  const rows = `${f.rows} row${f.rows === 1 ? "" : "s"}`;
+  const times = repeats > 1 ? ` × ${repeats} runs` : "";
+  if (repeats > 1 && mode === "agent") {
+    out.push(`The agent runs ${f.rows * repeats} times (${rows}${times}), tools included`);
+  }
   if (judges > 0) {
     out.push(
-      `~${f.rows * judges} judge calls (${f.rows} row${f.rows === 1 ? "" : "s"} × ` +
+      `~${f.rows * repeats * judges} judge calls (${rows}${times} × ` +
         `${judges} judge scorer${judges === 1 ? "" : "s"})`
     );
   }
@@ -273,13 +301,14 @@ function RunEvalForm({
     Object.fromEntries(options.scorers.map((s) => [s.name, initialConfig(s, judgeModels)]))
   );
   const [runName, setRunName] = useState("");
+  const [repeats, setRepeats] = useState(1);
   const [result, setResult] = useState<DatasetRunEvalResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const active = options.scorers.filter(
     (s) => selected.has(s.name) && !disabledReason(s, mode)
   );
-  const warnings = runWarnings(options, active, mode);
+  const warnings = runWarnings(options, active, mode, mode === "agent" ? repeats : 1);
 
   const toggle = (name: string, on: boolean) =>
     setSelected((prev) => {
@@ -302,6 +331,9 @@ function RunEvalForm({
           return `${s.name} needs ${p.name}.`;
         }
       }
+      if (s.judge && cfg.model === OTHER_MODEL && !cfg.otherModel.trim()) {
+        return `${s.name}: type the judge model's name.`;
+      }
       if (s.name === "geval") {
         const bad = cfg.rubric.find(
           (r) => r.description.trim() && !Number.isFinite(Number(r.score || "x"))
@@ -320,11 +352,18 @@ function RunEvalForm({
       setError(problem);
       return;
     }
-    const scorers = active.map((s) => buildScorerSpec(s, configs[s.name]!, judgeModels));
+    const scorers = active.map((s) =>
+      buildScorerSpec(s, configs[s.name]!, judgeModels, mode)
+    );
     const body: RunEvalBody =
       mode === "echo"
         ? { mode: "echo", scorers }
-        : { agent_name: agentName, mode: "agent", scorers };
+        : {
+            agent_name: agentName,
+            mode: "agent",
+            scorers,
+            ...(repeats > 1 ? { repeats } : {}),
+          };
     if (runName.trim()) body.run_name = runName.trim();
     try {
       setResult(await runEval.mutateAsync(body));
@@ -438,6 +477,7 @@ function RunEvalForm({
                           scorer={s}
                           config={configs[s.name]!}
                           judgeModels={judgeModels}
+                          agentRuns={mode === "agent"}
                           onChange={(patch) => patchConfig(s.name, patch)}
                         />
                       )}
@@ -448,6 +488,33 @@ function RunEvalForm({
             );
           })}
         </fieldset>
+
+        {mode === "agent" && (
+          <div className="space-y-1">
+            <Label
+              htmlFor="run-eval-repeats"
+              className="text-xs uppercase tracking-widest text-muted-foreground"
+            >
+              Runs per question
+            </Label>
+            <select
+              id="run-eval-repeats"
+              value={String(repeats)}
+              disabled={pending}
+              onChange={(e) => setRepeats(Number(e.target.value))}
+              className={SELECT_CLASS}
+            >
+              {REPEATS.map((n) => (
+                <option key={n} value={String(n)}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            <p className="text-xs text-muted-foreground">
+              A model answers differently each time. Five runs show whether a pass was luck.
+            </p>
+          </div>
+        )}
 
         <div className="space-y-1">
           <Label htmlFor="run-eval-name" className="text-xs uppercase tracking-widest text-muted-foreground">
@@ -506,11 +573,14 @@ function ScorerFields({
   scorer,
   config,
   judgeModels,
+  agentRuns,
   onChange,
 }: {
   scorer: ScorerOption;
   config: ScorerConfig;
   judgeModels: JudgeModelOption[];
+  /** False for a dataset check: no agent runs, so there are no tool calls. */
+  agentRuns: boolean;
   onChange: (patch: Partial<ScorerConfig>) => void;
 }) {
   const setParam = (name: string, value: string) =>
@@ -572,6 +642,44 @@ function ScorerFields({
 
       {scorer.name === "geval" && <GEvalFields config={config} onChange={onChange} />}
 
+      {OWN_SPEC_TYPES.has(scorer.name) && (
+        <>
+          <div className="space-y-1">
+            <Label htmlFor={fieldId("policy")} className="text-xs">
+              Policy or facts{" "}
+              <span className="font-normal text-muted-foreground">
+                (optional; the judge reads this first)
+              </span>
+            </Label>
+            <Textarea
+              id={fieldId("policy")}
+              rows={2}
+              maxLength={8000}
+              value={config.policy}
+              onChange={(e) => onChange({ policy: e.target.value })}
+              placeholder="Refunds: within 30 days, unworn items only."
+            />
+          </div>
+          {agentRuns && (
+            <label className="flex items-start gap-2 text-xs">
+              <Checkbox
+                className="mt-0.5"
+                aria-label={`${scorer.name} show tool results`}
+                checked={config.toolCalls}
+                onCheckedChange={(v) => onChange({ toolCalls: v === true })}
+              />
+              <span>
+                Show the judge what the agent&apos;s tools returned{" "}
+                <span className="text-muted-foreground">
+                  Without it, a fact the agent looked up can be judged as made up. The results are
+                  sent to the judge model.
+                </span>
+              </span>
+            </label>
+          )}
+        </>
+      )}
+
       {scorer.judge && judgeModels.length > 0 && (
         <div className="space-y-1">
           <Label htmlFor={fieldId("model")} className="text-xs">
@@ -589,7 +697,31 @@ function ScorerFields({
                 {m.provider} · {m.model}
               </option>
             ))}
+            <option value={String(OTHER_MODEL)}>Other model…</option>
           </select>
+          {config.model === OTHER_MODEL && (
+            <div className="flex gap-2">
+              <select
+                aria-label={`${scorer.name} other judge provider`}
+                value={config.otherProvider}
+                onChange={(e) => onChange({ otherProvider: e.target.value })}
+                className={`${SELECT_CLASS} max-w-40`}
+              >
+                {[...new Set(judgeModels.map((m) => m.provider))].map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+              <Input
+                aria-label={`${scorer.name} other judge model`}
+                value={config.otherModel}
+                onChange={(e) => onChange({ otherModel: e.target.value })}
+                placeholder="The model's name at that provider"
+                className="font-mono text-xs"
+              />
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -721,6 +853,12 @@ function RunResult({ result }: { result: DatasetRunEvalResult }) {
         Cases {formatRate(cases.pass_rate)}: {cases.passed} passed · {cases.failed} failed ·{" "}
         {cases.errored} errored
       </div>
+      {result.rows && (
+        <div>
+          {result.rows.passed_every_run} of {result.rows.judged} questions passed all{" "}
+          {result.repeats} runs
+        </div>
+      )}
       {checks && (
         <div className="text-muted-foreground">
           Checks {formatRate(checks.pass_rate)}: {checkParts.join(" · ")}

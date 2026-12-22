@@ -79,6 +79,46 @@ _EXTRA_PLACEHOLDER_RE = re.compile(
 )
 
 
+#: Asked to judge with the tool calls and given none: a verdict would be on the
+#: reply alone, the very blind spot the option closes. Could not run, never clean.
+NO_TOOL_RECORD = (
+    "include_tool_calls=True, but no tool-call record reached the judge: "
+    "the agent callable must return an AgentResult (agent.run) or a "
+    "ChainResult (chain.execute), or pass actual_tool_calls= to score()"
+)
+
+
+def judge_blocks(
+    context: str | None, include_tool_calls: bool, kwargs: dict[str, Any]
+) -> dict[str, str]:
+    """The ``context`` and ``tool_calls`` blocks a judge shows, by name."""
+    from fastaiagent.eval._tool_text import tool_calls_block
+
+    blocks: dict[str, str] = {}
+    if context:
+        blocks["context"] = context
+    if include_tool_calls:
+        blocks["tool_calls"] = tool_calls_block(kwargs.get("actual_tool_calls") or [])
+    return blocks
+
+
+def render_with_blocks(
+    template: str, input: str, output: str, expected: str, blocks: dict[str, str]
+) -> str:
+    """The template filled in, with each block it does not place put before it.
+
+    The judge then reads the policy and what the agent looked up before the
+    reply, and the template's reply-format instruction stays last.
+    """
+    prompt = render_judge_template(template, input, output, expected, extra=blocks or None)
+    lead = [
+        _BLOCK_HEADINGS[k] + "\n" + v
+        for k, v in blocks.items()
+        if "{" + k + "}" not in template and "{{" + k + "}}" not in template
+    ]
+    return "\n\n".join([*lead, prompt])
+
+
 def render_judge_template(
     template: str,
     input: str,
@@ -398,30 +438,15 @@ class LLMJudge(Scorer):
     ) -> ScorerResult:
         """Score using LLM judge (async) — dispatches legacy vs. G-Eval."""
         if self.include_tool_calls:
-            calls = kwargs.get("actual_tool_calls")
-            if not isinstance(calls, list):
-                # Asked to judge with the tool calls and given none: a verdict
-                # would be on the reply alone, the very blind spot this option
-                # closes. Could not run, never a clean verdict.
-                return ScorerResult.error(
-                    "include_tool_calls=True, but no tool-call record reached the judge: "
-                    "the agent callable must return an AgentResult (agent.run) or a "
-                    "ChainResult (chain.execute), or pass actual_tool_calls= to score()"
-                )
+            if not isinstance(kwargs.get("actual_tool_calls"), list):
+                return ScorerResult.error(NO_TOOL_RECORD)
         if not self._geval_mode:
             return await self._ascore_legacy(input, output, expected, **kwargs)
         return await self._ascore_geval(input, output, expected, **kwargs)
 
     def _extra_blocks(self, kwargs: dict[str, Any]) -> dict[str, str]:
         """The ``context`` and ``tool_calls`` blocks this judge shows, by name."""
-        from fastaiagent.eval._tool_text import tool_calls_block
-
-        blocks: dict[str, str] = {}
-        if self.context:
-            blocks["context"] = self.context
-        if self.include_tool_calls:
-            blocks["tool_calls"] = tool_calls_block(kwargs.get("actual_tool_calls") or [])
-        return blocks
+        return judge_blocks(self.context, self.include_tool_calls, kwargs)
 
     async def _ascore_legacy(
         self, input: str, output: str, expected: str | None = None, **kwargs: Any
@@ -431,21 +456,9 @@ class LLMJudge(Scorer):
 
         llm = self._llm or LLMClient()
 
-        blocks = self._extra_blocks(kwargs)
-        prompt = render_judge_template(
-            self.prompt_template, input, output, expected or "N/A", extra=blocks or None
+        prompt = render_with_blocks(
+            self.prompt_template, input, output, expected or "N/A", self._extra_blocks(kwargs)
         )
-        # A template that does not place a block gets it first, so the judge
-        # reads the policy and what the agent looked up before the reply, and
-        # the template's reply-format instruction stays last.
-        lead = [
-            _BLOCK_HEADINGS[k] + "\n" + v
-            for k, v in blocks.items()
-            if "{" + k + "}" not in self.prompt_template
-            and "{{" + k + "}}" not in self.prompt_template
-        ]
-        if lead:
-            prompt = "\n\n".join([*lead, prompt])
 
         try:
             raw, reasoning = await _complete_and_parse(

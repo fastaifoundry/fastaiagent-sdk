@@ -124,6 +124,26 @@ class TestEvalJudge:
         assert good.passed and good.score > 0.7
         assert not bad.passed and bad.score < 0.3
 
+    def test_sees_tool_results_and_policy(self, llm) -> None:
+        """1.114.0: the same reply is right or invented depending on the lookup."""
+        from fastaiagent.eval import DecisionJudge
+
+        judge = DecisionJudge(
+            "Every fact in the actual output is in the policy or in a tool result.",
+            llm=llm,
+            include_tool_calls=True,
+            context="Refunds: within 30 days, unworn items only.",
+        )
+        q, reply = "Where is order A1?", "Order A1 has shipped with UPS."
+
+        def calls(result: str) -> list[dict[str, object]]:
+            return [{"name": "order_status", "arguments": {"order_id": "A1"}, "output": result}]
+
+        assert judge.score(q, reply, actual_tool_calls=calls("shipped, carrier UPS")).passed
+        wrong = judge.score(q, reply, actual_tool_calls=calls("not shipped, awaiting stock"))
+        assert wrong.outcome == "failed"
+        assert judge.score(q, reply).outcome == "errored", "no tool-call record: no verdict"
+
     def test_levels(self, llm) -> None:
         from fastaiagent.eval import DecisionJudge
 

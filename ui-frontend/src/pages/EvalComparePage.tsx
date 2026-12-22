@@ -237,6 +237,32 @@ function ErroredLine({ pair }: { pair: EvalCompareErroredPair }) {
   );
 }
 
+/** "passed 5 of 5 → 4 of 5", for a row of a repeated run. */
+function RunsLine({ pair }: { pair: EvalComparePair }) {
+  if (!pair.runs_a || !pair.runs_b) return null;
+  return (
+    <div className="mt-0.5 font-mono text-muted-foreground" data-testid="row-runs">
+      passed {pair.runs_a.passed} of {pair.runs_a.judged} → {pair.runs_b.passed} of{" "}
+      {pair.runs_b.judged}
+    </div>
+  );
+}
+
+function ChangedCase({ pair }: { pair: EvalComparePair }) {
+  return (
+    <div className="space-y-1 text-xs">
+      <RunsLine pair={pair} />
+      <CaseDiffCard
+        case_={pair.b}
+        deltas={pair.scorer_deltas}
+        otherCase={pair.a}
+        thisLabel="B"
+        otherLabel="A"
+      />
+    </div>
+  );
+}
+
 function DriftLine({ pair }: { pair: EvalComparePair }) {
   return (
     <CaseLine
@@ -280,8 +306,14 @@ function CompareResults({ data }: { data: EvalCompareResponse }) {
   const casesDelta = data.case_pass_rate_delta ?? null;
   // The headline delta is the cases rate; fall back to checks only if absent.
   const headlineDelta = casesDelta ?? pass_rate_delta ?? null;
-  const improvedPill = headlineDelta != null && headlineDelta > 0;
-  const regressedPill = headlineDelta != null && headlineDelta < 0;
+  const byRow = data.by_row === true;
+  const shifted = data.shifted ?? [];
+  const noun = byRow ? "row" : "case";
+  // With repeats the rate moves on its own between two runs of one agent, so
+  // only rows that clearly moved can make a net change.
+  const net = byRow ? improved.length - regressed.length : (headlineDelta ?? 0);
+  const improvedPill = net > 0;
+  const regressedPill = net < 0;
 
   const expectedChanged = data.expected_changed ?? 0;
   const unmatched = onlyA.length + onlyB.length;
@@ -368,8 +400,11 @@ function CompareResults({ data }: { data: EvalCompareResponse }) {
       </div>
 
       <p className="text-xs text-muted-foreground" data-testid="compare-summary">
-        {unchanged_pass} case{unchanged_pass === 1 ? "" : "s"} pass → pass,{" "}
-        {unchanged_fail} fail → fail
+        {byRow
+          ? `${unchanged_pass} row${unchanged_pass === 1 ? "" : "s"} passed every run in both, ` +
+            `${unchanged_fail} passed as often as before`
+          : `${unchanged_pass} case${unchanged_pass === 1 ? "" : "s"} pass → pass, ${unchanged_fail} fail → fail`}
+        {shifted.length > 0 && `, ${shifted.length} moved within run-to-run variation`}
         {errored.length > 0 && `, ${errored.length} errored`}
         {onlyA.length + onlyB.length > 0 && `, ${onlyA.length + onlyB.length} unmatched`}
         {drifted.length > 0 && `, ${drifted.length} with score drift`}.
@@ -390,19 +425,13 @@ function CompareResults({ data }: { data: EvalCompareResponse }) {
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-sm">
               <TrendingDown className="h-3.5 w-3.5 text-destructive" />
-              Regressed — passed in A, failed in B ({regressed.length})
+              Regressed — {byRow ? "passes clearly less often in B" : "passed in A, failed in B"} (
+              {regressed.length})
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             {regressed.map((pair, i) => (
-              <CaseDiffCard
-                key={`r-${i}`}
-                case_={pair.b}
-                deltas={pair.scorer_deltas}
-                otherCase={pair.a}
-                thisLabel="B"
-                otherLabel="A"
-              />
+              <ChangedCase key={`r-${i}`} pair={pair} />
             ))}
           </CardContent>
         </Card>
@@ -413,19 +442,13 @@ function CompareResults({ data }: { data: EvalCompareResponse }) {
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-sm">
               <TrendingUp className="h-3.5 w-3.5 text-fa-success" />
-              Improved — failed in A, passed in B ({improved.length})
+              Improved — {byRow ? "passes clearly more often in B" : "failed in A, passed in B"} (
+              {improved.length})
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             {improved.map((pair, i) => (
-              <CaseDiffCard
-                key={`i-${i}`}
-                case_={pair.b}
-                deltas={pair.scorer_deltas}
-                otherCase={pair.a}
-                thisLabel="B"
-                otherLabel="A"
-              />
+              <ChangedCase key={`i-${i}`} pair={pair} />
             ))}
           </CardContent>
         </Card>
@@ -433,15 +456,33 @@ function CompareResults({ data }: { data: EvalCompareResponse }) {
 
       {regressed.length === 0 && improved.length === 0 && (
         <EmptyState
-          title="No case changed between passed and failed"
+          title={byRow ? "No row clearly changed" : "No case changed between passed and failed"}
           description={
-            "Every matched case kept its outcome." +
+            (byRow
+              ? "No row passes clearly more or less often than before."
+              : `Every matched ${noun} kept its outcome.`) +
             (errored.length || onlyA.length || onlyB.length || drifted.length
               ? " Errored, unmatched and score-drift cases are listed below."
-              : " No case errored, every case matched, and no score moved by 0.1 or more.")
+              : byRow
+                ? " No case errored and every row matched."
+                : " No case errored, every case matched, and no score moved by 0.1 or more.")
           }
         />
       )}
+
+      <Collapsible
+        title="Within run-to-run variation"
+        count={shifted.length}
+        testId="compare-shifted"
+      >
+        <p className="text-muted-foreground">
+          These rows passed more or less often, but by no more than the same agent can move between
+          two runs. More repeats make a small change easier to tell from chance.
+        </p>
+        {shifted.map((pair, i) => (
+          <CaseLine key={`s-${i}`} case_={pair.b} extra={<RunsLine pair={pair} />} />
+        ))}
+      </Collapsible>
 
       <Collapsible title="Errored — not compared" count={errored.length} testId="compare-errored">
         <p className="text-muted-foreground">

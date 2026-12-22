@@ -193,6 +193,7 @@ Numbered scripts grouped by topic. Each one is ~50–150 lines and demonstrates 
 - [`78_multimodal_eval.py`](78_multimodal_eval.py) — evaluate a vision agent over an image dataset
 - [`79_async_eval.py`](79_async_eval.py) — async `aevaluate` / `asimulate` / `aharden`
 - [`40_evals_compare.py`](40_evals_compare.py) — A/B compare two runs
+- [`119_eval_repeats_and_judge_check.py`](119_eval_repeats_and_judge_check.py) — run each question five times, compare two runs without calling chance a regression, then check a judge of your choice against replies you marked Right or Wrong in the Local UI (real LLM)
 - [`60_test_model.py`](60_test_model.py) — `TestModel` / `FunctionModel`: deterministic agent tests with no network, no key, no flake
 - [`61_eval_pytest.py`](61_eval_pytest.py) — `@case` / `@pytest_dataset` pytest plugin
 - [`81_g_eval.py`](81_g_eval.py) — `GEval`: evaluation steps + score-band rubric + chain-of-thought, and the auto-derived-steps path (real LLM)

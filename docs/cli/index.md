@@ -202,7 +202,9 @@ dict `input` as the initial state, 1.113.0). Thresholds use
 `cases.pass_rate=v` (the cases rate, 1.89.0) or `cases.pass_all_runs=v` (rows that
 passed every `--repeats` run, 1.113.0); a bare scorer name means its `pass_rate`.
 `overall.avg_score` is refused. `--repeats N` runs every row N times as one run
-and adds the per-row rates to the `--json` report.
+and adds the per-row rates to the `--json` report. `eval compare` counts such runs
+per row and lists small moves as "within run-to-run variation" (1.114.0); its exit
+code still depends on the overall pass rate and `--tolerance` only.
 
 **Exit codes:** `0` gate passed · `1` quality gate failed (threshold miss or
 regression) · `3` run invalid (infra error rate exceeded, nothing scored, a

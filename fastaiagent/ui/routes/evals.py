@@ -5,16 +5,19 @@ drills into the ``spans`` table (via ``eval_cases.trace_id``) to aggregate
 cost and latency, so the UI can show cost-per-run + avg case latency
 without any extra bookkeeping at write time.
 
-One action (1.108.0): ``POST /{run_id}/rerun`` repeats a run the UI started.
+Two actions: ``POST /{run_id}/rerun`` repeats a run the UI started (1.108.0), and
+``PUT /{run_id}/cases/{case_id}/label`` stores a person's verdict on a case (1.114.0).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
 
 from fastaiagent.ui.deps import get_context, project_filter, require_session
 
@@ -75,9 +78,7 @@ def _gate_of(run: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _run_with_aggregates(
-    db: Any, run: dict[str, Any], *, project_id: str = ""
-) -> dict[str, Any]:
+def _run_with_aggregates(db: Any, run: dict[str, Any], *, project_id: str = "") -> dict[str, Any]:
     """Decorate a run row with cost_usd + avg_latency_ms derived from its cases."""
     from fastaiagent.ui.trace_cost import sum_rollups, trace_rollups
 
@@ -231,8 +232,7 @@ def list_runs(
             params.extend([f"%{q}%"] * 3)
         if gate:
             outcome_sql = (
-                "CASE WHEN json_valid(metadata) "
-                "THEN json_extract(metadata, '$.gate_outcome') END"
+                "CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.gate_outcome') END"
             )
             wanted = [g for g in gate.split(",") if g]
             named = [g for g in wanted if g != "none"]
@@ -253,10 +253,7 @@ def list_runs(
                 LIMIT ? OFFSET ?""",
             tuple(params) + (page_size, (page - 1) * page_size),
         )
-        enriched = [
-            _run_with_aggregates(db, _unpack(r), project_id=ctx.project_id)
-            for r in rows
-        ]
+        enriched = [_run_with_aggregates(db, _unpack(r), project_id=ctx.project_id) for r in rows]
         return {
             "rows": enriched,
             "total": total,
@@ -379,7 +376,7 @@ def compare(
                 )
             ]
 
-        from fastaiagent.eval.compare import align_cases, compare_runs
+        from fastaiagent.eval.compare import align_rows, compare_runs, group_rows, run_repeats
 
         run_a = get_run(a)
         run_b = get_run(b)
@@ -395,8 +392,11 @@ def compare(
         def expected_of(case: dict[str, Any]) -> str:
             return json.dumps(case.get("expected_output"), sort_keys=True, default=str)
 
+        row_pairs = align_rows(
+            group_rows(cases_a, run_repeats(run_a)), group_rows(cases_b, run_repeats(run_b))
+        )[0]
         expected_changed = sum(
-            1 for ca, cb in align_cases(cases_a, cases_b)[0] if expected_of(ca) != expected_of(cb)
+            1 for ra, rb in row_pairs if expected_of(ra[0]) != expected_of(rb[0])
         )
         version_a, version_b = run_a.get("agent_version"), run_b.get("agent_version")
 
@@ -416,6 +416,10 @@ def compare(
             "only_in_a": cmp.only_in_a,
             "only_in_b": cmp.only_in_b,
             "drifted": cmp.drifted,
+            # 1.114.0: with repeats, the buckets hold dataset rows and ``shifted``
+            # the ones that moved no more than an unchanged agent does.
+            "shifted": cmp.shifted,
+            "by_row": cmp.by_row,
             "case_pass_rate_delta": cmp.case_pass_rate_delta,
             "pass_rate_comparable": cmp.pass_rate_comparable,
             # None when either run has no checks rate (nothing applied): the
@@ -478,6 +482,7 @@ def rerun(
         mode="echo" if saved.get("mode") == "echo" else None,
         scorers=saved.get("scorers") or ["exact_match"],
         run_name=saved.get("run_name"),
+        repeats=saved.get("repeats") or 1,
     )
     result = run_eval_on_dataset(request, str(saved["dataset"]), body, _user, rerun_of=run_id)
     return {**result.model_dump(), "rerun_of": run_id}
@@ -521,6 +526,78 @@ def get_case_media(
         db.close()
 
 
+def _rows_of(run: dict[str, Any], cases: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """A repeated run's dataset rows with how many repeats passed (1.114.0).
+
+    ``None`` for a run that ran each row once. Counted over every case, so a
+    filter on the page does not change a row's numbers.
+    """
+    from fastaiagent.eval.compare import group_rows, row_tally, run_repeats
+
+    repeats = run_repeats(run)
+    if repeats <= 1:
+        return None
+    return [
+        {"row": i, "case_ids": [c["case_id"] for c in row], **row_tally(row)}
+        for i, row in enumerate(group_rows(cases, repeats))
+    ]
+
+
+class CaseLabelBody(BaseModel):
+    passed: bool | None
+    """Whether the reply is right, in the person's own judgement. ``null`` clears the label."""
+    note: str | None = Field(default=None, max_length=4000)
+
+
+@router.put("/{run_id}/cases/{case_id}/label")
+def label_case(
+    request: Request,
+    run_id: str,
+    case_id: str,
+    body: CaseLabelBody,
+    _user: str = Depends(require_session),
+) -> dict[str, Any]:
+    """Store a person's verdict on one case, or clear it (1.114.0).
+
+    It never changes the case's own verdicts or the run's pass rate: it is what
+    those are checked against. Local only, it is not part of the platform export.
+    """
+    ctx = get_context(request)
+    db = ctx.db()
+    pid_clause, pid_params = project_filter(ctx)
+    try:
+        found = db.fetchone(
+            f"SELECT case_id, error FROM eval_cases WHERE case_id = ? AND run_id = ? {pid_clause}",
+            (case_id, run_id, *pid_params),
+        )
+        if found is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Case '{case_id}' not found")
+        if body.passed is not None and found["error"]:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "The agent failed on this case, so there is no reply to judge",
+            )
+        note = (body.note or "").strip() or None
+        labelled = body.passed is not None
+        db.execute(
+            "UPDATE eval_cases SET human_passed = ?, human_note = ?, human_labeled_at = ? "
+            "WHERE case_id = ?",
+            (
+                int(body.passed) if body.passed is not None else None,
+                note if labelled else None,
+                datetime.now(tz=timezone.utc).isoformat() if labelled else None,
+                case_id,
+            ),
+        )
+        return {
+            "case_id": case_id,
+            "human_passed": body.passed,
+            "human_note": note if labelled else None,
+        }
+    finally:
+        db.close()
+
+
 @router.get("/{run_id}")
 def get_run(
     request: Request,
@@ -558,6 +635,8 @@ def get_run(
         )
         all_cases = [_unpack(c) for c in case_rows]
         _add_case_facts(db, all_cases, project_id=ctx.project_id)
+        from fastaiagent.eval.calibration import label_agreement
+
         # Scorer-summary is over ALL cases, not the filtered subset, so the
         # header stat doesn't shift as the user filters.
         summary = _scorer_summary(all_cases)
@@ -579,6 +658,13 @@ def get_run(
             return True
 
         filtered = [c for c in all_cases if keep(c)]
+        # What each case's tools returned: a judge may have been shown it, and a
+        # person judging the reply needs it as much (1.114.0). ``None``: not known.
+        from fastaiagent.eval._tool_text import tool_calls_by_trace
+
+        calls = tool_calls_by_trace(db, [c["trace_id"] for c in filtered if c.get("trace_id")])
+        for case in filtered:
+            case["tool_calls"] = calls.get(case.get("trace_id") or "")
         enriched = _run_with_aggregates(db, _unpack(run_row), project_id=ctx.project_id)
         enriched["scorer_summary"] = summary
         enriched["gate"] = _gate_of(enriched)
@@ -586,6 +672,8 @@ def get_run(
             "run": enriched,
             "cases": filtered,
             "total_cases": len(all_cases),
+            "rows": _rows_of(enriched, all_cases),
+            "label_agreement": label_agreement(all_cases),
         }
     finally:
         db.close()

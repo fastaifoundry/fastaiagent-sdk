@@ -21,7 +21,12 @@ from __future__ import annotations
 from typing import Any
 
 from fastaiagent._internal.async_utils import run_sync
-from fastaiagent.eval.llm_judge import JUDGE_PLACEHOLDERS, render_judge_template
+from fastaiagent.eval.llm_judge import (
+    JUDGE_PLACEHOLDERS,
+    NO_TOOL_RECORD,
+    judge_blocks,
+    render_with_blocks,
+)
 from fastaiagent.eval.scorer import Scorer, ScorerResult
 from fastaiagent.llm.decisions import (
     DEFAULT_DECISION_MODEL,
@@ -51,6 +56,12 @@ class DecisionJudge(Scorer):
         template: Evidence template; accepts the same ``{input}`` / ``{output}``
             / ``{expected}`` placeholders (and aliases) as ``LLMJudge``.
         name: Scorer name in results (default ``"decision_judge"``).
+        include_tool_calls: Show the judge each tool call with its result, as
+            ``LLMJudge(include_tool_calls=True)`` does (1.114.0). Without it the
+            judge cannot tell a fact the agent looked up from one it made up.
+            With no tool-call record the verdict is errored.
+        context: Fixed text the judge reads first, such as the policy the agent
+            works under (1.114.0).
 
     Example:
         judge = DecisionJudge("The actual output answers the input correctly.")
@@ -74,6 +85,8 @@ class DecisionJudge(Scorer):
         threshold: float = 0.5,
         template: str | None = None,
         name: str | None = None,
+        include_tool_calls: bool = False,
+        context: str | None = None,
     ) -> None:
         if not 0.0 <= threshold <= 1.0:
             raise ValueError(f"threshold must be in 0..1 (the score is), got {threshold}")
@@ -81,6 +94,8 @@ class DecisionJudge(Scorer):
         self.levels = levels
         self._llm = llm
         self.threshold = threshold
+        self.include_tool_calls = include_tool_calls
+        self.context = context
         self.template = template or DEFAULT_TEMPLATE
         if not any(p in self.template for p in JUDGE_PLACEHOLDERS):
             # A template with no placeholder would judge nothing but itself.
@@ -107,6 +122,8 @@ class DecisionJudge(Scorer):
             threshold=self.threshold,
             template=self.template,
             name=self.name,
+            include_tool_calls=self.include_tool_calls,
+            context=self.context,
         )
 
     def _client(self) -> Any:
@@ -124,7 +141,15 @@ class DecisionJudge(Scorer):
     async def ascore(
         self, input: str, output: str, expected: str | None = None, **kwargs: Any
     ) -> ScorerResult:
-        evidence = render_judge_template(self.template, input, output, expected or "N/A")
+        if self.include_tool_calls and not isinstance(kwargs.get("actual_tool_calls"), list):
+            return ScorerResult.error(NO_TOOL_RECORD)
+        evidence = render_with_blocks(
+            self.template,
+            input,
+            output,
+            expected or "N/A",
+            judge_blocks(self.context, self.include_tool_calls, kwargs),
+        )
         try:
             result = await self._client().adecide(evidence, [self.question])
         except Exception as e:
@@ -163,6 +188,8 @@ class DecisionJudge(Scorer):
             "criteria": self.criteria,
             "levels": self.levels,
             "threshold": self.threshold,
+            "include_tool_calls": self.include_tool_calls,
+            "context": self.context,
             "provider": getattr(llm, "provider", None) if llm is not None else None,
             "model": (
                 getattr(llm, "model", DEFAULT_DECISION_MODEL) if llm else DEFAULT_DECISION_MODEL

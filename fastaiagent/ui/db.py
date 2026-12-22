@@ -17,7 +17,7 @@ from pathlib import Path
 from fastaiagent._internal.config import get_config
 from fastaiagent._internal.storage import SQLiteHelper
 
-CURRENT_SCHEMA_VERSION = 31
+CURRENT_SCHEMA_VERSION = 32
 
 # A migration step is either a SQL string or a callable that takes the
 # ``SQLiteHelper`` and runs whatever logic it needs (e.g., gated
@@ -672,6 +672,26 @@ def _v31_add_eval_case_blocked_by(db: SQLiteHelper) -> None:
     rows = db.fetchall("SELECT name FROM sqlite_master WHERE type='table' AND name='eval_cases'")
     if rows:
         _add_column_if_missing(db, "eval_cases", "blocked_by", "TEXT")
+
+
+def _v32_add_eval_case_rows_and_labels(db: SQLiteHelper) -> None:
+    """Which dataset row and repeat an eval case is, and a person's verdict on it (1.114.0).
+
+    ``row_index`` / ``repeat_index`` let a ``repeats=N`` run be read back as rows.
+    ``human_passed`` (1 right, 0 wrong, NULL not labelled) and ``human_note`` are
+    written from the Local UI and stay local: the platform export selects its
+    columns by name. Existing rows keep NULL everywhere.
+    """
+    rows = db.fetchall("SELECT name FROM sqlite_master WHERE type='table' AND name='eval_cases'")
+    if rows:
+        for column, kind in (
+            ("row_index", "INTEGER"),
+            ("repeat_index", "INTEGER"),
+            ("human_passed", "INTEGER"),
+            ("human_note", "TEXT"),
+            ("human_labeled_at", "TEXT"),
+        ):
+            _add_column_if_missing(db, "eval_cases", column, kind)
 
 
 def _v22_add_legacy_imports(db: SQLiteHelper) -> None:
@@ -1436,6 +1456,10 @@ _MIGRATIONS: dict[int, list[_Step]] = {
     31: [
         # 1.110.0: the guardrail that blocked an eval case's run.
         _v31_add_eval_case_blocked_by,
+    ],
+    32: [
+        # 1.114.0: an eval case's row and repeat, and a person's verdict on it.
+        _v32_add_eval_case_rows_and_labels,
     ],
 }
 

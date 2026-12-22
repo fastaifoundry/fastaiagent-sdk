@@ -281,7 +281,11 @@ either a callable or any object with a `.run` method (e.g. an `Agent`).
 `eval run` prints an `errored` and an `n/a` column per scorer, an
 `overall (checks)` row and a `cases` row; `--json` adds `scorecard.cases` and
 `gate.invalid_reasons`. `eval compare` adds rows for errored cases, cases only
-in one run, score drift and the cases-rate delta.
+in one run, score drift and the cases-rate delta. When a run used `--repeats`,
+it counts regressed and improved **rows**, and lists smaller moves as "within
+run-to-run variation" (*1.114.0*); the exit code still depends only on the
+overall pass rate and `--tolerance`. See
+[Comparing two repeated runs](repeated-runs.md#comparing-two-repeated-runs).
 
 (`2` is the CLI framework's usage-error code. It is what a malformed `--agent`
 spec (no `:`) or a module without that attribute exits with.)
@@ -328,6 +332,7 @@ print(comparison.pass_rate_delta, len(comparison.regressed))
 print(comparison.case_pass_rate_delta)          # cases-rate delta, or None
 print(len(comparison.errored), len(comparison.only_in_a), len(comparison.only_in_b))
 print(comparison.drifted)                       # same outcome, score moved >= 0.1
+print(comparison.by_row, comparison.shifted)    # repeated runs: rows that moved a little
 print(comparison.pass_rate_comparable)          # False against a pre-1.89.0 run
 ```
 
@@ -339,7 +344,8 @@ are visible wherever you aggregate.
 Before 1.89.0 `compare_runs` silently dropped a case it could not pair, every
 pair where either side errored, and all but one of several rows sharing an
 input. Every case now lands in exactly one bucket: regressed, improved,
-unchanged, `errored` (with the side that errored) or only in one run.
+unchanged, `errored` (with the side that errored) or only in one run; for
+repeated runs, every row does, with `shifted` as one more bucket.
 
 ## Connected mode: gates as governance evidence
 

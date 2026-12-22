@@ -214,7 +214,7 @@ def test_blocked_by_is_persisted_and_the_column_is_migrated(tmp_path) -> None:  
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     finally:
         conn.close()
-    assert version == 31
+    assert version >= 31, "blocked_by was added in schema 31"
     assert rows[0][0] == "no_pii" and rows[0][1] is None
     assert json.loads(rows[0][2])["blocked"]["outcome"] == "passed"
 

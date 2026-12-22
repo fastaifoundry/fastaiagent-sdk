@@ -510,7 +510,11 @@ results = evaluate(
 )
 ```
 
-`DecisionJudge` (1.84.0) is the probability-based alternative to `LLMJudge`. It
+A judge can be wrong. Mark some replies Right or Wrong in the Local UI and check it against them
+before you rely on it (*1.114.0*):
+[Label replies in the Local UI](llm-judge.md#label-replies-in-the-local-ui).
+
+`DecisionJudge` (1.84.0) is an optional, probability-based alternative to `LLMJudge`. It
 asks [OpenAI's Decisions API](../llm/decisions.md) whether a criterion holds, so
 there's no verdict to parse. See
 [LLM judge → DecisionJudge](llm-judge.md#decisionjudge-decisions-api).
@@ -635,6 +639,7 @@ For contributors who need to understand the evaluation loop, scorer resolution p
 ## Next Steps
 
 - [LLM Judge](llm-judge.md) — Use an LLM to evaluate output quality
+- [Repeated runs](repeated-runs.md) — Run each case several times and compare two runs fairly
 - [RAG Metrics](rag-metrics.md) — Faithfulness, relevancy, and context evaluation
 - [Safety Metrics](safety-metrics.md) — Toxicity, bias, and PII detection
 - [Similarity Metrics](similarity-metrics.md) — Embedding-based and classical NLP metrics
