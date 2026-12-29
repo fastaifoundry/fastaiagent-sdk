@@ -17,7 +17,9 @@ That part is replay, the traces it reads, and where kept attachment bytes live.
 An audit of tracing found that stopping a stream early changed the run after it. Read this one if
 your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
 skipped. It also found that `TraceData.publish()` sent prompts and outputs with
-`FASTAIAGENT_TRACE_PAYLOADS=0` set. Read that one if you publish traces by hand.
+`FASTAIAGENT_TRACE_PAYLOADS=0` set. Read that one if you publish traces by hand. And one span the
+control plane could not take stopped every later trace, often without a warning: read that one if a
+connected app went quiet.
 
 ### Changed — a rerun may now refuse
 
@@ -86,6 +88,15 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   the content is the same as before, except that a credential in an old error message is masked.
   Traces already published keep their content on the plane; upgrading does not remove it. To
   publish content on purpose, set `FASTAIAGENT_TRACE_PAYLOADS=1` for that script.
+- **One bad span stopped every later trace from reaching the plane.** The exporter sends the oldest
+  waiting spans as one batch, and a batch that failed stayed at the front of the queue for up to 7
+  days, across restarts. Three things caused it: a backlog over the plane's request size limit after
+  an outage, text cut in the middle of an emoji, and a `NaN` or infinity in an attribute, such as
+  `run(metadata={"score": nan})`. The last two gave no warning. Now a refused batch (HTTP 400, 413 or
+  422) is sent in halves; a span the plane refuses on its own stays in `local.db`, is not sent again,
+  and one warning names it; and half an emoji goes as `�`, `NaN` as text. A wrong key, a missing
+  permission, a rate limit or an outage still discards nothing. A process that is stuck now sends its
+  waiting traces after the upgrade, and those count toward a monthly trace limit.
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -124,6 +135,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   claude-haiku-5-5).
 - `tests/test_publish_export_policy.py` (`publish()` against the automatic export, as both arrive at
   a server) and `tests/e2e/test_publish_privacy_live.py` (real models, and a real plane read back).
+- `tests/test_refused_spans.py` (what is set aside, and what must never be) and
+  `tests/e2e/test_refused_spans_live.py` (each cause on real models and a real plane).
 - `tests/e2e/test_replay_audit_live.py`: each fix driven on gpt-5.4-mini and, where the provider
   matters, claude-haiku-5-5, including a real `fastaiagent ui start --agent` server.
 

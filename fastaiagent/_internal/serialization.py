@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import enum
 import json
+import math
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -30,6 +31,30 @@ def serialize_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [serialize_value(v) for v in value]
     return str(value)
+
+
+def json_sendable(value: Any) -> Any:
+    """``value`` with the two things a JSON request cannot carry replaced (1.115.0).
+
+    ``local.db`` holds both, and ``httpx`` raises while building the request:
+
+    * half of a surrogate pair, from text another program cut inside an emoji. Two
+      halves side by side become the emoji again; a lone one becomes ``U+FFFD``.
+    * ``NaN`` and the infinities, which JSON has no number for: sent as text.
+    """
+    if isinstance(value, str):
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        return value
+    if isinstance(value, float) and not math.isfinite(value):
+        return json.dumps(value)
+    if isinstance(value, dict):
+        return {json_sendable(k): json_sendable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_sendable(v) for v in value]
+    return value
 
 
 def to_json(data: dict[str, Any], pretty: bool = False) -> str:

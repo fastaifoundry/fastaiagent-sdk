@@ -74,6 +74,11 @@ it **drains the `synced=0` rows from SQLite**, POSTs them, and marks them
   (connection/timeout/5xx) are retried with bounded backoff on the bg thread;
   4xx is not retried. `export()` always returns `SUCCESS` — the buffer, not the
   OTel processor, owns retry.
+- **One bad span does not block the queue (1.115.0).** A batch refused with 400, 413
+  or 422 is halved until the span at fault is alone. That span is set to `synced=2`
+  (kept, not sent again), but only once the plane has accepted another span in the
+  same drain. Until then the fault could be the connection's. `to_wire()` replaces
+  what JSON cannot carry (a lone surrogate, `NaN`, infinity).
 - **Single representation.** The platform receives exactly what SQLite holds
   (same capture-mode redaction/normalization), since both sinks read the same
   stored row.

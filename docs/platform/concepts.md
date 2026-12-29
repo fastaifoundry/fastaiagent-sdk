@@ -56,7 +56,9 @@ Three consequences fall out of it:
    by `span_id`, so a re-sent span is counted once.
 3. **Retry lives in the durable buffer, not the processor.** Export always
    reports success upward; retries (transport errors and 5xx, with backoff) are
-   the buffer's job. A `4xx` is terminal and is not retried.
+   the buffer's job. A `4xx` is not retried: a batch refused for its content is
+   split so one bad span does not hold back the rest, and after any other `4xx` the
+   spans wait for the next export.
 
 ### Lossy vs. non-lossy buffers — a deliberate asymmetry
 

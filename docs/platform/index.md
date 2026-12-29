@@ -306,7 +306,8 @@ outage never loses spans:
 2. The exporter drains un-acked spans and POSTs them to
    `/public/v1/traces/ingest`. Transient failures (connection errors, timeouts,
    HTTP 5xx) are **retried** with bounded exponential backoff (~3 attempts). A
-   4xx (e.g. a bad key) is **not** retried.
+   4xx (e.g. a bad key) is **not** retried: the spans stay queued for the next
+   export. A batch refused for its content is split instead (below).
 3. Spans are marked acked (`synced=1`) only after a confirmed `2xx`. Anything
    still un-acked stays buffered and **re-drains on the next export** — when the
    platform comes back, the backlog flushes automatically. No reconnect hook is
@@ -318,6 +319,25 @@ send never double-counts.
 
 All of this runs on a background thread — **agent execution is never blocked**
 by the network.
+
+**One bad span does not hold back the rest (since 1.115.0).**
+
+- A batch the plane refuses for its content (HTTP 400, 413 or 422), such as a
+  backlog over its request size limit, is sent in halves until everything it
+  accepts is through.
+- A span it still refuses on its own is not sent again. It stays in `local.db`,
+  `traces prune` keeps it, and one warning names it: `The plane refused 1 span(s):
+  'tool.fetch' (trace 4f2a…, HTTP 413, 52,224 KB). They will not be sent again;
+  they stay in local.db.`
+- If the plane accepts nothing at all, every span stays queued. A wrong key, a
+  missing permission or a rate limit never discards a span.
+- Half an emoji (text another program cut) is sent as `�`, and `NaN` or infinity
+  as text, because JSON cannot carry them. `local.db` keeps the original.
+
+> Upgrade note (1.115.0): before, one such span stopped every later trace for up to
+> 7 days, across restarts, and with half an emoji or `NaN` there was no warning. A
+> process stuck this way sends its waiting spans on the first export after the
+> upgrade. On a plan with a monthly trace limit those traces count.
 
 **Monthly trace limit (since 1.94.0).** A workspace with a monthly trace limit
 (SaaS Free: 10,000 traces a month) answers a full month with `201` and
