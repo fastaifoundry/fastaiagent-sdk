@@ -44,7 +44,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -53,6 +53,7 @@ from fastaiagent._internal.async_utils import run_sync
 from fastaiagent._internal.errors import AgentError, AgentTimeoutError, StopAgent
 from fastaiagent._internal.pricing import run_cost, start_run_cost, stop_run_cost
 from fastaiagent.agent import run_control
+from fastaiagent.agent._stream_scope import open_root_span, scoped
 from fastaiagent.agent.agent import Agent, AgentResult, _stream_outcome
 from fastaiagent.agent.context import RunContext
 from fastaiagent.agent.executor import HANDOFF_STOP_REASON
@@ -527,21 +528,23 @@ class Swarm:
         return result
 
     @contextmanager
-    def _root_span(self, input: Any, execution_id: str | None) -> Iterator[Any]:
+    def _root_span(
+        self, input: Any, execution_id: str | None, *, current: bool = True
+    ) -> Iterator[Any]:
         """The ``swarm.<name>`` root span, so every hop's agent span is a
         descendant and the run is one trace. ``arun``, ``astream`` and ``stream``
         share it; ``astream`` opened none before 1.99.0, so a streamed run was one
         unrelated trace per hop. Inside ``stream()`` it is the span ``stream``
-        already opened, not a second one."""
+        already opened, not a second one. ``current=False`` for ``astream``: see
+        ``_stream_scope``."""
         opened = _streaming_root.get()
         if opened is not None and opened[0] is self:
             yield opened[1]
             return
         from fastaiagent.agent.agent import _input_summary_text
         from fastaiagent.multimodal.types import normalize_input
-        from fastaiagent.trace.otel import get_tracer
 
-        with get_tracer().start_as_current_span(f"swarm.{self.name}") as span:
+        with open_root_span(f"swarm.{self.name}", current=current) as span:
             span.set_attribute("swarm.name", self.name)
             span.set_attribute("swarm.entrypoint", self.entrypoint)
             span.set_attribute("swarm.agent_count", len(getattr(self, "agents", []) or []))
@@ -1091,13 +1094,15 @@ class Swarm:
         if self._checkpointer is not None:
             self._checkpointer.setup()
         try:
-            with self._root_span(input, exec_id) as span:
+            with self._root_span(input, exec_id, current=False) as span:
                 span.set_attribute("swarm.streamed", True)
                 handoffs = 0
-                async for event in self._astream_hops(input, exec_id, control, context, kwargs):
-                    if isinstance(event, HandoffEvent):
-                        handoffs += 1
-                    yield event
+                hops = self._astream_hops(input, exec_id, control, context, kwargs)
+                async with aclosing(scoped(hops, span)) as events:
+                    async for event in events:
+                        if isinstance(event, HandoffEvent):
+                            handoffs += 1
+                        yield event
                 span.set_attribute("swarm.handoff_count", handoffs)
         except run_control._RunCancelled as stopped:
             if parent is not None:

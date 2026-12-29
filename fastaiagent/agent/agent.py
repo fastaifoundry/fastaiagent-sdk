@@ -2014,7 +2014,7 @@ class Agent:
         """
         from contextlib import nullcontext
 
-        from fastaiagent.trace.otel import get_tracer
+        from fastaiagent.agent._stream_scope import StreamScope, open_root_span
 
         exec_id = execution_id or str(uuid.uuid4())
 
@@ -2022,15 +2022,16 @@ class Agent:
             input if isinstance(input, str) else _input_summary_text(normalize_input(input))
         )
 
+        # Not current in the caller's context: ``scope`` below makes it current
+        # for each step (see ``_stream_scope``).
         span_cm = (
-            get_tracer().start_as_current_span(f"agent.{self.name}") if trace else nullcontext(None)
+            open_root_span(f"agent.{self.name}", current=False) if trace else nullcontext(None)
         )
-        # ``stream()`` drives this generator, so the span opened here is current
-        # in the driver's context — the same property the firing collection
-        # relies on. That is what lets ``stream()`` read the run's identity out
-        # of ``_stream_outcome`` below without ``astream`` having to return one.
+        # ``stream()`` drives this generator and sets this dict first: the run's
+        # identity and totals go into it, since ``astream`` returns only events.
         outcome = _stream_outcome.get()
         with span_cm as span:
+            scope = StreamScope(span)
             if span is not None:
                 span.set_attribute("agent.name", self.name)
                 span.set_attribute("fastaiagent.framework", "fastaiagent")
@@ -2098,19 +2099,21 @@ class Agent:
                     # scope and stop control around each step, never across a
                     # yield: a generator runs in its consumer's context, so a
                     # value held between yields would stamp another stream
-                    # advanced in the same task.
+                    # advanced in the same task. ``scope`` does the same for the
+                    # span and for what ``_astream_inner`` sets.
                     pv_token = set_prompt_provenance(self._prompt_provenance)
                     usage_token = bind_run_cost(run_usage)
                     ctl_token = run_control.bind(control)
                     try:
-                        top = control.root()
-                        if top.reason is None and top.overdue():
-                            top.reason = run_control.TIMEOUT
-                        if top.reason is not None:
-                            # Ends the run where it stands: its run-end marker
-                            # records the stop, as on ``arun``.
-                            await inner.athrow(control.stop_error())
-                        event = await inner.__anext__()
+                        with scope.step():
+                            top = control.root()
+                            if top.reason is None and top.overdue():
+                                top.reason = run_control.TIMEOUT
+                            if top.reason is not None:
+                                # Ends the run where it stands: its run-end marker
+                                # records the stop, as on ``arun``.
+                                await inner.athrow(control.stop_error())
+                            event = await inner.__anext__()
                     except StopAsyncIteration:
                         break
                     finally:
@@ -2119,9 +2122,10 @@ class Agent:
                         reset_prompt_provenance(pv_token)
                     if filters_events and "ctx" in mw_holder:
                         # ``on_stream_event`` (1.91.0, 1A): rewrite or drop.
-                        filtered = await self._mw_pipeline.apply_stream_event(
-                            mw_holder["ctx"], event
-                        )
+                        with scope.step():
+                            filtered = await self._mw_pipeline.apply_stream_event(
+                                mw_holder["ctx"], event
+                            )
                         if filtered is None:
                             continue
                         event = filtered
@@ -2145,7 +2149,10 @@ class Agent:
             finally:
                 if not nested:
                     run_control.remove(control)
-                await inner.aclose()
+                # A stream its consumer left is closed by Python, later and from
+                # another context: the run still ends under its own identity.
+                with scope.step():
+                    await inner.aclose()
 
     async def _astream_inner(
         self,
@@ -2160,8 +2167,10 @@ class Agent:
         _mw_holder: dict[str, MiddlewareContext] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
-        """The streamed run itself. Split out of :meth:`astream` only so the
-        root span opened there wraps the whole generator body."""
+        """The streamed run itself. Split out of :meth:`astream` so the root span
+        opened there wraps the whole generator body, and so every step of it runs
+        in the run's ``StreamScope``: a context variable set here is there again
+        after a ``yield`` and is undone for the consumer, so nothing is reset."""
         exec_id = execution_id
         for key, value in self.config._llm_kwargs().items():
             kwargs.setdefault(key, value)
@@ -2177,9 +2186,9 @@ class Agent:
         stopped_at_start: StopAgent | None = None
 
         # Expose the RunContext before anything reads memory: a per-user Memory
-        # resolves its user from it while the prompt is built below. It is
-        # reset on every exit, including an input guardrail block.
-        rc_token = set_active_run_context(context)
+        # resolves its user from it while the prompt is built below, and again
+        # when the turn is stored.
+        set_active_run_context(context)
         try:
             # ``before_run`` before the input guardrails, as on ``arun``.
             if mw_ctx is not None:
@@ -2218,7 +2227,6 @@ class Agent:
             # Structured output, as ``output_mode`` asks (1.91.0, 2G).
             self._apply_structured(kwargs)
         except BaseException as exc:
-            reset_active_run_context(rc_token)
             if mw_ctx is not None and not isinstance(exc, StopAgent):
                 await self._mw_pipeline.notify_error(mw_ctx, exc)
             raise
@@ -2226,13 +2234,13 @@ class Agent:
         # Set up execution-scoped ContextVars so interrupt() / @idempotent
         # can find the active execution + checkpointer.
         pause_run_id = self._pause_owner_run_id(exec_id)  # before the rebind below
-        exec_token = _execution_id.set(exec_id)
+        _execution_id.set(exec_id)
         parent_path = _agent_path.get()
         new_path = (
             f"{parent_path}/{self._agent_path_label}" if parent_path else self._agent_path_label
         )
-        ap_token = _agent_path.set(new_path)
-        cache_tokens = bind_cache(exec_id, self._checkpointer)
+        _agent_path.set(new_path)
+        bind_cache(exec_id, self._checkpointer)
         # The run-end marker, as ``arun`` writes it (1.91.0, X1): without it a
         # finished stream left a ``completed`` step as its newest row, looked
         # crashed, and ``aresume`` re-ran it — model and tools again. Only the
@@ -2364,16 +2372,8 @@ class Agent:
                 from fastaiagent.agent._memory_tracing import traced_add
                 from fastaiagent.llm.message import AssistantMessage
 
-                # Re-assert this run's context for the write. A generator runs
-                # in its consumer's context, so another stream advanced in the
-                # same task between our yields may have replaced it — and a
-                # per-user Memory writes to whichever user it resolves now.
-                wr_token = set_active_run_context(context)
-                try:
-                    traced_add(self.memory, UserMessage(input_text))
-                    traced_add(self.memory, AssistantMessage(output))
-                finally:
-                    reset_active_run_context(wr_token)
+                traced_add(self.memory, UserMessage(input_text))
+                traced_add(self.memory, AssistantMessage(output))
 
             if span is not None:
                 span.set_attribute("agent.output", output)
@@ -2455,11 +2455,6 @@ class Agent:
                     reason=run_control.stop_of(exc, stream_control),
                 )
             raise
-        finally:
-            unbind_cache(cache_tokens)
-            _agent_path.reset(ap_token)
-            _execution_id.reset(exec_token)
-            reset_active_run_context(rc_token)
 
     def _stream_loop_end_checkpoint(
         self,

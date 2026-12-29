@@ -262,6 +262,51 @@ async def chat():
 asyncio.run(chat())
 ```
 
+## Stopping a Stream Early
+
+Leave the loop whenever you like. The run ends there and the next run starts clean, with its own
+time limit, trace and `@idempotent` results:
+
+```python
+async for event in agent.astream("Write a long story"):
+    if user_pressed_stop():
+        break
+```
+
+After `break`, Python closes the stream a moment later. To close it before your next line runs,
+use `aclosing`:
+
+```python
+from contextlib import aclosing
+
+async with aclosing(agent.astream("Write a long story")) as events:
+    async for event in events:
+        if user_pressed_stop():
+            break
+```
+
+The stopped run keeps its own trace and is not marked as failed. Its last model call shows no
+tokens, because providers report them at the end of the reply.
+
+The code inside your loop is yours, not part of the run. A span you open there is its own trace. To
+keep your spans and the agent's together, open one around the whole stream:
+
+```python
+from fastaiagent.trace import trace_context
+
+with trace_context("chat-request"):
+    async for event in agent.astream("Hello"):
+        with trace_context("send-to-browser"):
+            await send(event)
+```
+
+!!! note "Before 1.115.0 a stopped stream affected the next run"
+    After `break`, the next run in the same task counted as part of the stopped one: its
+    `timeout_seconds` was ignored, an `@idempotent` tool could return the stopped run's result
+    without running, and both runs shared one trace. The stopped run was marked as failed. This
+    applied to `Agent`, `Swarm` and `Supervisor`. Spans opened inside the loop also joined the
+    agent's trace; use the pattern above if you relied on that.
+
 ## Error Handling
 
 Streaming errors are raised as exceptions, same as non-streaming:

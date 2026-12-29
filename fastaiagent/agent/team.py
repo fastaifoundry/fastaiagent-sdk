@@ -7,7 +7,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 from fastaiagent._internal.async_utils import run_sync
 from fastaiagent._internal.pricing import _RunUsage, run_cost, start_run_cost, stop_run_cost
+from fastaiagent.agent._stream_scope import open_root_span, scoped
 from fastaiagent.agent.agent import Agent, AgentConfig, AgentResult
 from fastaiagent.agent.context import RunContext
 from fastaiagent.agent.executor import _AgentInterrupted
@@ -843,21 +844,22 @@ class Supervisor:
         return tools
 
     @contextmanager
-    def _root_span(self, input: str, *, resumed: str | None = None) -> Iterator[Any]:
+    def _root_span(
+        self, input: str, *, resumed: str | None = None, current: bool = True
+    ) -> Iterator[Any]:
         """The ``supervisor.<name>`` root span, so the delegated worker spans
         nest under it in the UI span tree; also readies the checkpointer.
         ``arun``, ``astream`` and ``stream`` share it (``astream`` opened none
         before 1.93.0). Inside ``stream()`` it is the span ``stream`` already
-        opened: until 1.99.0 the two nested a second ``supervisor.<name>``."""
-        from fastaiagent.trace.otel import get_tracer
-
+        opened: until 1.99.0 the two nested a second ``supervisor.<name>``.
+        ``current=False`` for ``astream``: see ``_stream_scope``."""
         opened = _streaming_root.get()
         if opened is not None and opened[0] is self:
             if self._checkpointer is not None:
                 self._checkpointer.setup()
             yield opened[1]
             return
-        with get_tracer().start_as_current_span(f"supervisor.{self.name}") as span:
+        with open_root_span(f"supervisor.{self.name}", current=current) as span:
             span.set_attribute("supervisor.name", self.name)
             span.set_attribute(
                 "supervisor.worker_count",
@@ -1143,22 +1145,24 @@ class Supervisor:
         if self.routing == "decisions":
             # Under the root span too (1.99.0): a routed stream opened none, so
             # its worker's spans were a trace of their own.
-            with self._root_span(input) as span:
-                async for event in self._astream_routed(input, span, context=context, **kwargs):
-                    yield event
+            with self._root_span(input, current=False) as span:
+                routed = self._astream_routed(input, span, context=context, **kwargs)
+                async with aclosing(scoped(routed, span)) as events:
+                    async for event in events:
+                        yield event
             return
         # The same inner agent as ``arun``, under the same root span (1.93.0).
         # Before, the streamed supervisor had no checkpointer — no run-end
         # marker, cancelled or completed, and nothing to resume — and no
         # ``supervisor.*`` span.
-        with self._root_span(input) as span:
+        with self._root_span(input, current=False) as span:
             agent = self._build_inner_agent(context=context)
             execution_id = kwargs.pop("execution_id", None) or str(uuid.uuid4())
             span.set_attribute("supervisor.execution_id", execution_id)
-            async for event in agent.astream(
-                input, context=context, execution_id=execution_id, **kwargs
-            ):
-                yield event
+            lead = agent.astream(input, context=context, execution_id=execution_id, **kwargs)
+            async with aclosing(scoped(lead, span)) as events:
+                async for event in events:
+                    yield event
 
     async def _astream_routed(
         self,

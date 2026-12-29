@@ -12,8 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 An audit of Agent Replay on real models (gpt-5.4-mini and claude-haiku-5-5) found nine places
 where a rerun did not run the agent the trace recorded, or a comparison missed a change. Some
 reruns that used to return a misleading result now stop with a `ReplayError` that names the fix.
-Agent runs are unaffected; this is replay, the traces it reads, and where kept attachment bytes
-live.
+That part is replay, the traces it reads, and where kept attachment bytes live.
+
+An audit of tracing found that stopping a stream early changed the run after it. Read this one if
+your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
+skipped.
 
 ### Changed — a rerun may now refuse
 
@@ -55,8 +58,27 @@ live.
   keep their BLOB and still read. Read either with `AttachmentRecord.original_bytes()`;
   `full_data` is `None` on new rows.
 
+### Changed — inside an `async for` over `astream()`
+
+Your code in the loop is no longer part of the run (see the first item under Fixed):
+
+- A span you open there is its own trace. Put `with trace_context("request"):` around the whole
+  stream to keep your spans and the agent's in one trace. On a control plane each extra trace counts
+  toward the monthly trace limit.
+- OpenTelemetry's `get_current_span()` there no longer returns the agent's span.
+- An agent you run there is its own run: its own time limit, trace and checkpoints.
+
 ### Fixed
 
+- **Stopping a stream early changed the next run.** After `break` in
+  `async for event in agent.astream(...)`, the next run in the same task counted as part of the
+  stopped one. Its `timeout_seconds` was ignored; an `@idempotent` tool returned the stopped run's
+  result without running, so a second charge was reported as made and was not; both runs shared one
+  trace; the second wrote no run-end checkpoint; and code outside any run still saw the stopped
+  run's `RunContext`. The stopped run was also marked as failed. Two streams read in turn in one task
+  mixed their traces the same way. `Agent`, `Swarm` and `Supervisor` streams are fixed; `run()`,
+  `arun()` and `stream()` are unchanged, and a stream read to the end gives the same events and
+  result. See [Stopping a stream early](docs/streaming/index.md#stopping-a-stream-early).
 - **Recorded mode served a tool's own model call as the agent's turn.** When a tool that calls a
   model (a sub-agent used as a tool) did not run in the rerun — blocked, the default, or stubbed —
   the agent got the sub-agent's recorded answer as its own. Each tool's model calls now have their
@@ -85,6 +107,9 @@ live.
   `AttachmentRef`; `Image.source_path`; `fastaiagent replay fork --without-middleware`.
 - The `agent.input.parts` span attribute, gated like other payloads (not exported with
   `FASTAIAGENT_TRACE_PAYLOADS=0`). No wire change.
+- `tests/test_stream_scope.py` (every stream type, stopped after every event, tracing on and off)
+  and `tests/e2e/test_stream_scope_live.py` (the same promises on gpt-5.4-mini and
+  claude-haiku-5-5).
 - `tests/e2e/test_replay_audit_live.py`: each fix driven on gpt-5.4-mini and, where the provider
   matters, claude-haiku-5-5, including a real `fastaiagent ui start --agent` server.
 
