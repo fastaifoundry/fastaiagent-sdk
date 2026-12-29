@@ -43,9 +43,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
 import weakref
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fastaiagent.chain.checkpoint import Checkpoint
@@ -215,13 +217,48 @@ def _plane_agent_id(name: str) -> str | None:
         return name
 
 
+def _non_finite(value: Any, path: tuple[str | int, ...] = ()) -> Iterator[list[str | int]]:
+    """Where ``value`` holds a ``NaN`` or an infinity, each as a path into it."""
+    if isinstance(value, float) and not math.isfinite(value):
+        yield list(path)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _non_finite(item, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _non_finite(item, (*path, index))
+
+
+def _restore_non_finite(data: dict[str, Any]) -> None:
+    """Turn the texts :func:`_to_wire` sent for ``NaN`` and the infinities back into the
+    numbers, in place. Only at the noted places: a text ``"NaN"`` of the run stays text."""
+    paths = (data.get("metadata") or {}).get("non_finite")
+    for path in paths if isinstance(paths, list) else []:
+        try:
+            *parents, last = path
+            node = data
+            for step in parents:
+                node = node[step]
+            if node[last] in ("NaN", "Infinity", "-Infinity"):
+                node[last] = float(node[last])
+        except (KeyError, IndexError, TypeError, ValueError):
+            logger.debug("could not restore the number at %r", path, exc_info=True)
+
+
 def _to_wire(row: dict[str, Any]) -> dict[str, Any]:
     """Map a local checkpoint row onto the ``/checkpoints/ingest`` wire shape.
 
     Fields not in the top-level wire (node_input/output, iteration[_counters],
     interrupt_*) ride in ``metadata`` so :func:`restore_from_plane` reconstructs a
     lossless :class:`Checkpoint`.
+
+    JSON has no ``NaN``, no infinity and no half of an emoji. One of them in a run's
+    state made the request impossible to build, and every later checkpoint waited behind
+    it (1.115.0). The numbers go as text and ``metadata.non_finite`` says where, so a
+    restored run gets the number back; half an emoji goes as ``U+FFFD``.
     """
+    from fastaiagent._internal.serialization import json_sendable
+
     cid = row.get("checkpoint_id") or row.get("id") or ""
     chain_name = row.get("chain_name") or ""
     rtype = _resource_type(row)
@@ -298,12 +335,17 @@ def _to_wire(row: dict[str, Any]) -> dict[str, Any]:
     seq = row.get("_seq")
     if seq is not None:
         wire["sequence"] = int(seq)
-    return wire
+    non_finite = list(_non_finite(wire))
+    if non_finite:
+        wire["metadata"]["non_finite"] = non_finite
+    sendable: dict[str, Any] = json_sendable(wire)
+    return sendable
 
 
 def _wire_to_checkpoint(data: dict[str, Any]) -> Checkpoint:
     """Inverse of :func:`_to_wire` — reconstruct a :class:`Checkpoint` from a
     ``CheckpointRead`` restore payload."""
+    _restore_non_finite(data)
     meta = data.get("metadata") or {}
     # Prefer the name carried in metadata; fall back to the id fields for rows
     # written before the SDK started sending it, where they ARE the name. Order

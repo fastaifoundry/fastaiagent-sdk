@@ -18,8 +18,8 @@ An audit of tracing found that stopping a stream early changed the run after it.
 your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
 skipped. It also found that `TraceData.publish()` sent prompts and outputs with
 `FASTAIAGENT_TRACE_PAYLOADS=0` set. Read that one if you publish traces by hand. And one span the
-control plane could not take stopped every later trace, often without a warning: read that one if a
-connected app went quiet.
+control plane could not take stopped every later trace, often without a warning; checkpoints,
+approval events and eval results had the same fault. Read those two if a connected app went quiet.
 
 ### Changed — a rerun may now refuse
 
@@ -97,6 +97,21 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   and one warning names it; and half an emoji goes as `�`, `NaN` as text. A wrong key, a missing
   permission, a rate limit or an outage still discards nothing. A process that is stuck now sends its
   waiting traces after the upgrade, and those count toward a monthly trace limit.
+- **One bad checkpoint, approval event or eval run stopped every later one of its kind.** The same
+  fault in the three other queues, across restarts:
+  - *Checkpoints:* a `NaN`, an infinity or half an emoji in a run's state. Later runs could not be
+    restored from the plane, and each write printed a raw traceback. The numbers now go as text and
+    the checkpoint's `metadata.non_finite` says where, so a restored run gets the number back.
+  - *Eval results:* half an emoji or a zero byte in a scorer's reason, or a run name over 255
+    characters. No warning. *Approval events:* a zero byte in the reason. No warning.
+  - Half an emoji goes as `�`, and so does a zero byte in the last two. When a batch of eval runs or
+    approval events still fails (HTTP 400, 413, 422 or 5xx), its items are sent one by one, in order.
+    The one that fails stays queued and one warning names it. When the plane is down, one empty
+    request shows it and everything waits, as before.
+- **An approval event the plane refused was marked as sent.** The plane answers 201 and names the
+  event it did not store, for example one with a `resolver` over 200 characters. The SDK did not read
+  that, so the plane never learned the run was approved. Such an event is now kept in `local.db` as
+  not sent, and one warning gives the plane's reason.
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -137,6 +152,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   a server) and `tests/e2e/test_publish_privacy_live.py` (real models, and a real plane read back).
 - `tests/test_refused_spans.py` (what is set aside, and what must never be) and
   `tests/e2e/test_refused_spans_live.py` (each cause on real models and a real plane).
+  `tests/test_refused_queues.py` and `tests/e2e/test_refused_queues_live.py` do the same for
+  checkpoints, approval events and eval results.
 - `tests/e2e/test_replay_audit_live.py`: each fix driven on gpt-5.4-mini and, where the provider
   matters, claude-haiku-5-5, including a real `fastaiagent ui start --agent` server.
 

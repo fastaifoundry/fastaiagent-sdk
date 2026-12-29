@@ -41,6 +41,8 @@ from typing import TYPE_CHECKING, Any
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from pydantic import BaseModel, Field
 
+from fastaiagent._internal.outbox import Answer, send_batch, warn_not_stored
+
 if TYPE_CHECKING:  # pragma: no cover
     from opentelemetry.sdk.trace import ReadableSpan
 
@@ -132,7 +134,10 @@ class EvalRunPayload(BaseModel):
     cases: list[EvalCasePayload] = Field(default_factory=list)
 
     def to_wire(self) -> dict[str, Any]:
-        return self.model_dump(mode="json")
+        from fastaiagent._internal.serialization import json_sendable
+
+        wire: dict[str, Any] = json_sendable(self.model_dump(mode="json"), zero_bytes=False)
+        return wire
 
 
 def _jload(value: Any) -> Any:
@@ -448,10 +453,7 @@ class EvalRunExporter(SpanExporter):
             pid = safe_get_project_id()
             pending = store.fetch_unsynced(limit=self._DRAIN_LIMIT, project_id=pid)
             if pending:
-                wire = [p.to_wire() for p in pending]
-                if self._post_with_retry(_connection, wire):
-                    store.mark_synced([p.run_id for p in pending])
-                    _log_contract_once(_connection)
+                self._send(_connection, store, [p.to_wire() for p in pending])
             dropped = store.enforce_buffer_bound(
                 self._MAX_UNSYNCED, self._MAX_AGE_DAYS, project_id=pid
             )
@@ -465,23 +467,52 @@ class EvalRunExporter(SpanExporter):
         except Exception:
             logger.debug("Eval run export drain failed", exc_info=True)
 
-    def _post_with_retry(self, conn: _Connection, wire: list[dict[str, Any]]) -> bool:
-        """POST to ``/public/v1/eval/runs/ingest``. True on a confirmed 2xx."""
+    def _send(self, conn: _Connection, store: EvalRunStore, wire: list[dict[str, Any]]) -> None:
+        """Send ``wire`` and take what the plane stored off the queue. A run it cannot
+        store stays queued and is named; the others are sent without it (1.115.0)."""
+
+        def post(items: list[dict[str, Any]], attempts: int | None = None) -> Answer:
+            return self._post_with_retry(conn, items, attempts)
+
+        def accepted(items: list[dict[str, Any]], body: dict[str, Any]) -> None:
+            store.mark_synced([r["run_id"] for r in items])
+            _log_contract_once(conn)
+
+        failed = send_batch(post, wire, accepted)
+        warn_not_stored(
+            logger,
+            "eval run(s)",
+            [
+                (r["run_id"], f"{(r['run_name'] or '')[:80]!r} ({r['run_id']})", code)
+                for r, code in failed
+            ],
+            self._MAX_AGE_DAYS,
+        )
+
+    def _post_with_retry(
+        self, conn: _Connection, wire: list[dict[str, Any]], attempts: int | None = None
+    ) -> Answer:
+        """POST to ``/public/v1/eval/runs/ingest`` and say what came back."""
         import httpx
 
         from fastaiagent._internal.http_errors import is_transport_error
 
         url = f"{conn.target}/public/v1/eval/runs/ingest"
         payload = {"runs": wire}
+        attempts = attempts or self._MAX_ATTEMPTS
+        answer = Answer(None)
 
-        for attempt in range(self._MAX_ATTEMPTS):
+        for attempt in range(attempts):
             try:
                 with httpx.Client(timeout=self._TIMEOUT, verify=True) as client:
                     resp = client.post(url, json=payload, headers=conn.headers)
                 code = resp.status_code
-                if 200 <= code < 300:
-                    return True
+                answer = Answer(code)
+                if answer.ok:
+                    return answer
                 if 400 <= code < 500:
+                    if answer.may_be_an_item:
+                        return answer  # _send finds the run and names it
                     logger.warning(
                         "Platform rejected %d eval run(s) with HTTP %d — not retrying; "
                         "left buffered for the bound to age out. 403 = the API key "
@@ -493,25 +524,26 @@ class EvalRunExporter(SpanExporter):
                         len(wire),
                         code,
                     )
-                    return False
+                    return answer
                 logger.debug(
                     "Eval export HTTP %d (attempt %d/%d)",
                     code,
                     attempt + 1,
-                    self._MAX_ATTEMPTS,
+                    attempts,
                 )
             except Exception as exc:
                 if not is_transport_error(exc):  # raw httpcore too (1.91.0)
                     raise
+                answer = Answer(None)
                 logger.debug(
                     "Eval export transient error (attempt %d/%d)",
                     attempt + 1,
-                    self._MAX_ATTEMPTS,
+                    attempts,
                     exc_info=True,
                 )
-            if attempt < self._MAX_ATTEMPTS - 1:
+            if attempt < attempts - 1:
                 time.sleep(self._BACKOFF_BASE * (2**attempt))
-        return False
+        return answer
 
     def shutdown(self) -> None:
         try:

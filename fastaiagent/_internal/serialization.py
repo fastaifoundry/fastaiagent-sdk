@@ -33,7 +33,7 @@ def serialize_value(value: Any) -> Any:
     return str(value)
 
 
-def json_sendable(value: Any) -> Any:
+def json_sendable(value: Any, *, zero_bytes: bool = True) -> Any:
     """``value`` with the two things a JSON request cannot carry replaced (1.115.0).
 
     ``local.db`` holds both, and ``httpx`` raises while building the request:
@@ -41,8 +41,13 @@ def json_sendable(value: Any) -> Any:
     * half of a surrogate pair, from text another program cut inside an emoji. Two
       halves side by side become the emoji again; a lone one becomes ``U+FFFD``.
     * ``NaN`` and the infinities, which JSON has no number for: sent as text.
+
+    JSON can carry a zero byte, but the plane cannot store one in an approval event or
+    an eval result. ``zero_bytes=False`` replaces it with ``U+FFFD`` for those two.
     """
     if isinstance(value, str):
+        if not zero_bytes:
+            value = value.replace("\x00", "\ufffd")
         try:
             value.encode()
         except UnicodeEncodeError:
@@ -51,9 +56,12 @@ def json_sendable(value: Any) -> Any:
     if isinstance(value, float) and not math.isfinite(value):
         return json.dumps(value)
     if isinstance(value, dict):
-        return {json_sendable(k): json_sendable(v) for k, v in value.items()}
+        return {
+            json_sendable(k, zero_bytes=zero_bytes): json_sendable(v, zero_bytes=zero_bytes)
+            for k, v in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [json_sendable(v) for v in value]
+        return [json_sendable(v, zero_bytes=zero_bytes) for v in value]
     return value
 
 

@@ -55,6 +55,18 @@ entitled to `connected_state_plane`), 404, 408 or 429 is a condition of the
 *connection*, not of any row — those stay buffered forever, because for them
 "forever" is the correct answer: entitlement gets granted, proxies get fixed.
 
+**Values JSON cannot carry (since 1.115.0).** A `NaN`, an infinity or half an emoji in
+a run's state used to stop every later checkpoint, across restarts, because the request
+could not be built. Now:
+
+- `NaN` and the infinities are sent as text, and `metadata.non_finite` on that checkpoint
+  notes where they are. A restored run gets the number back, not the text. A restore on
+  an SDK older than 1.115.0 gets the text.
+- Half an emoji (text another program cut) is sent as `�`, and a restored run has that
+  mark in its place.
+- The local checkpoint keeps the original. A checkpoint without such a value is sent
+  exactly as before.
+
 **When not connected, replication is a strict no-op** — nothing is sent.
 
 ## Restore-anywhere

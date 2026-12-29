@@ -78,7 +78,10 @@ it **drains the `synced=0` rows from SQLite**, POSTs them, and marks them
   or 422 is halved until the span at fault is alone. That span is set to `synced=2`
   (kept, not sent again), but only once the plane has accepted another span in the
   same drain. Until then the fault could be the connection's. `to_wire()` replaces
-  what JSON cannot carry (a lone surrogate, `NaN`, infinity).
+  what JSON cannot carry (a lone surrogate, `NaN`, infinity). The other three queues
+  keep the same promise in their own way. Checkpoints are halved and quarantined
+  (`checkpointers/platform_replica.py`). Approval events and eval runs are sent one by
+  one, in order, and one that fails stays queued (`_internal/outbox.py`).
 - **Single representation.** The platform receives exactly what SQLite holds
   (same capture-mode redaction/normalization), since both sinks read the same
   stored row.
