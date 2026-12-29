@@ -72,9 +72,15 @@ live.
 - **Pruning left attachments behind.** `TraceStore.prune_acked` deleted spans but not their
   attachment rows; it now deletes those (an hour's grace for runs in progress) and kept copies no
   row uses. `fastaiagent traces purge --attachments` deletes the purged rows' kept copies at once.
+- **`docs/ui/projects.md` said `fastaiagent ui` filters a shared database by project** and shows the
+  project name in the header. It did neither. The page now says what happens: the UI shows
+  everything in the database it opens, and `build_app(project_id=...)` is what filters.
 
 ### Added
 
+- `fastaiagent ui --project-name NAME` shows a project name in the Local UI header. Optional, and a
+  label only: without it the UI is unchanged, and with it every page still shows the same data.
+  `build_app(project_name=...)` does the same for an embedded server.
 - `ForkedReplay.with_middleware()`; `fastaiagent.trace.set_attachment_resolver()` and
   `AttachmentRef`; `Image.source_path`; `fastaiagent replay fork --without-middleware`.
 - The `agent.input.parts` span attribute, gated like other payloads (not exported with

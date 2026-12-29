@@ -288,6 +288,7 @@ fastaiagent ui reset-password
 | `--db PATH` | `./.fastaiagent/local.db` | Override the DB path. |
 | `--auth-file PATH` | `./.fastaiagent/auth.json` | Override the credentials file. |
 | `--agent SPEC` | none | Register an agent with the server. Repeatable. |
+| `--project-name NAME` | none | Show `NAME` in the header. A label only; it filters nothing. |
 
 ### `--agent`
 

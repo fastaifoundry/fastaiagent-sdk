@@ -23,6 +23,11 @@ _EXTRAS_HINT = (
     "    pip install 'fastaiagent[ui]'\n"
 )
 
+_PROJECT_NAME_HELP = (
+    "Optional name to show in the UI header, e.g. 'refund-bot'. A label only: "
+    "it does not change which data the UI shows."
+)
+
 # Hosts that bind to the local machine only. Anything else exposes the
 # UI to the network, where plain-HTTP session cookies become sniffable.
 # ``0.0.0.0`` and ``::`` are wildcard binds — *not* loopback.
@@ -278,6 +283,7 @@ def _start_server(
     no_auth: bool,
     no_open: bool,
     runners: list[Any] | None = None,
+    project_name: str | None = None,
 ) -> None:
     import uvicorn
 
@@ -288,6 +294,7 @@ def _start_server(
         auth_path=auth_path,
         no_auth=no_auth,
         runners=runners or None,
+        project_name=project_name,
     )
     url = f"http://{host}:{port}"
     console.print(f"[bold]Starting UI on {escape(url)}[/bold]")
@@ -342,6 +349,7 @@ def default(
         help="Override auth.json path.",
     ),
     agent: list[str] = typer.Option(None, "--agent", help=_AGENT_HELP),
+    project_name: str | None = typer.Option(None, "--project-name", help=_PROJECT_NAME_HELP),
 ) -> None:
     """Default: start the server (equivalent to `fastaiagent ui start`)."""
     if ctx.invoked_subcommand is not None:
@@ -355,6 +363,7 @@ def default(
         db=db,
         auth=auth,
         agent=agent,
+        project_name=project_name,
     )
 
 
@@ -388,6 +397,7 @@ def start(
     db: Path | None = typer.Option(None, "--db"),
     auth: Path | None = typer.Option(None, "--auth-file"),
     agent: list[str] = typer.Option(None, "--agent", help=_AGENT_HELP),
+    project_name: str | None = typer.Option(None, "--project-name", help=_PROJECT_NAME_HELP),
 ) -> None:
     """Start the local web UI server."""
     _run_start(
@@ -399,6 +409,7 @@ def start(
         db=db,
         auth=auth,
         agent=agent,
+        project_name=project_name,
     )
 
 
@@ -412,6 +423,7 @@ def _run_start(
     db: Path | None,
     auth: Path | None,
     agent: list[str] | None = None,
+    project_name: str | None = None,
 ) -> None:
     # ``ui_host``/``ui_port`` were parsed from the environment and read by
     # nothing — the CLI carried its own hard-coded typer defaults, so
@@ -453,6 +465,7 @@ def _run_start(
         no_auth=no_auth,
         no_open=no_open,
         runners=runners,
+        project_name=project_name,
     )
 
 

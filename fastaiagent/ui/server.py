@@ -283,6 +283,7 @@ def build_app(
     no_auth: bool = False,
     runners: Iterable[Any] | None = None,
     project_id: str | None = None,
+    project_name: str | None = None,
 ) -> FastAPI:
     """Create a FastAPI app bound to a specific local.db and auth.json.
 
@@ -300,12 +301,15 @@ def build_app(
     run unscoped even though writers persist a resolved project id.
     Endpoints filter SQL by this id so multiple projects can share the
     same DB (Postgres) without cross-contamination.
+
+    ``project_name`` (optional) is a label shown in the header, set by
+    ``fastaiagent ui --project-name``. It filters nothing. When ``project_id``
+    is also given, the header shows that instead.
     """
     resolved_db = db_path or get_config().local_db_path
     resolved_auth = auth_path or default_auth_path()
-    # Default to unscoped (project_id="") so test fixtures that don't seed
-    # project_id keep working. The ``fastaiagent ui`` CLI explicitly sets
-    # this via ProjectConfig so real users get isolation by default.
+    # Default to unscoped (project_id=""): the UI shows everything in the
+    # database it opens. An embedder opts into filtering by passing an id.
     resolved_project_id = project_id if project_id is not None else ""
 
     # Eagerly ensure the schema exists so every route can assume it's there.
@@ -349,6 +353,7 @@ def build_app(
         no_auth=no_auth,
         runners=runner_map,
         project_id=resolved_project_id,
+        project_name=project_name,
     )
     # security_review_1.md M3 — defence-in-depth security headers.
     # The Local UI is single-user same-origin, so the policy is tight:

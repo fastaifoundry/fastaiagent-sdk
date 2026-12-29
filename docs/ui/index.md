@@ -50,6 +50,7 @@ Opening browser...
 | `--db PATH` | `./.fastaiagent/local.db` | Override the local DB path. Also settable via `FASTAIAGENT_LOCAL_DB`. Since 1.89.0 it binds the **whole process**: the tracer, checkpointers and every other store use `PATH` too, so a Playground run's trace, a replay rerun and a resumed approval all land where the UI reads. A conflicting `FASTAIAGENT_TRACE_DB_PATH` / `FASTAIAGENT_CHECKPOINT_DB_PATH` is overridden, with a note. |
 | `--auth-file PATH` | `./.fastaiagent/auth.json` | Override the credentials file. |
 | `--agent SPEC` | none | Register an agent with the server. Repeatable. See below. |
+| `--project-name NAME` | none | Show `NAME` in the header. A label only: it does not change which data the UI shows. Without it the header shows no project name. |
 
 ### `--agent` — let the UI act on your agents, not just read their traces
 
