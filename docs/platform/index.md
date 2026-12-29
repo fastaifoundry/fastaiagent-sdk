@@ -104,10 +104,13 @@ What you see on the platform:
 
 ```python
 trace_store = TraceStore()
-for t in trace_store.list_traces(limit=100):
+for t in trace_store.list_traces(limit=100, exclude_sources=True):  # no replays or eval runs
     trace_data = trace_store.get_trace(t.trace_id)
     trace_data.publish()
 ```
+
+`FASTAIAGENT_TRACE_PAYLOADS=0` and a redaction policy apply here as they do to automatic export
+([details](../tracing/index.md#platform-export)).
 
 ### Prompt Registry
 

@@ -101,10 +101,16 @@ class TraceData(BaseModel):
     spans: list[SpanData] = Field(default_factory=list)
 
     def publish(self) -> None:
-        """Publish this trace to the platform (for manual backfill)."""
+        """Publish this trace to the platform (for manual backfill).
+
+        Sends what the automatic export would send: ``FASTAIAGENT_TRACE_PAYLOADS=0``
+        and an installed redaction policy apply. Before 1.115.0 they did not, and the
+        full stored trace was sent.
+        """
         from fastaiagent._internal.errors import PlatformNotConnectedError
         from fastaiagent._platform.api import get_platform_api
         from fastaiagent.client import _connection
+        from fastaiagent.trace.platform_export import to_wire
 
         if not _connection.is_connected:
             raise PlatformNotConnectedError("Not connected to platform. Call fa.connect() first.")
@@ -113,7 +119,7 @@ class TraceData(BaseModel):
             "/public/v1/traces/ingest",
             {
                 "project": _connection.project,
-                "spans": [s.model_dump() for s in self.spans],
+                "spans": [to_wire(s) for s in self.spans],
             },
         )
 

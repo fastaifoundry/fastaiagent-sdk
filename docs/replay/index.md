@@ -198,7 +198,7 @@ print(f"Spans the rerun wrote: {result.steps_executed}")
 - For a tool to really run, you supply it (`with_tool_override` / `with_tool_stub`) or allow it (`with_tool_policy("live", allow=[...])`). An allowed function tool must be registered in the [`ToolRegistry`](../tools/index.md#toolregistry) of the replay process, with the description and parameters it had in the run; importing the module that defines it is usually enough. Without either, the tool is blocked and the rerun still completes.
 - A run that had [middleware](../agents/middleware.md) needs it back: `with_middleware([...])`, or `with_middleware([])` to rerun without (1.115.0).
 - A multimodal input's bytes can be found again: its file path, your [attachment resolver](#multimodal-inputs), or the copy the SDK kept with `trace_full_images` on (1.115.0).
-- `FASTAIAGENT_TRACE_PAYLOADS=0` was not set when the original trace was captured, *if* you want the resolved system prompt to round-trip. When payloads were off, modifications still work but the reconstructed agent uses whatever prompt your code supplies via `modify_prompt()`.
+- A trace loaded from the control plane (`Replay.from_platform()`) was sent with its content. With `FASTAIAGENT_TRACE_PAYLOADS=0` the plane has no prompt or input, so pass both: `modify_prompt()` and `modify_input()`. A trace in your own `local.db` always has them; that setting only controls what is sent.
 
 ### Multimodal inputs
 

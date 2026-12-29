@@ -16,7 +16,8 @@ That part is replay, the traces it reads, and where kept attachment bytes live.
 
 An audit of tracing found that stopping a stream early changed the run after it. Read this one if
 your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
-skipped.
+skipped. It also found that `TraceData.publish()` sent prompts and outputs with
+`FASTAIAGENT_TRACE_PAYLOADS=0` set. Read that one if you publish traces by hand.
 
 ### Changed — a rerun may now refuse
 
@@ -79,6 +80,17 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   mixed their traces the same way. `Agent`, `Swarm` and `Supervisor` streams are fixed; `run()`,
   `arun()` and `stream()` are unchanged, and a stream read to the end gives the same events and
   result. See [Stopping a stream early](docs/streaming/index.md#stopping-a-stream-early).
+- **`TraceData.publish()` sent content you had switched off.** It ignored
+  `FASTAIAGENT_TRACE_PAYLOADS=0` and an installed redaction policy and sent the full stored trace,
+  prompts and outputs included. It now sends what the automatic export sends. With neither setting
+  the content is the same as before, except that a credential in an old error message is masked.
+  Traces already published keep their content on the plane; upgrading does not remove it. To
+  publish content on purpose, set `FASTAIAGENT_TRACE_PAYLOADS=1` for that script.
+- **The backfill example published replays, Playground calls and eval runs too.** It now passes
+  `exclude_sources=True`. `publish()` still sends any trace you call it on.
+- **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
+  controls what is sent; `local.db` always has them. Use `FASTAIAGENT_TRACE_ENABLED=0` to record
+  nothing.
 - **Recorded mode served a tool's own model call as the agent's turn.** When a tool that calls a
   model (a sub-agent used as a tool) did not run in the rerun — blocked, the default, or stubbed —
   the agent got the sub-agent's recorded answer as its own. Each tool's model calls now have their
@@ -110,6 +122,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
 - `tests/test_stream_scope.py` (every stream type, stopped after every event, tracing on and off)
   and `tests/e2e/test_stream_scope_live.py` (the same promises on gpt-5.4-mini and
   claude-haiku-5-5).
+- `tests/test_publish_export_policy.py` (`publish()` against the automatic export, as both arrive at
+  a server) and `tests/e2e/test_publish_privacy_live.py` (real models, and a real plane read back).
 - `tests/e2e/test_replay_audit_live.py`: each fix driven on gpt-5.4-mini and, where the provider
   matters, claude-haiku-5-5, including a real `fastaiagent ui start --agent` server.
 

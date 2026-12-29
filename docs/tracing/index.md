@@ -94,10 +94,11 @@ All traces are stored automatically in a local SQLite database at `.fastaiagent/
       fastaiagent traces purge
       ```
 
-    * Set `FASTAIAGENT_TRACE_PAYLOADS=0` (see [Payload
-      Gating](#payload-gating-fastaiagent_trace_payloads)) to record
-      only span structure — names, timing, model, tokens, cost — and
-      leave prompt text and outputs out of the DB entirely.
+    * `FASTAIAGENT_TRACE_PAYLOADS=0` does not change this file. It stops
+      prompts and outputs from being *sent* anywhere (see [Payload
+      Gating](#payload-gating-fastaiagent_trace_payloads)); `local.db`
+      still has them. To record nothing, set
+      `FASTAIAGENT_TRACE_ENABLED=0`.
 
 ### Querying Traces
 
@@ -657,11 +658,22 @@ kept in local SQLite. See
 
 ```python
 trace_store = TraceStore()
-traces = trace_store.list_traces(last_hours=None, limit=100)  # all time
+traces = trace_store.list_traces(last_hours=None, limit=100, exclude_sources=True)  # all time
 for t_summary in traces:
     trace_data = trace_store.get_trace(t_summary.trace_id)
     trace_data.publish()  # sends to platform
 ```
+
+`exclude_sources=True` leaves out replays, Playground calls and eval runs. Without it the loop
+publishes those too: `publish()` sends whatever trace you call it on.
+
+`publish()` sends what the automatic export would: with `FASTAIAGENT_TRACE_PAYLOADS=0` prompts and
+outputs are held back, and an installed redaction policy is applied.
+
+!!! warning "Before 1.115.0 `publish()` ignored both settings"
+    It sent the full stored trace, prompts and outputs included. If you published traces with
+    payloads off or a redaction policy installed, check what is on your control plane: upgrading
+    does not remove it.
 
 If the platform is unreachable, traces are safe in local SQLite. No operation fails because the platform is down.
 

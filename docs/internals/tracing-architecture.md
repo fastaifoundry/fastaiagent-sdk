@@ -367,33 +367,31 @@ Headers: `X-API-Key: {api_key}`, `Content-Type: application/json`, `User-Agent: 
 
 ## Payload Gating
 
-**File:** `fastaiagent/trace/span.py`
+**Files:** `fastaiagent/trace/redaction.py`, `fastaiagent/trace/span.py`
 
-```python
-def trace_payloads_enabled() -> bool:
-    return os.environ.get("FASTAIAGENT_TRACE_PAYLOADS", "1") != "0"
-```
+`local.db` always holds the full span. `FASTAIAGENT_TRACE_PAYLOADS=0` holds content back when a span
+is **sent**. Default: on (content is sent).
 
-Default: **on** (payloads captured). Set `FASTAIAGENT_TRACE_PAYLOADS=0` to disable.
+### What's held back
 
-### What's gated vs what's always captured
-
-| Category | Always captured | Payload-gated (skipped when `=0`) |
+| Category | Always sent | Held back when `=0` |
 |----------|----------------|-----------------------------------|
-| Agent | name, input, output, tokens, latency, config, tools, guardrails, llm.provider, llm.model, llm.config | system_prompt |
+| Agent | name, tokens, latency, config, tools, guardrails, llm.provider, llm.model, llm.config | input, output, system_prompt |
 | LLM | system, model, temperature, max_tokens, input/output tokens, finish_reason | request.messages, request.tools, response.content, response.tool_calls |
-| Tool | name, status, error | args, result |
+| Tool | name, status | args, result, error |
 
-The check is called at the point where the attribute would be set, not at storage time. So the decision is baked into the span before it reaches either sink. Once a span is stored without payloads, there's no way to recover them retroactively.
+The full list is `SENSITIVE_ATTR_KEYS` in `trace/redaction.py`. Exception text on span events is held
+back too (`SENSITIVE_EVENT_ATTR_KEYS`).
 
-### Where the check is called
+### Where the filter runs
 
-| File | Method | Gated attributes |
-|------|--------|-----------------|
-| `agent/agent.py` | `_arun_traced()` | `agent.system_prompt` |
-| `llm/client.py` | `acomplete()` | `gen_ai.request.messages`, `gen_ai.request.tools` |
-| `llm/client.py` | `_acomplete_with_retries()` | `gen_ai.response.content`, `gen_ai.response.tool_calls` |
-| `agent/executor.py` | `_invoke_tool_with_span()` | `tool.args`, `tool.result` |
+| Way out | Filter |
+|------|--------|
+| Automatic export to the plane (`PlatformSpanExporter`) | `platform_export.to_wire()` |
+| `TraceData.publish()` (since 1.115.0) | `platform_export.to_wire()` |
+| `add_exporter()` | `apply_export_policy()`, the event filter and `_filtered_status()` in `trace/otel.py` |
+
+Each also applies an installed `RedactionPolicy`. A new way out must use one of these.
 
 ---
 
@@ -432,7 +430,7 @@ When `ForkedReplay.arerun()` is called:
 4. `Agent.from_dict(agent_dict)` reconstructs the agent
 5. `agent.arun(new_input)` re-executes — producing a NEW trace with its own spans
 
-The key insight: **the quality of the replay depends entirely on the quality of the stored span attributes**. If `FASTAIAGENT_TRACE_PAYLOADS=0` was set when the trace was recorded, the system prompt won't round-trip (but all structural metadata still will, so the agent can still be reconstructed — it just gets an empty system prompt unless the user overrides via `modify_prompt()`).
+The key insight: **the quality of the replay depends entirely on the quality of the stored span attributes**. A trace in `local.db` has everything. One loaded with `Replay.from_platform()` that was sent with `FASTAIAGENT_TRACE_PAYLOADS=0` has no prompt or input: the agent is rebuilt from its structure, and the user passes `modify_prompt()` and `modify_input()`.
 
 ---
 
