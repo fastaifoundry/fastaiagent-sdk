@@ -17,7 +17,8 @@ That part is replay, the traces it reads, and where kept attachment bytes live.
 An audit of tracing found that stopping a stream early changed the run after it. Read this one if
 your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
 skipped. It also found that `TraceData.publish()` sent prompts and outputs with
-`FASTAIAGENT_TRACE_PAYLOADS=0` set. Read that one if you publish traces by hand. And one span the
+`FASTAIAGENT_TRACE_PAYLOADS=0` set (read that one if you publish traces by hand), and that
+`connect(export_traces=False)` after a `connect()` kept sending them. And one span the
 control plane could not take stopped every later trace, often without a warning; checkpoints,
 approval events and eval results had the same fault. Read those two if a connected app went quiet.
 Last, text that another system cut in the middle of an emoji crashed a run; it no longer does.
@@ -89,6 +90,14 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   the content is the same as before, except that a credential in an old error message is masked.
   Traces already published keep their content on the plane; upgrading does not remove it. To
   publish content on purpose, set `FASTAIAGENT_TRACE_PAYLOADS=1` for that script.
+- **`connect(export_traces=False)` did not stop traces after an earlier `connect()`.** In a notebook
+  where the cell was changed and run again, prompts kept going to the plane, while the log said no
+  exporter was registered. Now what still waits is sent and the sender stops. The call can wait for
+  that as `disconnect()` does (up to about 30 seconds when the plane does not answer). A program that
+  connects once is unchanged. See [Parameters](docs/platform/index.md#parameters).
+  - `connect()` called again also started one more sender each time: a trace could be sent twice (the
+    plane ignores the copy), `disconnect()` could leave a trace unsent, and threads added up. There is
+    now one. With another key or target, waiting traces go out on the old connection first.
 - **One bad span stopped every later trace from reaching the plane.** The exporter sends the oldest
   waiting spans as one batch, and a batch that failed stayed at the front of the queue for up to 7
   days, across restarts. Three things caused it: a backlog over the plane's request size limit after
@@ -164,6 +173,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   claude-haiku-5-5).
 - `tests/test_publish_export_policy.py` (`publish()` against the automatic export, as both arrive at
   a server) and `tests/e2e/test_publish_privacy_live.py` (real models, and a real plane read back).
+- `tests/test_connect_again.py` (every order of `connect()`, traces off and `disconnect()`) and
+  `tests/e2e/test_connect_again_live.py` (real models, and a real plane read back).
 - `tests/test_half_emoji.py` (each provider, pause, store and page, and that other text is unchanged)
   and `tests/e2e/test_half_emoji_live.py` (real models, the real Local UI and a real plane).
 - `tests/test_refused_spans.py` (what is set aside, and what must never be) and

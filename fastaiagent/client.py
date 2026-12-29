@@ -254,6 +254,8 @@ def connect(
     global provider is first-wins — if the SDK's provider was already created
     and claimed the global before this call, the claim can't be taken back
     (a foreign runtime that set its provider first is unaffected either way).
+    After an earlier ``connect()`` it sends the traces that still wait, then stops
+    (1.115.0); until then the earlier call went on sending.
     The default preserves today's behavior.
 
     ``export_evals`` controls whether Agent-CI verdicts (run aggregates, gate
@@ -298,6 +300,17 @@ def connect(
             "No target. Pass target= or set FASTAIAGENT_TARGET to your program "
             "address, shown in the console when you create an API key."
         )
+
+    # An earlier connect() left its trace sender running, and it uses the connection of
+    # the moment it sends. So ``export_traces=False`` did not stop it, and traces that
+    # waited for one plane went to the next (1.115.0). It is stopped only when traces are
+    # turned off: a run on another thread may finish a span while this connects.
+    if not export_traces:
+        _stop_trace_sender()
+    elif _connection._platform_processor is not None:
+        old = (_connection.api_key, _connection.target, _connection.project)
+        if old != (api_key, resolved_target, project):
+            _connection._platform_processor.force_flush(timeout_millis=5000)
 
     _connection.api_key = api_key
     _connection.target = resolved_target
@@ -427,7 +440,7 @@ def connect(
 
     # Register platform trace exporter. Skipped by export_traces=False so a
     # foreign runtime keeps exactly one exporter — its own.
-    if export_traces:
+    if export_traces and _connection._platform_processor is None:
         try:
             from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
@@ -440,7 +453,7 @@ def connect(
                 _connection._platform_processor = processor
         except Exception:
             logger.debug("Could not register platform trace exporter", exc_info=True)
-    else:
+    elif not export_traces:
         logger.info(
             "connect(export_traces=False): no platform span exporter registered; "
             "emit guardrail/eval spans on your own tracer "
@@ -459,9 +472,10 @@ def connect(
         from fastaiagent.trace.hitl_export import get_hitl_exporter
         from fastaiagent.trace.otel import add_span_processor
 
-        hitl_processor = BatchSpanProcessor(get_hitl_exporter())
-        if add_span_processor(hitl_processor):
-            _connection._hitl_processor = hitl_processor
+        if _connection._hitl_processor is None:  # one, however often connect() is called
+            hitl_processor = BatchSpanProcessor(get_hitl_exporter())
+            if add_span_processor(hitl_processor):
+                _connection._hitl_processor = hitl_processor
     except Exception:
         logger.debug("Could not register HITL event exporter", exc_info=True)
 
@@ -475,7 +489,7 @@ def connect(
         from fastaiagent.eval.platform_export import eval_export_enabled, get_eval_exporter
         from fastaiagent.trace.otel import add_span_processor
 
-        if eval_export_enabled():
+        if eval_export_enabled() and _connection._eval_processor is None:
             eval_processor = BatchSpanProcessor(get_eval_exporter())
             if add_span_processor(eval_processor):
                 _connection._eval_processor = eval_processor
@@ -552,6 +566,18 @@ def push(agent: Any, *, force: bool = True) -> Any:
     return push_agent(agent, force=force, best_effort=False)
 
 
+def _stop_trace_sender() -> None:
+    """Send the traces that still wait, then stop the sender ``connect()`` started."""
+    if _connection._platform_processor is None:
+        return
+    try:
+        _connection._platform_processor.force_flush(timeout_millis=5000)
+        _connection._platform_processor.shutdown()
+    except Exception:
+        logger.debug("Failed to flush/shutdown the platform trace processor", exc_info=True)
+    _connection._platform_processor = None
+
+
 def disconnect() -> None:
     """Disconnect from platform. Revert to local-only mode.
 
@@ -572,13 +598,7 @@ def disconnect() -> None:
     except Exception:
         logger.debug("Could not build session summary on disconnect", exc_info=True)
 
-    if _connection._platform_processor is not None:
-        try:
-            _connection._platform_processor.force_flush(timeout_millis=5000)
-            _connection._platform_processor.shutdown()
-        except Exception:
-            logger.debug("Failed to flush/shutdown platform processor on disconnect", exc_info=True)
-        _connection._platform_processor = None
+    _stop_trace_sender()
     if _connection._hitl_processor is not None:
         try:
             _connection._hitl_processor.force_flush(timeout_millis=5000)

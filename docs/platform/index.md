@@ -81,6 +81,20 @@ export FASTAIAGENT_TARGET=https://<label>-dev.api.fastaiagent.net
 | `export_traces` | `bool` | `True` | `False` connects for policy/scorers/prompts **without** registering a span exporter or claiming OTel's global tracer provider — for a runtime that already owns one. See [Guardrails & evals without the runtime](../integrations/primitives-without-the-runtime.md) |
 | `export_experiments` | `bool \| None` | `None` (off) | Export replay reruns and Local UI Playground calls too. Off by default since 1.89.0: they are experiments, not runs of your agent. Falls back to `FASTAIAGENT_EXPORT_EXPERIMENTS`. See [provenance](../tracing/index.md#where-a-trace-came-from-provenance) |
 
+**Turning traces off later (since 1.115.0).** `connect(export_traces=False)` works after an
+earlier `connect()` too, in a notebook for example. Traces that still wait are sent first;
+from then on every trace stays in `local.db`, and a later `connect()` does not send it. A run
+in progress stops sending at that point, so the plane can show part of it.
+
+This switch is for traces only. Checkpoints, approvals and eval results are still sent.
+Checkpoints can hold prompts: `export_checkpoints=False` turns them off, and
+`export_evals=False` the eval results.
+
+> Before 1.115.0 the earlier `connect()` kept sending traces, prompts included, and the log
+> did not say so. If a program of yours calls `connect()` and then
+> `connect(export_traces=False)`, those traces are on the plane. Calling `disconnect()` in
+> between avoided it.
+
 ## Services
 
 ### Observability (Traces)
