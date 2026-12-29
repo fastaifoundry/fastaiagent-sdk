@@ -305,10 +305,13 @@ header. Pick a span on the tree, open the fork dialog.
 
 The fork dialog has four tabs for the four kinds of modification:
 
-- **Prompt** — override the system prompt at the forked step.
-- **Input** — provide a new input JSON at this span.
+- **Prompt** — override the system prompt, for the whole rerun.
+- **Input** — provide a new input JSON for the run.
 - **Tools** — Block, Stub or Live for each of the agent's tools (below).
 - **LLM params** — change temperature / max tokens.
+
+The agent reruns from the top. The span you forked at is kept on the rerun as a
+label, and the comparison covers every step whichever span you picked.
 
 It also sets how the rerun calls the model (**live**, **recorded** or
 **deterministic**, and in recorded mode whether running out of recorded turns
@@ -318,13 +321,22 @@ is an error), and what it does with each of the agent's tools (1.89.0):
   that names the tool.
 - **Stub**: the tool returns the value you type.
 - **Live**: the tool really runs. That is possible only when the UI process
-  has its function (a tool of an agent registered with `--agent`, or one in
-  the process's tool registry), or for a REST or MCP tool whose endpoint is
-  in the trace. A REST tool whose credentials were redacted from the trace
-  cannot run live: its call could not authenticate.
+  has its function, or for a REST or MCP tool whose endpoint is in the trace.
+  The function is the tool of the agent registered with `--agent` under the
+  trace's agent name; with no such agent, a tool in the process's registry
+  whose description and parameters match the recorded tool (1.115.0: before,
+  any runner's tool of that name was offered, and the rerun ran the registry's
+  last one, so one agent's rerun could run another agent's tool). A REST tool
+  whose credentials were redacted from the trace cannot run live: its call
+  could not authenticate.
 
 Each tool shows its `replay_class`. See
 [Replay guarantees](../replay/guarantees.md#tools-a-rerun-runs-only-what-you-supply).
+
+When the original run had middleware (`RedactPII`, `ToolBudget`, …) the
+registered agent of the same name supplies its own. With no such agent the
+dialog says so and offers **Rerun without middleware**; unticked, the rerun is
+refused (1.115.0). A trace records middleware names, not middleware.
 
 ![Fork dialog](screenshots/05-replay-fork-dialog.png)
 

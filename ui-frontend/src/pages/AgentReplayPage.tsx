@@ -205,6 +205,7 @@ export function AgentReplayPage() {
         onOpenChange={setForkDialogOpen}
         onRerunComplete={(_, result) => setRerun(result)}
         tools={replay.data?.tools}
+        middleware={replay.data?.middleware}
       />
 
       {rerun && (

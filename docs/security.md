@@ -175,13 +175,27 @@ than raising; code that stores or logs it keeps working.
 
 ### Attachment bytes
 
-Multimodal inputs (`Image`, `PDF`) are persisted to the `trace_attachments`
-table in `local.db`, separately from span attributes:
+Multimodal inputs (`Image`, `PDF`, and since 1.115.0 `File`) are persisted to
+the `trace_attachments` table in `local.db`, separately from span attributes:
 
 | What | When | Where it can go |
 |---|---|---|
-| 256-px JPEG thumbnail | always | `local.db` only |
-| original bytes (`full_data`) | only when `fastaiagent.config.trace_full_images` is on | `local.db`; a portable export bundle you ask for |
+| 256-px JPEG thumbnail, and the original's sha256 | always | `local.db` only |
+| original bytes (the kept copy) | only when `fastaiagent.config.trace_full_images` is on | `<local.db dir>/attachments/<sha256>` (a `full_data` BLOB in `local.db` before 1.115.0); a portable export bundle you ask for |
+
+Since 1.115.0 the kept copy is a file beside `local.db`, written once per
+fingerprint (owner-only permissions, in an owner-only folder), instead of a
+BLOB per row. `fastaiagent traces prune` (`TraceStore.prune_acked`) deletes the
+attachment rows of traces that have no spans left and every kept copy no row
+refers to, leaving anything written in the last hour to a run that may still be
+in progress; until 1.115.0 pruning left attachments behind. `fastaiagent traces
+purge --attachments` deletes the purged traces' rows and, at once, their kept
+copies that no remaining trace uses.
+
+The root span also records the input's layout, `agent.input.parts` (its text
+parts verbatim, and the paths and URLs its media came from), so a replay can
+rebuild it. That attribute is in `SENSITIVE_ATTR_KEYS`: kept locally, stripped
+from exports with payloads off.
 
 Neither channel rides the span export path, so **no attachment bytes reach the
 control plane or any `add_exporter` target**, with the payload gate on or off.

@@ -28,7 +28,7 @@ This page explains how Replay works, one of those places at a time. Each section
 The vocabulary, in the order it happens:
 
 - **`Replay.load(trace_id)`** reads the trace from `local.db` into **steps**: the spans, in start order. `summary()`, `inspect(i)` and `steps()` read them.
-- **`fork_at(step)`** gives you a `ForkedReplay`. The step is the reference point for `compare()`; the rerun itself always starts from the top. Mid-trace resume, replaying the messages up to a step and continuing from there, is not what this does.
+- **`fork_at(step)`** gives you a `ForkedReplay`. The step is a label: it is stamped on the rerun (`fastaiagent.replay.fork_step`) and saved with a regression test. The rerun always starts from the top, your changes apply to all of it, and `compare()` compares all of it, whatever the step. Mid-trace resume, replaying the messages up to a step and continuing from there, is not what this does.
 - **The modifiers**: `modify_prompt`, `modify_input`, `modify_config`, `with_tools` (replace every tool), `with_tool_override(name, tool)` and `with_tool_stub(name, returns=...)` (replace one), `with_tool_policy(policy, allow=[...])` (which of the original tools may really run), and `with_determinism(mode, on_miss=...)`.
 - **The modes**: `"live"` re-issues the model calls with the captured settings; `"recorded"` serves the captured responses in order and never calls the model; `"deterministic"` re-issues at temperature 0 with a fixed seed.
 - **`rerun()`** rebuilds the agent from the root span with `Agent.from_dict`, applies your changes, runs it, and returns a `ReplayResult` with the original output, the new output, the new trace id, and what it did with each tool.
@@ -376,9 +376,11 @@ FastAIAgent's answers are the seven sections above, and each has a run behind it
 
 ## What replay still won't do
 
-- **The fork is a reference point; the rerun starts from the top.** The agent re-executes end to end with your changes applied, and `fork_at(step)` tells `compare()` where to look.
+- **The fork step is a label; the rerun starts from the top.** The agent re-executes end to end with your changes applied, and `compare()` reads both whole runs, so the step you fork at does not change what it reports. (Until 1.115.0 this page said `fork_at(step)` told `compare()` where to look. It never did.)
 - **Recorded mode cannot test a fix.** The model never runs, so the recorded answer comes back whatever the prompt says. Use live mode to test, recorded mode to pin.
-- **A tool that did something different is not a divergence.** `diverged_at` reads span names and model outputs; tool results are listed in `tool_diffs`, so check both.
+- **A tool that returned something different is not a divergence.** `diverged_at` reads span names, model outputs and, since 1.115.0, the tool calls each model turn asked for (name and arguments); tool results are listed in `tool_diffs`, so check both.
+- **Middleware is not in the trace.** A trace records the names of a run's middleware, not the objects. A run that had any is refused until you pass it with `with_middleware([...])`, or `[]` to rerun without it (1.115.0); before, the rerun dropped it silently, so a `RedactPII` run's rerun sent the raw text to the provider.
+- **Media bytes are not in the trace.** A multimodal input is rebuilt from its path, your attachment resolver or the SDK's kept copy, checked against its fingerprint, or refused (1.115.0). See [Multimodal inputs](index.md#multimodal-inputs).
 - **Only a standalone agent trace reruns.** A rerun rebuilds an `Agent` from the root span, and a `chain.<name>`, `supervisor.<name>` or framework root has no agent blueprint. Since 1.95.0 `fork_at()` (and `rerun()`) refuse such a trace with a `ReplayError`; it can still be read with `summary()`, `step_through()` and `inspect()`. Before, the rerun was a default agent named `replayed-agent` on the default model, fed the captured responses, and it reported success: on a two-agent chain the offline check returned the first agent's answer under the second agent's name. Use `Chain.aresume` and `Chain.afork` for chains, as [Concepts](concepts.md#boundaries-and-the-checkpoint-cousins) says.
 - **`modify_state` raises `NotImplementedError`.** Local replay is read-only on state; `Agent.afork` and `Chain.afork` fork from a checkpoint with changed state.
 - **A fresh process has no tool functions unless you supply them**, through `with_tool_override`, `with_tool_stub`, `with_tools`, or `fastaiagent ui --agent`; allowing a tool there finds nothing to run.

@@ -397,12 +397,13 @@ Convention: the kind matches the template's directory under `examples/`. Any new
 
 ### Agent Reconstruction Attributes (used by Replay)
 
-Every `agent.run()` root span carries enough metadata for [Agent Replay](../replay/index.md) to reconstruct the agent from a stored trace and rerun it. These are always captured (structural, not payload):
+Every `agent.run()` root span carries enough metadata for [Agent Replay](../replay/index.md) to reconstruct the agent from a stored trace and rerun it, and since 1.115.0 so does every `agent.stream()` / `astream()` root (before, a streamed root held only the input, and its replay rebuilt a default agent). These are always captured (structural, not payload):
 
 | Attribute | Description |
 |-----------|-------------|
 | `agent.name` | Agent name |
-| `agent.input` | Input passed to `agent.run()` |
+| `agent.input` | Input passed to `agent.run()` (a text summary when it is multimodal) |
+| `agent.input.parts` | A multimodal input's layout: every part in order, text verbatim, and each image, PDF or file by type, size, sha256 and origin (path, URL, provider `file_id`, attachment id), not its bytes. Absent for a plain string. Payload: stripped from exports with payloads off. New in 1.115.0 |
 | `agent.output` | Final output |
 | `agent.tokens_used` | Tokens across every LLM call of the run (each tool-loop turn and every re-ask), not just the last response. Whole-run since 1.68.0. |
 | `agent.latency_ms` | Wall-clock duration |
@@ -701,6 +702,11 @@ local-only runs, traces recorded while not connected, spans dropped from the
 re-send queue, and everything recorded before 1.97.0. Before 1.97.0 prune also
 deleted those, so in a project that never connected it deleted every trace. To
 delete them anyway, use `fastaiagent traces purge`, which deletes by scope.
+
+Since 1.115.0 prune also deletes the attachments of the traces it removed
+(thumbnails, and the originals kept with `FASTAIAGENT_TRACE_FULL_IMAGES=1`),
+except those written in the last hour, which may belong to a run still in
+progress.
 
 ## Internals
 

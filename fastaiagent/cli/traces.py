@@ -156,8 +156,9 @@ def purge_traces(
     attachments: bool = typer.Option(
         False,
         "--attachments",
-        help="Also delete attachment BLOBs (image/PDF bytes captured "
-        "into local.db when ``trace_full_images`` was on). "
+        help="Also delete attachments: their thumbnails, and the originals "
+        "kept when ``trace_full_images`` was on (BLOBs in local.db before "
+        "1.115.0, files beside it since). "
         "Without this flag, only span rows are removed.",
     ),
     yes: bool = typer.Option(
@@ -224,7 +225,7 @@ def purge_traces(
             return
 
         what = "traces" if cutoff is None else f"traces older than {older_than_days} day(s)"
-        also = " plus attachment BLOBs" if attachments else ""
+        also = " plus their attachments" if attachments else ""
         if not yes:
             confirm = typer.confirm(f"Delete {n_traces} {what}{also} from {db_path}?")
             if not confirm:
@@ -238,10 +239,11 @@ def purge_traces(
         from fastaiagent.ui.events import delete_guardrail_events
 
         if attachments:
-            db.execute(
-                f"DELETE FROM trace_attachments{scope_clause}",
-                scope_params,
-            )
+            # Rows, then the kept copies (files beside local.db since
+            # 1.115.0) that no remaining row refers to.
+            from fastaiagent.trace.attachments import delete_attachments
+
+            delete_attachments(db, scope_clause, scope_params)
         delete_guardrail_events(
             db,
             [r["trace_id"] for r in affected],

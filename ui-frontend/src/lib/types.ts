@@ -150,17 +150,36 @@ export interface ReplayToolChoice {
   tool_type: string;
   origin: string | null;
   replay_class: string | null;
-  /** This process has the function (a registered runner's tool, or the registry). */
+  /**
+   * The rerun has the function: the registered agent's own tool (``ui --agent``),
+   * else a registry tool that matches the recorded one.
+   */
   live_available: boolean;
+  /**
+   * 1.115.0: why Live is unavailable although a tool of this name exists (it is
+   * not the recorded tool). Optional so an older server's payload type-checks.
+   */
+  live_unavailable_reason?: string | null;
   /** A REST/MCP tool whose endpoint the trace recorded; Live calls it for real. */
   endpoint_from_trace: boolean;
   /** Its auth headers were redacted, so a live call from the trace can't authenticate. */
   credentials_redacted: boolean;
 }
 
+/**
+ * 1.115.0: the middleware the original run had, by name, and whether this UI's
+ * registered agent supplies it. A trace does not record middleware objects, so
+ * when nothing supplies it the rerun needs "Rerun without middleware".
+ */
+export interface ReplayMiddleware {
+  recorded: string[];
+  supplied: boolean;
+}
+
 export interface ReplayPayload {
   steps: ReplayStep[];
   tools?: ReplayToolChoice[];
+  middleware?: ReplayMiddleware;
 }
 
 export interface RerunResult {
@@ -190,6 +209,9 @@ export interface ToolDiff {
   original_result: unknown;
   new_result: unknown;
   disposition: ToolDisposition | string | null;
+  /** 1.115.0: the arguments each run called the tool with; a change is a diff. */
+  original_arguments?: unknown;
+  new_arguments?: unknown;
 }
 
 export interface ComparisonResult {

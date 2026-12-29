@@ -18,6 +18,7 @@ import { ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
   ReplayDeterminism,
+  ReplayMiddleware,
   ReplayOnMiss,
   ReplayToolChoice,
   RerunResult,
@@ -37,6 +38,12 @@ interface Props {
    * tools you stub or allow.
    */
   tools?: ReplayToolChoice[];
+  /**
+   * The middleware the original run had (``GET /api/replay/{id}`` →
+   * ``middleware``, 1.115.0). When the UI's registered agent does not supply
+   * it, the rerun is refused unless "Rerun without middleware" is ticked.
+   */
+  middleware?: ReplayMiddleware;
 }
 
 type ToolMode = "block" | "stub" | "live";
@@ -48,6 +55,9 @@ const SELECT_CLASS =
 function liveBlockedReason(tool: ReplayToolChoice): string | null {
   if (tool.credentials_redacted) {
     return "Its credentials were redacted from the trace, so a live call cannot authenticate. Stub it instead.";
+  }
+  if (tool.live_unavailable_reason && !tool.endpoint_from_trace) {
+    return `Not the recorded tool: ${tool.live_unavailable_reason}. Start the UI with \`fastaiagent ui --agent …\` for this agent to run its own, or stub it.`;
   }
   if (!tool.live_available && !tool.endpoint_from_trace) {
     return "This UI process has no implementation of this tool. Start the UI with `fastaiagent ui --agent …` to run it live, or stub it.";
@@ -114,8 +124,13 @@ export function ReplayForkDialog({
   onOpenChange,
   onRerunComplete,
   tools = [],
+  middleware,
 }: Props) {
   const [prompt, setPrompt] = useState("");
+  // 1.115.0: only asked when the run had middleware nothing here can supply.
+  const needsMiddlewareChoice =
+    !!middleware && middleware.recorded.length > 0 && !middleware.supplied;
+  const [withoutMiddleware, setWithoutMiddleware] = useState(false);
   // 1.89.0: how the rerun calls the LLM, and what it may execute.
   const [determinism, setDeterminism] = useState<ReplayDeterminism>("live");
   const [onMiss, setOnMiss] = useState<ReplayOnMiss>("live");
@@ -149,6 +164,7 @@ export function ReplayForkDialog({
     setOnMiss("live");
     setToolModes({});
     setStubTexts({});
+    setWithoutMiddleware(false);
   };
 
   const modeOf = (name: string): ToolMode => toolModes[name] ?? "block";
@@ -239,6 +255,7 @@ export function ReplayForkDialog({
       if (determinism === "recorded") mods.on_miss = onMiss;
       mods.tool_policy = "block";
       mods.allow_tools = allowTools;
+      if (needsMiddlewareChoice && withoutMiddleware) mods.without_middleware = true;
 
       await modify.mutateAsync({ forkId: fork_id, mods });
 
@@ -268,11 +285,11 @@ export function ReplayForkDialog({
             {step ? (
               <>
                 Re-runs the whole agent from the top with your changes
-                applied — see step <span className="font-mono">{step.step}</span>{" "}
+                applied to the whole run. Step{" "}
+                <span className="font-mono">{step.step}</span>{" "}
                 <span className="font-mono text-foreground">{step.span_name}</span>{" "}
-                as the divergence reference. True mid-trace resume is a
-                v2 concern; the agent re-executes end-to-end so the LLM
-                sees the modified prompt / input / tool overrides.
+                is recorded on the rerun as a label; the comparison covers
+                every step, whichever one you picked.
               </>
             ) : (
               "Select a span first."
@@ -484,6 +501,31 @@ export function ReplayForkDialog({
             Tools: {counts.block} blocked · {counts.stub} stubbed ·{" "}
             {counts.live} live (see the Tools tab).
           </p>
+        )}
+
+        {needsMiddlewareChoice && middleware && (
+          <div
+            data-testid="fork-middleware"
+            className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2"
+          >
+            <p className="text-xs">
+              The original run had middleware{" "}
+              <span className="font-mono">{middleware.recorded.join(", ")}</span>.
+              A trace does not record middleware itself, and this UI was not
+              started with this agent (<code>fastaiagent ui --agent …</code>),
+              so the rerun cannot have it. Without it, what the middleware
+              redacted or limited is not redacted or limited.
+            </p>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={withoutMiddleware}
+                onChange={(e) => setWithoutMiddleware(e.target.checked)}
+                aria-label="Rerun without middleware"
+              />
+              Rerun without middleware
+            </label>
+          </div>
         )}
 
         <DialogFooter>

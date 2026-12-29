@@ -124,6 +124,9 @@ SENSITIVE_ATTR_KEYS: frozenset[str] = frozenset(
         "agent.input",
         "agent.output",
         "agent.system_prompt",
+        # The layout of a multimodal input (1.115.0, ``trace._input_parts``):
+        # its text parts verbatim, and the paths and URLs its media came from.
+        "agent.input.parts",
         "fastaiagent.agent.input",
         "fastaiagent.agent.output",
         # Tool invocation payloads.

@@ -158,6 +158,31 @@ describe("ReplayForkDialog tool plan", () => {
     expect(screen.getByText(/has no implementation of this tool/)).toBeInTheDocument();
   });
 
+  it("disables Live for a same-name tool that is not the recorded one, and says why", async () => {
+    const user = userEvent.setup();
+    stubApi();
+    renderWithProviders(
+      <ReplayForkDialog
+        traceId="t1"
+        step={STEP}
+        open
+        onOpenChange={() => {}}
+        onRerunComplete={vi.fn()}
+        tools={[
+          tool("lookup_order", {
+            live_available: false,
+            live_unavailable_reason: "a different tool named 'lookup_order' is registered",
+          }),
+        ]}
+      />
+    );
+    await user.click(screen.getByRole("tab", { name: "Tools" }));
+    expect(screen.getByRole("button", { name: "Live lookup_order" })).toBeDisabled();
+    expect(
+      screen.getByText(/Not the recorded tool: a different tool named 'lookup_order'/)
+    ).toBeInTheDocument();
+  });
+
   it("sends on_miss only in recorded mode", async () => {
     const user = userEvent.setup();
     const patches = stubApi();
@@ -181,5 +206,49 @@ describe("ReplayForkDialog tool plan", () => {
       allow_tools: [],
     });
     expect(patches[0]).not.toHaveProperty("tool_overrides");
+  });
+});
+
+describe("ReplayForkDialog middleware (1.115.0)", () => {
+  function renderWith(middleware: { recorded: string[]; supplied: boolean }) {
+    const done = vi.fn();
+    renderWithProviders(
+      <ReplayForkDialog
+        traceId="t1"
+        step={STEP}
+        open
+        onOpenChange={() => {}}
+        onRerunComplete={done}
+        middleware={middleware}
+      />
+    );
+    return done;
+  }
+
+  it("asks, and sends without_middleware only when ticked", async () => {
+    const user = userEvent.setup();
+    const patches = stubApi();
+    const done = renderWith({ recorded: ["redact_pii"], supplied: false });
+
+    expect(screen.getByTestId("fork-middleware")).toHaveTextContent("redact_pii");
+    await user.click(screen.getByLabelText("Rerun without middleware"));
+    await user.click(screen.getByRole("button", { name: /Rerun with modifications/ }));
+    await waitFor(() => expect(done).toHaveBeenCalled());
+    expect(patches[0]).toMatchObject({ without_middleware: true });
+  });
+
+  it("does not send it unticked", async () => {
+    const user = userEvent.setup();
+    const patches = stubApi();
+    const done = renderWith({ recorded: ["redact_pii"], supplied: false });
+    await user.click(screen.getByRole("button", { name: /Rerun with modifications/ }));
+    await waitFor(() => expect(done).toHaveBeenCalled());
+    expect(patches[0]).not.toHaveProperty("without_middleware");
+  });
+
+  it("does not ask when the registered agent supplies the middleware", () => {
+    stubApi();
+    renderWith({ recorded: ["redact_pii"], supplied: true });
+    expect(screen.queryByTestId("fork-middleware")).not.toBeInTheDocument();
   });
 });

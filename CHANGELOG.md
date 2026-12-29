@@ -7,6 +7,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.115.0] - 2026-12-29 — Agent Replay reruns the agent that ran
+
+An audit of Agent Replay on real models (gpt-5.4-mini and claude-haiku-5-5) found nine places
+where a rerun did not run the agent the trace recorded, or a comparison missed a change. Some
+reruns that used to return a misleading result now stop with a `ReplayError` that names the fix.
+Agent runs are unaffected; this is replay, the traces it reads, and where kept attachment bytes
+live.
+
+### Changed — a rerun may now refuse
+
+- **A run that had middleware is refused unless you pass the middleware.** A trace records
+  middleware names, not the objects, and a rerun dropped them: a `RedactPII` agent's rerun sent the
+  raw email and phone number to the provider, and `ToolBudget(max_calls=1)` let the tool run twice.
+  Pass it with `forked.with_middleware(agent.middleware)`, or `with_middleware([])` to rerun without
+  it on purpose; CLI `fastaiagent replay fork --without-middleware`. In the Local UI a
+  `ui --agent` runner with the trace's agent name supplies its own middleware; otherwise the fork
+  dialog asks you to tick "Rerun without middleware".
+- **A streamed run recorded before 1.115.0 is refused.** `stream()` / `astream()` did not record
+  the agent's setup, so its rerun ran on a default model with no prompt, tools or guardrails, and
+  recorded mode reported a match. Every `fastaiagent agent serve` `/run/stream` request made such a
+  trace. Streamed runs now record the same setup as `run()`; run the agent again and replay the new
+  trace.
+- **A multimodal input is rebuilt, or the rerun is refused.** An unmodified rerun of an image run
+  sent the model a text marker (`[image:image/png:780b]`) instead of the image, and a CSV `File`
+  part was not recorded at all. The run's root now records the input's parts (`agent.input.parts`)
+  with a sha256 for each file, and a rerun rebuilds each from your
+  `fastaiagent.trace.set_attachment_resolver(fn)`, the file it was read from (`Image.from_file`
+  now keeps `source_path`), the copy kept with `FASTAIAGENT_TRACE_FULL_IMAGES=1`, or its URL —
+  each checked against the sha256. When none has the bytes it refuses; pass the input with
+  `modify_input([...])`. Runs with media recorded before 1.115.0 refuse the same way: they kept
+  only a text summary.
+- **A tool allowed to run live is the agent's own tool.** It was looked up by name in the process
+  registry, so with two tools of one name the rerun ran the other one and reported it `live` (a
+  carrier agent backed by DHL answered "shipped via FedEx"). Now the Local UI uses the matching
+  `ui --agent` runner's own tools, and elsewhere a registry tool runs only if its description and
+  parameters match the recorded tool; a different one is blocked with the reason (pass the right
+  one with `with_tool_override`). The fork dialog's live option follows the same rule: it offered a
+  runner's `register=False` tool that the rerun could not find.
+- **The `RunContext` check runs in every mode.** Recorded mode with `on_miss="error"` skipped it, and
+  an allowed tool that needs a context failed mid-run with "missing 1 required positional argument".
+- **`ReplayResult.steps_executed` counts the spans the rerun wrote** (0 with tracing off). It was
+  the original's step count minus the fork step.
+- **Kept attachment bytes are files, one per content.** With `FASTAIAGENT_TRACE_FULL_IMAGES=1` the
+  original is written once to `attachments/<sha256>` beside `local.db` (mode 0600) instead of a
+  BLOB in every row: ten runs of one 17 MB image grew `local.db` by 192 MB. Rows written before
+  keep their BLOB and still read. Read either with `AttachmentRecord.original_bytes()`;
+  `full_data` is `None` on new rows.
+
+### Fixed
+
+- **Recorded mode served a tool's own model call as the agent's turn.** When a tool that calls a
+  model (a sub-agent used as a tool) did not run in the rerun — blocked, the default, or stubbed —
+  the agent got the sub-agent's recorded answer as its own. Each tool's model calls now have their
+  own recorded queue, and the `error`-policy preflight reads only the agent's own turns.
+- **`compare()` missed a changed tool argument.** A prompt fix that turned `{"order_id": "1042"}`
+  into `{"order_id": "ORD-1042"}` with the same final answer reported no divergence. Tool-calling
+  turns are compared by tool name and arguments, ignoring the per-run call ids, and an argument
+  change is a tool diff. `ToolDiff.original_arguments` / `.new_arguments` are new, and the Local
+  UI's diff shows them.
+- **The docs said the fork step chose where the rerun started and where `compare()` began.** It is
+  a label on the rerun and on `save_as_test`; the rerun runs from the top and the comparison covers
+  the whole run. Docs and the fork dialog now say so.
+- **Pruning left attachments behind.** `TraceStore.prune_acked` deleted spans but not their
+  attachment rows; it now deletes those (an hour's grace for runs in progress) and kept copies no
+  row uses. `fastaiagent traces purge --attachments` deletes the purged rows' kept copies at once.
+
+### Added
+
+- `ForkedReplay.with_middleware()`; `fastaiagent.trace.set_attachment_resolver()` and
+  `AttachmentRef`; `Image.source_path`; `fastaiagent replay fork --without-middleware`.
+- The `agent.input.parts` span attribute, gated like other payloads (not exported with
+  `FASTAIAGENT_TRACE_PAYLOADS=0`). No wire change.
+- `tests/e2e/test_replay_audit_live.py`: each fix driven on gpt-5.4-mini and, where the provider
+  matters, claude-haiku-5-5, including a real `fastaiagent ui start --agent` server.
+
 ## [1.114.0] - 2026-12-21 — Repeated runs compared fairly, and a person's labels to check the judge
 
 Running one unchanged agent twice (6 questions, 5 repeats) was reported as "3 regressed, 1

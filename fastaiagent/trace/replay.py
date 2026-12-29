@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -61,7 +62,11 @@ def _require_agent_root(trace: TraceData) -> None:
     reported success.
     """
     roots = [s for s in trace.spans if not s.parent_span_id] or trace.spans[:1]
-    if not roots or any(s.name.startswith("agent.") for s in roots):
+    if not roots:
+        return
+    agent_root = next((s for s in roots if s.name.startswith("agent.")), None)
+    if agent_root is not None:
+        _require_blueprint(trace, agent_root)
         return
     raise ReplayError(
         f"Trace {trace.trace_id} is a {roots[0].name!r} run, not a standalone agent run. "
@@ -70,6 +75,92 @@ def _require_agent_root(trace: TraceData) -> None:
         "or Chain.aresume(...). The trace can still be read with summary(), "
         "step_through() and inspect()."
     )
+
+
+def _require_blueprint(trace: TraceData, root: SpanData) -> None:
+    """Refuse an agent root that does not record the agent it ran (1.115.0).
+
+    A rerun rebuilds the agent from ``agent.llm.config``, ``agent.system_prompt``
+    and ``agent.tools``. A root without ``agent.llm.config`` (every ``stream()``
+    run before 1.115.0) rebuilt a default agent instead: another model, no
+    prompt, no tools. Its answer said it could not help, and a recorded rerun of
+    it still reported a match.
+    """
+    if (root.attributes or {}).get("agent.llm.config"):
+        return
+    if (root.attributes or {}).get("agent.streamed"):
+        why = (
+            "it is a streamed run (stream()/astream()) recorded before 1.115.0, which "
+            "did not record the agent's model, prompt or tools"
+        )
+    else:
+        why = "its root span does not record the agent's model, prompt or tools"
+    raise ReplayError(
+        f"Trace {trace.trace_id} cannot be replayed: {why}, so a rerun would run a "
+        "different agent and could not tell you anything about this one. Run the agent "
+        "once on 1.115.0 or later and replay that trace. The trace can still be read "
+        "with summary(), step_through() and inspect()."
+    )
+
+
+def recorded_middleware(trace: TraceData) -> list[str]:
+    """The user middleware an agent run had, by name, from its root span (1.115.0).
+
+    ``deferred_tools`` is left out: the agent adds it for itself when a tool is
+    deferred, and a rerun's rebuilt agent does the same.
+    """
+    root = next((s for s in trace.spans if not s.parent_span_id), None)
+    raw = (root.attributes or {}).get("fastaiagent.middleware") if root is not None else None
+    names = _loads_if_json(raw)
+    if not isinstance(names, (list, tuple)):
+        return []
+    return [str(n) for n in names if str(n) != "deferred_tools"]
+
+
+def _same_tool(tool: Any, spec: dict[str, Any]) -> bool:
+    """Whether ``tool`` presents the model the description and parameters recorded."""
+    try:
+        live = tool.to_dict()
+    except Exception:
+        return False
+    return all(
+        _canonical(live.get(k)) == _canonical(spec.get(k)) for k in ("description", "parameters")
+    )
+
+
+def _live_function(
+    name: str, spec: dict[str, Any], agent_tools: dict[str, Any] | None
+) -> tuple[Any | None, str | None]:
+    """The function a rerun runs for an allowed tool (1.115.0).
+
+    ``(tool, None)`` to run it; ``(None, reason)`` when this process has a tool of
+    that name that is not the recorded one; ``(None, None)`` when it has none.
+
+    ``agent_tools`` are the tools of the agent that ran (the Local UI passes its
+    registered agent of the same name): its own tool is used. Otherwise the
+    process-wide registry is asked, which keeps the last tool registered under a
+    name. Two agents in one process with a ``lookup_order`` each got the last
+    one's; now a registered tool whose description or parameters differ from the
+    recorded one is not run.
+    """
+    from fastaiagent.tool.function import FunctionTool
+    from fastaiagent.tool.registry import ToolRegistry
+
+    if agent_tools is not None:
+        own = agent_tools.get(name)
+        if isinstance(own, FunctionTool) and own.fn is not None:
+            return own, None
+        return None, None
+    registered = ToolRegistry.get(name)
+    if not (isinstance(registered, FunctionTool) and registered.fn is not None):
+        return None, None
+    if not _same_tool(registered, spec):
+        return None, (
+            f"a different tool named {name!r} is registered in this process (its description "
+            "or parameters differ from the recorded tool); pass the right one with "
+            "with_tool_override"
+        )
+    return registered, None
 
 
 def _coerce_replay_class(value: Any) -> str:
@@ -268,11 +359,46 @@ def _recorded_response_from_span(span: SpanData) -> Any | None:
     )
 
 
+def _loads_if_json(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return value
+
+
+def _canonical(value: Any) -> str:
+    """One string per value, so ``{"a": 1, "b": 2}`` and ``'{"b":2,"a":1}'`` agree."""
+    return json.dumps(_loads_if_json(value), sort_keys=True, default=str)
+
+
+def _called_tools(attrs: dict[str, Any]) -> list[tuple[str, str]]:
+    """The tool calls a model turn asked for, as ``(name, arguments)`` values.
+
+    Call ids are left out: a provider mints a new id for every call, so two runs
+    that asked for the very same calls never share one. The calls are sorted, so
+    their order within the turn does not matter, but asking twice is not asking
+    once.
+    """
+    parsed = _loads_if_json(attrs.get("gen_ai.response.tool_calls"))
+    if not isinstance(parsed, list):
+        return []
+    return sorted(
+        (str(c.get("name", "")), _canonical(c.get("arguments", {})))
+        for c in parsed
+        if isinstance(c, dict)
+    )
+
+
 def _first_divergence(original: list[ReplayStep], new: list[ReplayStep]) -> int | None:
     """Return the first step index where ``original`` and ``new`` differ.
 
-    "Differ" means: different span name OR different ``agent.output`` /
-    ``gen_ai.response.content`` attribute. Returns ``None`` when the two
+    "Differ" means: different span name, different ``agent.output`` /
+    ``gen_ai.response.content``, or (since 1.115.0) a model turn that asked for
+    different tool calls, compared by name and arguments. Before 1.115.0 a turn
+    that only called tools has no content, so two runs that called a tool with
+    different arguments compared as identical. Returns ``None`` when the two
     lists agree step-for-step up to the shorter length. When the lists
     are different lengths but the overlap matches, returns the index of
     the first missing-from-shorter step (i.e. ``min(len(original), len(new))``).
@@ -285,13 +411,12 @@ def _first_divergence(original: list[ReplayStep], new: list[ReplayStep]) -> int 
         b = new[i]
         if a.span_name != b.span_name:
             return i
-        a_out = (a.attributes or {}).get("agent.output") or (a.attributes or {}).get(
-            "gen_ai.response.content"
-        )
-        b_out = (b.attributes or {}).get("agent.output") or (b.attributes or {}).get(
-            "gen_ai.response.content"
-        )
+        a_attrs, b_attrs = a.attributes or {}, b.attributes or {}
+        a_out = a_attrs.get("agent.output") or a_attrs.get("gen_ai.response.content")
+        b_out = b_attrs.get("agent.output") or b_attrs.get("gen_ai.response.content")
         if a_out != b_out:
+            return i
+        if _called_tools(a_attrs) != _called_tools(b_attrs):
             return i
     if len(original) != len(new):
         return n
@@ -317,6 +442,11 @@ class ReplayResult(BaseModel):
     original_output: Any = None
     new_output: Any = None
     steps_executed: int = 0
+    """How many spans the rerun wrote to its own trace (0 with tracing off).
+
+    A rerun always runs from the top, whatever step it was forked at. Until
+    1.115.0 this was the number of original steps after the fork step, so a
+    fork at the last step reported 1 while the rerun ran them all."""
     trace_id: str | None = None
     # 1.89.0. All defaulted, so existing constructors keep working.
     tool_dispositions: dict[str, str] = Field(default_factory=dict)
@@ -420,6 +550,15 @@ class ToolDiff(BaseModel):
     new_result: Any = None
     disposition: str | None = None
     """What the rerun did with this tool: ``blocked``, ``stub``, ``live``…"""
+    # 1.115.0, additive.
+    original_arguments: Any = None
+    """The arguments the original run called the tool with, parsed from JSON."""
+    new_arguments: Any = None
+    """The arguments the rerun called it with. A change counts as a diff."""
+
+
+def _tool_args(step: ReplayStep) -> Any:
+    return _loads_if_json((step.attributes or {}).get("tool.args"))
 
 
 def _tool_result(step: ReplayStep) -> Any:
@@ -487,7 +626,7 @@ class ComparisonResult(BaseModel):
     """``(original_index, new_index)`` pairs, in order; ``None`` where one side
     ran fewer turns."""
     tool_diffs: list[ToolDiff] = Field(default_factory=list)
-    """Aligned tool calls whose status or result differ. Kept apart from
+    """Aligned tool calls whose arguments, status or result differ. Kept apart from
     ``diverged_at`` so a recorded rerun with a blocked tool still reports the
     model's answers as identical."""
     tools_diverged_at: int | None = None
@@ -519,6 +658,11 @@ class ForkedReplay:
         self._surface: str = "python"
         self._source_store: TraceStore | None = None
         self._context: Any = None
+        # 1.115.0: the tools of the agent that ran, by name, when the caller has
+        # it (the Local UI's registered agent of the same name). See _live_function.
+        self._agent_tools: dict[str, Any] | None = None
+        # 1.115.0: None = not given (refused when the original had middleware).
+        self._middleware: list[Any] | None = None
 
     def with_context(self, context: Any) -> ForkedReplay:
         """The ``RunContext`` the rerun passes to ``agent.arun(context=...)``.
@@ -604,6 +748,42 @@ class ForkedReplay:
         """
         self._modifications["tools"] = tools
         return self
+
+    def with_middleware(self, middleware: Sequence[Any]) -> ForkedReplay:
+        """The middleware the rerun's agent runs with (1.115.0).
+
+        A trace records which middleware a run had (``fastaiagent.middleware``),
+        not the objects: their settings and code are not in it. Until 1.115.0 a
+        rerun silently ran without them, so a ``RedactPII`` run's rerun sent the
+        raw text it had redacted to the provider, and a ``ToolBudget`` was not
+        enforced. Now a rerun of a run that had middleware refuses unless you
+        pass it here::
+
+            replay.fork_at(0).with_middleware([RedactPII(), ToolBudget(max_calls=3)])
+
+        Pass ``[]`` to rerun without middleware on purpose. The rerun's own trace
+        records what it ran with, and a change from the original is listed in
+        ``fastaiagent.replay.modifications`` as ``middleware``.
+        """
+        self._middleware = list(middleware)
+        return self
+
+    def _recorded_middleware(self) -> list[str]:
+        return recorded_middleware(self._trace)
+
+    def _require_middleware(self) -> None:
+        recorded = self._recorded_middleware()
+        if not recorded or self._middleware is not None:
+            return
+        raise ReplayError(
+            f"Replay of trace {self._trace.trace_id}: the original run had middleware "
+            f"{recorded}. A trace records its names, not the middleware itself, so a rerun "
+            "without it would not be the same agent: what a RedactPII removed would reach "
+            "the model, and limits like ToolBudget would not hold. Pass it with "
+            ".with_middleware([...]), or .with_middleware([]) to rerun without it on purpose "
+            "(CLI: --without-middleware). The Local UI uses the middleware of the agent it was "
+            "started with (fastaiagent ui --agent), and otherwise offers the same choice."
+        )
 
     def with_tool_override(self, name: str, tool: Any) -> ForkedReplay:
         """Replace a single tool by name; other tools keep their original
@@ -771,22 +951,26 @@ class ForkedReplay:
                 f"Trace {self._trace.trace_id} has no spans — cannot reconstruct agent."
             )
         _require_agent_root(self._trace)
+        self._require_middleware()
 
         agent_dict = self._build_agent_dict(root)
         self._apply_agent_modifications(agent_dict)
 
+        from fastaiagent.multimodal.file import File as _MMFile
         from fastaiagent.multimodal.image import Image as _MMImage
         from fastaiagent.multimodal.pdf import PDF as _MMPDF
 
-        original_input = self._extract_original_input(root)
-        new_input = self._modifications.get("input", original_input)
+        if "input" in self._modifications:
+            new_input = self._modifications["input"]
+        else:
+            new_input = self._extract_original_input(root)
 
         # Accept the same input shapes as ``Agent.run``. Plain strings,
-        # ``Image``, ``PDF``, and lists of ContentPart are passed through
-        # unchanged. Legacy dict form is flattened.
+        # ``Image``, ``PDF``, ``File``, and lists of ContentPart are passed
+        # through unchanged. Legacy dict form is flattened.
         if isinstance(new_input, dict):
             new_input = new_input.get("input") or json.dumps(new_input, default=str)
-        elif isinstance(new_input, (_MMImage, _MMPDF, list)):
+        elif isinstance(new_input, (_MMImage, _MMPDF, _MMFile, list)):
             pass  # Multimodal-ready — Agent.arun accepts these directly.
         elif not isinstance(new_input, str):
             new_input = str(new_input)
@@ -849,7 +1033,7 @@ class ForkedReplay:
         return ReplayResult(
             original_output=root_output,
             new_output=new_result.output,
-            steps_executed=len(self._steps) - self._fork_point,
+            steps_executed=self._spans_written(new_result.trace_id),
             trace_id=new_result.trace_id,
             tool_dispositions=dispositions,
             blocked_tool_calls=blocked_calls,
@@ -858,6 +1042,20 @@ class ForkedReplay:
             exported=exported,
             trace_db_path=self._trace_db,
         )
+
+    def _spans_written(self, trace_id: str | None) -> int:
+        """How many spans the rerun wrote to the store it writes to (0 if none)."""
+        if not trace_id:
+            return 0
+        own = TraceStore(db_path=self._trace_db) if self._trace_db else None
+        store = own or TraceStore.default()
+        try:
+            return len(store.get_trace(trace_id).spans)
+        except Exception:  # tracing off, or the trace went elsewhere
+            return 0
+        finally:
+            if own is not None:
+                own.close()
 
     async def _arun_in_scope(
         self, agent_dict: dict[str, Any], tools: list[Any], new_input: Any
@@ -877,6 +1075,11 @@ class ForkedReplay:
                 f"Failed to reconstruct agent from trace {self._trace.trace_id}: {e}"
             ) from e
         agent.tools = tools
+        if self._middleware is not None:
+            agent.middleware = list(self._middleware)
+        # Rebuilt now the tools and middleware are in: from_dict built it with
+        # neither, so a deferred tool was offered up front.
+        agent._mw_pipeline = agent._make_pipeline()
 
         # Determinism mode plumbing — see ForkedReplay.with_determinism.
         if self._determinism == "deterministic":
@@ -921,8 +1124,9 @@ class ForkedReplay:
                     f"FASTAIAGENT_TRACE_PAYLOADS=1 (the default) on the original run."
                 )
             # 1.89.0: a guardrail's own model call (an llm_judge, say) is served
-            # from the guardrail recordings, never from the agent's turns. See
-            # fastaiagent.trace._replay_roles.
+            # from the guardrail recordings, never from the agent's turns; and
+            # since 1.115.0 a tool's (a sub-agent it runs) from that tool's own.
+            # See fastaiagent.trace._replay_roles.
             responses: Any
             decisions: Any
             if _roles.role_tracking_available():
@@ -934,10 +1138,11 @@ class ForkedReplay:
                 )
             else:
                 _log.warning(
-                    "Replay of trace %s: tracing is off, so a guardrail's model call cannot "
-                    "be told from the agent's. Recorded responses are served from one shared "
-                    "queue, and a guardrail that is not in the original trace takes an "
-                    "agent turn.",
+                    "Replay of trace %s: tracing is off, so a guardrail's or a tool's model "
+                    "call cannot be told from the agent's. Recorded responses are served from "
+                    "one shared queue: a guardrail that is not in the original trace takes an "
+                    "agent turn, and so does a sub-agent's recorded turn when its tool is "
+                    "blocked or stubbed.",
                     self._trace.trace_id,
                 )
                 responses = list(recorded_queue)
@@ -970,7 +1175,6 @@ class ForkedReplay:
         """
         from fastaiagent.tool.base import Tool
         from fastaiagent.tool.function import FunctionTool
-        from fastaiagent.tool.registry import ToolRegistry
 
         if "tools" in self._modifications:
             replacement = list(self._modifications["tools"])
@@ -1014,10 +1218,12 @@ class ForkedReplay:
             if not (allowed or self._tool_policy == "live"):
                 block(spec, "a rerun runs only tools you supply")
                 continue
-            registered = ToolRegistry.get(name)
-            if isinstance(registered, FunctionTool) and registered.fn is not None:
-                tools.append(registered)
+            live, reason = _live_function(name, spec, self._agent_tools)
+            if live is not None:
+                tools.append(live)
                 dispositions[name] = "live"
+            elif reason is not None:
+                block(spec, reason)
             else:
                 tools.append(
                     FunctionTool(
@@ -1039,9 +1245,16 @@ class ForkedReplay:
 
     def _preflight_recorded_tools(self, dispositions: dict[str, str]) -> None:
         """Policy ``error`` in recorded mode: refuse before anything runs when the
-        recorded model turns call a tool the rerun was not given."""
+        recorded model turns call a tool the rerun was not given.
+
+        Only the agent's own turns count (1.115.0). A sub-agent inside a tool
+        calls its own tools, which are the tool's business: they are not in this
+        agent's tool plan, and reading them here demanded tools no agent in the
+        rerun could be given.
+        """
         called: set[str] = set()
-        for response in self._all_llm_responses():
+        own = _roles.split_by_role(self._trace.spans, _recorded_response_from_span)[_roles.AGENT]
+        for response in own:
             for call in getattr(response, "tool_calls", None) or []:
                 name = getattr(call, "name", None) or (
                     call.get("name") if isinstance(call, dict) else None
@@ -1067,6 +1280,11 @@ class ForkedReplay:
             kinds.append("tool_overrides")
         if self._stub_names:
             kinds.append("tool_stubs")
+        if self._middleware is not None:
+            from fastaiagent.agent.middleware import _MiddlewarePipeline
+
+            if _MiddlewarePipeline(self._middleware)._keys != self._recorded_middleware():
+                kinds.append("middleware")
         return kinds
 
     def _preflight_context(self, tools: list[Any], dispositions: dict[str, str]) -> None:
@@ -1075,11 +1293,14 @@ class ForkedReplay:
         Without one, each call to such a tool failed with "missing 1 required
         positional argument: 'ctx'", the model read the error and answered
         anyway, and the rerun reported success (1.95.0).
+
+        It runs in every mode. Recorded mode serves the model's turns, never a
+        tool's result: the tools still run. Until 1.115.0 recorded mode with
+        ``on_miss="error"`` skipped this check, so a context tool failed on every
+        call and a recorded rerun still reported the original answer.
         """
         if self._context is not None:
             return
-        if self._determinism == "recorded" and self._on_miss != "live":
-            return  # every tool result is served from the recording
         needs = sorted(
             getattr(t, "name", "?")
             for t in tools
@@ -1255,7 +1476,15 @@ class ForkedReplay:
                 continue
             a_status, b_status = (_tool_status(a) if a else None), (_tool_status(b) if b else None)
             a_res, b_res = (_tool_result(a) if a else None), (_tool_result(b) if b else None)
-            if a_status != b_status or a_res != b_res or a is None or b is None:
+            a_args, b_args = (_tool_args(a) if a else None), (_tool_args(b) if b else None)
+            if (
+                a is None
+                or b is None
+                or a.span_name != b.span_name
+                or a_status != b_status
+                or a_res != b_res
+                or _canonical(a_args) != _canonical(b_args)
+            ):
                 tool_diffs.append(
                     ToolDiff(
                         original_step=o,
@@ -1268,6 +1497,8 @@ class ForkedReplay:
                         disposition=(b.attributes or {}).get("fastaiagent.replay.tool_disposition")
                         if b
                         else None,
+                        original_arguments=a_args,
+                        new_arguments=b_args,
                     )
                 )
         aligned_orig = {o for o, _ in aligned if o is not None}
@@ -1331,9 +1562,46 @@ class ForkedReplay:
             if isinstance(cfg, dict):
                 cfg.update(self._modifications["config"])
 
-    def _extract_original_input(self, root: SpanData) -> str:
-        raw = (root.attributes or {}).get("agent.input", "")
+    def _extract_original_input(self, root: SpanData) -> Any:
+        """The input the original run was given.
+
+        A multimodal input is rebuilt from its recorded layout (1.115.0), bytes
+        and all; see ``fastaiagent.trace._input_parts``. Until then a rerun sent
+        the text summary (``"[image:image/png:780b]"``) and the model answered
+        that it could see no image. A multimodal run recorded before 1.115.0 has
+        no layout and is refused unless the input is replaced with
+        ``modify_input``. Only called when it is not.
+        """
+        from fastaiagent.trace import _input_parts
+
+        attrs = root.attributes or {}
+        layout = _input_parts.recorded_layout(attrs)
+        if layout is not None:
+            return _input_parts.rebuild_input(
+                layout, trace_id=self._trace.trace_id, attachments_dirs=self._attachment_dirs()
+            )
+        if _input_parts.had_media_without_layout(attrs):
+            raise ReplayError(
+                f"Trace {self._trace.trace_id} had an image, PDF or file in its input and was "
+                "recorded before 1.115.0, which kept only a text summary of it, so a rerun "
+                "would send the model that summary instead. Pass the input with "
+                "modify_input([...]) to rerun it."
+            )
+        raw = attrs.get("agent.input", "")
         return raw if isinstance(raw, str) else json.dumps(raw, default=str)
+
+    def _attachment_dirs(self) -> list[Path]:
+        """Where kept copies may be: beside the trace's store, then the default one."""
+        from fastaiagent.trace.attachments import attachments_dir
+
+        dirs: list[Path] = []
+        for store in (self._source_store, TraceStore.default()):
+            if store is None:
+                continue
+            folder = attachments_dir(store._db)
+            if folder is not None and folder not in dirs:
+                dirs.append(folder)
+        return dirs
 
 
 class Replay:

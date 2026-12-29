@@ -195,7 +195,14 @@ def build_export_payload(
             "created_at": att.get("created_at"),
         }
         if include_attachments:
-            blob = att.get("full_data") or att.get("thumbnail") or b""
+            from fastaiagent.trace.attachments import _content_path
+
+            # The original: the row's BLOB (before 1.115.0), else the kept copy.
+            blob = att.get("full_data")
+            kept = _content_path(db, payload["metadata"] or {}) if blob is None else None
+            if kept is not None:
+                blob = Path(kept).read_bytes()
+            blob = blob or att.get("thumbnail") or b""
             payload["included"] = True
             payload["attachment_data"] = base64.b64encode(blob).decode("ascii")
         else:

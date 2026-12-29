@@ -1433,7 +1433,7 @@ class Agent:
         as orphan ``llm.*`` roots and the result carried no ``trace_id``.
         """
         from fastaiagent.trace.otel import get_tracer
-        from fastaiagent.trace.span import set_metadata_attributes, trace_id_of
+        from fastaiagent.trace.span import set_metadata_attributes
 
         tracer = get_tracer()
         with tracer.start_as_current_span(f"agent.{self.name}") as span:
@@ -1458,72 +1458,7 @@ class Agent:
                 auto_register_async(self)
             except Exception:
                 pass
-            # Span attributes must be primitives — coerce multimodal input
-            # to a readable text summary.
-            normalized_input_parts: list[ContentPart] = (
-                [input] if isinstance(input, str) else normalize_input(input)
-            )
-            # ``agent.input`` is captured to local.db unconditionally so the
-            # local UI and Replay always have full fidelity. Payload privacy is
-            # enforced at the *export* boundary (security_audit_2 N3, egress
-            # model): see ``export_payloads_enabled()`` and the plane/OTel
-            # exporters, which strip payload attributes when the operator opts
-            # out via ``FASTAIAGENT_TRACE_PAYLOADS=0``.
-            input_text = (
-                input if isinstance(input, str) else _input_summary_text(normalized_input_parts)
-            )
-            span.set_attribute("agent.input", input_text)
-
-            # Persist multimodal attachments (Image/PDF) to the
-            # ``trace_attachments`` table so the UI / Replay can fetch
-            # thumbnails and (optionally) the original bytes.
-            try:
-                from fastaiagent.multimodal.image import Image as _MMImage
-                from fastaiagent.multimodal.pdf import PDF as _MMPDF
-
-                if any(isinstance(p, (_MMImage, _MMPDF)) for p in normalized_input_parts):
-                    from fastaiagent.trace.attachments import save_parts_for_span
-                    from fastaiagent.trace.storage import TraceStore
-
-                    span_ctx = span.get_span_context()
-                    saved = save_parts_for_span(
-                        db=TraceStore.default()._db,
-                        trace_id=trace_id_of(span_ctx),
-                        span_id=format(span_ctx.span_id, "016x"),
-                        parts=normalized_input_parts,
-                        role="input",
-                    )
-                    if saved:
-                        span.set_attribute(
-                            "fastaiagent.input.attachment_ids",
-                            json.dumps([r.attachment_id for r in saved]),
-                        )
-                        span.set_attribute("fastaiagent.input.media_count", len(saved))
-            except Exception:
-                # Trace persistence must never fail the agent run.
-                logger.debug("Failed to persist input attachments", exc_info=True)
-
-            # Reconstruction metadata for ForkedReplay.arerun (always captured —
-            # structural, not payload).
-            span.set_attribute("agent.config", json.dumps(self.config.model_dump()))
-            span.set_attribute("agent.tools", json.dumps([t.to_dict() for t in self.tools]))
-            span.set_attribute(
-                "agent.guardrails", json.dumps([g.to_dict() for g in self.guardrails])
-            )
-            span.set_attribute("agent.llm.provider", self.llm.provider)
-            span.set_attribute("agent.llm.model", self.llm.model)
-            span.set_attribute("agent.llm.config", json.dumps(self.llm.to_dict()))
-
-            # Resolved system prompt — captured locally unconditionally so Replay
-            # can reconstruct the run; stripped at export when payloads are off.
-            try:
-                resolved_prompt = self._resolve_system_prompt(context)
-                if resolved_prompt:
-                    span.set_attribute("agent.system_prompt", resolved_prompt)
-            except Exception:
-                # Callable system_prompt that needs context — best-effort only.
-                logger.debug("Failed to resolve system prompt for trace", exc_info=True)
-
+            self._stamp_run_root(span, input, context)
             self._stamp_agent_id(span)
             try:
                 yield span
@@ -1531,6 +1466,106 @@ class Agent:
                 # A first run registers on a background thread; its id is known
                 # by the end of the run, if not at the start.
                 self._stamp_agent_id(span)
+
+    def _stamp_run_root(
+        self, span: Any, input: AgentInput, context: RunContext[Any] | None
+    ) -> None:
+        """Stamp a run's input and the agent's blueprint on its root span.
+
+        The blueprint is what :meth:`ForkedReplay.arerun` rebuilds the agent
+        from. Shared by :meth:`_open_run_span` and :meth:`astream`: until
+        1.115.0 a streamed root carried only ``agent.input``, so its replay
+        rebuilt a default agent (another model, no prompt, no tools) and still
+        reported a match.
+        """
+        from fastaiagent.trace.span import trace_id_of
+
+        # Span attributes must be primitives — coerce multimodal input
+        # to a readable text summary.
+        normalized_input_parts: list[ContentPart] = (
+            [input] if isinstance(input, str) else normalize_input(input)
+        )
+        # ``agent.input`` is captured to local.db unconditionally so the
+        # local UI and Replay always have full fidelity. Payload privacy is
+        # enforced at the *export* boundary (security_audit_2 N3, egress
+        # model): see ``export_payloads_enabled()`` and the plane/OTel
+        # exporters, which strip payload attributes when the operator opts
+        # out via ``FASTAIAGENT_TRACE_PAYLOADS=0``.
+        input_text = (
+            input if isinstance(input, str) else _input_summary_text(normalized_input_parts)
+        )
+        span.set_attribute("agent.input", input_text)
+
+        # The input's layout (1.115.0): every part in order, text verbatim,
+        # media by fingerprint and origin, so a replay can rebuild the input
+        # instead of sending the text summary above. Not for a plain string,
+        # which ``agent.input`` already holds exactly.
+        layout: list[dict[str, Any]] | None = None
+        if not isinstance(input, str):
+            try:
+                from fastaiagent.trace._input_parts import input_layout
+
+                layout = input_layout(normalized_input_parts)
+            except Exception:
+                logger.debug("Failed to record the input layout", exc_info=True)
+
+        # Persist multimodal attachments (Image/PDF/File) to the
+        # ``trace_attachments`` table so the UI / Replay can fetch
+        # thumbnails and (optionally) the original bytes.
+        try:
+            from fastaiagent.multimodal.file import File as _MMFile
+            from fastaiagent.multimodal.image import Image as _MMImage
+            from fastaiagent.multimodal.pdf import PDF as _MMPDF
+
+            if any(isinstance(p, (_MMImage, _MMPDF, _MMFile)) for p in normalized_input_parts):
+                from fastaiagent.trace.attachments import save_parts_for_span
+                from fastaiagent.trace.storage import TraceStore
+
+                span_ctx = span.get_span_context()
+                saved = save_parts_for_span(
+                    db=TraceStore.default()._db,
+                    trace_id=trace_id_of(span_ctx),
+                    span_id=format(span_ctx.span_id, "016x"),
+                    parts=normalized_input_parts,
+                    role="input",
+                    sha256={i: e["sha256"] for i, e in enumerate(layout or []) if e.get("sha256")},
+                )
+                if saved:
+                    span.set_attribute(
+                        "fastaiagent.input.attachment_ids",
+                        json.dumps([r.attachment_id for r in saved]),
+                    )
+                    span.set_attribute("fastaiagent.input.media_count", len(saved))
+                    for r in saved:
+                        index = r.metadata.get("part_index")
+                        if layout is not None and isinstance(index, int) and index < len(layout):
+                            layout[index]["attachment_id"] = r.attachment_id
+        except Exception:
+            # Trace persistence must never fail the agent run.
+            logger.debug("Failed to persist input attachments", exc_info=True)
+        if layout is not None:
+            from fastaiagent.trace._input_parts import PARTS_ATTR
+
+            span.set_attribute(PARTS_ATTR, json.dumps(layout))
+
+        # Reconstruction metadata for ForkedReplay.arerun (always captured —
+        # structural, not payload).
+        span.set_attribute("agent.config", json.dumps(self.config.model_dump()))
+        span.set_attribute("agent.tools", json.dumps([t.to_dict() for t in self.tools]))
+        span.set_attribute("agent.guardrails", json.dumps([g.to_dict() for g in self.guardrails]))
+        span.set_attribute("agent.llm.provider", self.llm.provider)
+        span.set_attribute("agent.llm.model", self.llm.model)
+        span.set_attribute("agent.llm.config", json.dumps(self.llm.to_dict()))
+
+        # Resolved system prompt — captured locally unconditionally so Replay
+        # can reconstruct the run; stripped at export when payloads are off.
+        try:
+            resolved_prompt = self._resolve_system_prompt(context)
+            if resolved_prompt:
+                span.set_attribute("agent.system_prompt", resolved_prompt)
+        except Exception:
+            # Callable system_prompt that needs context — best-effort only.
+            logger.debug("Failed to resolve system prompt for trace", exc_info=True)
 
     def _stamp_agent_id(self, span: Any) -> None:
         """``agent.id`` — the plane's id for this agent — on its span (1.99.0).
@@ -1999,7 +2034,9 @@ class Agent:
             if span is not None:
                 span.set_attribute("agent.name", self.name)
                 span.set_attribute("fastaiagent.framework", "fastaiagent")
-                span.set_attribute("agent.input", input_text)
+                # The same input and blueprint ``arun`` stamps, so a streamed
+                # run replays as the agent that ran (1.115.0).
+                self._stamp_run_root(span, input, context)
                 span.set_attribute("agent.streamed", True)
                 if self._mw_pipeline:
                     span.set_attribute("fastaiagent.middleware", self._middleware_names())

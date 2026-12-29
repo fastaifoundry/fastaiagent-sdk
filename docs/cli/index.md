@@ -155,7 +155,7 @@ and the result reports `tool_dispositions` and `blocked_tool_calls`. See
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--step N` | `0` | Fork at this step. |
+| `--step N` | `0` | The step to label the rerun with (`fastaiagent.replay.fork_step`). The agent always reruns from the top. |
 | `--prompt TEXT` / `--input TEXT` | none | Modify the system prompt / the input. |
 | `--mode` | `live` | `live`, `recorded` or `deterministic`: how the model is called. |
 | `--on-miss` | `live` | `recorded` mode: `live` or `error` when the rerun asks for more model turns than were recorded. |
@@ -166,6 +166,9 @@ and the result reports `tool_dispositions` and `blocked_tool_calls`. See
 | `--rerun-db PATH` | the configured store | Write the rerun's trace to this `local.db` instead. |
 | `--export / --no-export` | `--no-export` | Export the rerun to the platform. A rerun is local-only by default. |
 | `--output PATH` | print | Write the result JSON here. |
+| `--without-middleware` | off | Rerun a run that had middleware without it. A trace records middleware names, not middleware, so the CLI refuses such a run otherwise; rerun it from Python with `with_middleware([...])` to keep it (1.115.0). |
+
+`steps_executed` in the result is the number of spans the rerun wrote (1.115.0).
 
 ## `fastaiagent eval`
 

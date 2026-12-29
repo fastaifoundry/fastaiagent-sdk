@@ -91,7 +91,7 @@ argument on a client always wins. See [SDK configuration](sdk-config.md).
 | `FASTAIAGENT_PDF_MODE` | `auto` | `auto` \| `text` \| `vision` \| `native` — how PDFs are sent to the model. |
 | `FASTAIAGENT_MAX_PDF_PAGES` | `20` | Page cap for vision-mode rendering. |
 | `FASTAIAGENT_MAX_IMAGE_SIZE_MB` | provider's own cap | Per-image ceiling. Unset means each provider's own limit applies (Anthropic 5 MB, OpenAI 20 MB, …); setting it overrides them all. |
-| `FASTAIAGENT_TRACE_FULL_IMAGES` | `0` | Store original image/PDF bytes in `local.db` alongside the 256-px thumbnail, so Replay can fork with the exact payload. Local only — see [Security Posture](../security.md#attachment-bytes). |
+| `FASTAIAGENT_TRACE_FULL_IMAGES` | `0` | Keep a copy of each input image, PDF and file alongside the 256-px thumbnail, so Replay can rerun with the exact payload. Since 1.115.0 the copy is a file in `<local.db dir>/attachments/`, one per fingerprint, not a BLOB in `local.db`. Local only — see [Security Posture](../security.md#attachment-bytes). |
 
 ## Network, TLS & SSRF
 

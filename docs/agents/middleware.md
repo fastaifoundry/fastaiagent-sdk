@@ -616,6 +616,13 @@ class CacheTool(AgentMiddleware):
 
 Middleware hooks are called inside the agent's root span. Custom spans created inside a middleware hook nest under it — see [Tracing](../tracing/index.md) for the `trace_context` helper.
 
+The root span records the run's middleware by name (`fastaiagent.middleware`),
+not the middleware itself. A [replay](../replay/index.md) of such a run cannot
+rebuild it, so since 1.115.0 the rerun is refused until you pass it with
+`forked.with_middleware([...])`, or `with_middleware([])` to rerun without it
+on purpose. Before, the rerun dropped it silently: a `RedactPII` run's rerun
+sent the raw text to the provider, and a `ToolBudget` was not enforced.
+
 ---
 
 ## Next Steps

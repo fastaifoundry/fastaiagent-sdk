@@ -1107,7 +1107,7 @@ def list_span_attachments(
                     "media_type": r.media_type,
                     "size_bytes": r.size_bytes,
                     "metadata": r.metadata,
-                    "has_full_data": r.full_data is not None,
+                    "has_full_data": r.has_original(),
                     "created_at": r.created_at,
                 }
                 for r in records
@@ -1150,13 +1150,14 @@ def get_span_attachment(
                 f"Attachment '{attachment_id}' not found on span '{span_id}'",
             )
         if full:
-            if record.full_data is None:
+            original = record.original_bytes()
+            if original is None:
                 raise HTTPException(
                     status.HTTP_404_NOT_FOUND,
                     "full_data not stored — set fastaiagent.config.trace_full_images = True "
                     "(or FASTAIAGENT_TRACE_FULL_IMAGES=1) before the run",
                 )
-            return Response(content=record.full_data, media_type=record.media_type)
+            return Response(content=original, media_type=record.media_type)
         if record.thumbnail is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no thumbnail for this attachment")
         return Response(content=record.thumbnail, media_type="image/jpeg")

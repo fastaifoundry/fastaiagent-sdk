@@ -66,6 +66,9 @@ class Image:
     media_type: str
     source_url: str | None = None
     detail: str = "auto"
+    #: The local file it was read from (``from_file``), as ``PDF`` and ``File``
+    #: already record. A replay reads the bytes back from it (1.115.0).
+    source_path: str | None = None
 
     def __post_init__(self) -> None:
         if self.media_type not in SUPPORTED_IMAGE_TYPES:
@@ -90,7 +93,7 @@ class Image:
         media_type = _sniff_media_type(data) or _guess_media_type_from_path(p)
         if media_type is None:
             raise UnsupportedFormatError(f"could not determine image media_type for {p}")
-        return cls(data=data, media_type=media_type, detail=detail)
+        return cls(data=data, media_type=media_type, detail=detail, source_path=str(p))
 
     @classmethod
     def from_url(cls, url: str, *, detail: str = "auto") -> Image:
@@ -129,13 +132,17 @@ class Image:
         return base64.b64encode(self.data).decode("ascii")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d: dict[str, Any] = {
             "type": "image",
             "data_base64": self.to_base64(),
             "media_type": self.media_type,
             "source_url": self.source_url,
             "detail": self.detail,
         }
+        # Only when set, so the common payload is byte-identical to pre-1.115.0.
+        if self.source_path is not None:
+            d["source_path"] = self.source_path
+        return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Image:
@@ -144,6 +151,7 @@ class Image:
             media_type=d["media_type"],
             source_url=d.get("source_url"),
             detail=d.get("detail", "auto"),
+            source_path=d.get("source_path"),  # absent before 1.115.0
         )
 
     # --- introspection ---

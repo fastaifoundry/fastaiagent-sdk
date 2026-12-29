@@ -852,6 +852,10 @@ class TraceStore:
         kept: this copy is the only one. Distinct from ``purge``, which deletes
         by trace scope. ``older_than_days`` restricts to rows older than the
         cutoff; ``project_id`` scopes to one project. Returns rows deleted.
+
+        A trace with no spans left loses its attachment rows too, and kept
+        copies no row refers to are deleted (1.115.0). Before, the attachments
+        of pruned traces stayed in ``local.db`` for good.
         """
         db = self._db
         clauses = ["synced = 1"]
@@ -873,6 +877,9 @@ class TraceStore:
         n = int(row["n"]) if row else 0
         if n:
             db.execute(f"DELETE FROM spans WHERE {where}", tuple(params))
+            from fastaiagent.trace.attachments import delete_orphaned_attachments
+
+            delete_orphaned_attachments(db)
         return n
 
     def close(self) -> None:

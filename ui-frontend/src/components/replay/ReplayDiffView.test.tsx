@@ -142,6 +142,35 @@ describe("ReplayDiffView", () => {
     expect(screen.getByText(/First tool call that changed/)).toBeInTheDocument();
   });
 
+  it("shows the arguments of a tool call whose arguments changed (1.115.0)", () => {
+    const withArgs: ComparisonResult = {
+      original_steps: original,
+      new_steps: original,
+      diverged_at: 1,
+      tools_diverged_at: 1,
+      tool_diffs: [
+        {
+          original_step: 1,
+          new_step: 1,
+          name: "lookup_order",
+          original_status: "ok",
+          new_status: "ok",
+          original_result: "status: shipped",
+          new_result: "status: shipped",
+          disposition: "live",
+          original_arguments: { order_id: "1042" },
+          new_arguments: { order_id: "ORD-1042" },
+        },
+      ],
+    };
+    renderWithProviders(
+      <ReplayDiffView comparison={withArgs} originalOutput={null} newOutput={null} />
+    );
+    const diff = screen.getByTestId("tool-diff-lookup_order");
+    expect(diff).toHaveTextContent('"order_id": "1042"');
+    expect(diff).toHaveTextContent('"order_id": "ORD-1042"');
+  });
+
   it("uses the server's alignment when present, skipping memory steps", () => {
     const withMemory: ReplayStep[] = [
       step(0, "agent.support-bot", {}, {}),

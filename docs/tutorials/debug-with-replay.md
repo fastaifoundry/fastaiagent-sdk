@@ -73,9 +73,10 @@ forked.modify_prompt(
 ```
 
 ``fork_at`` returns a ``ForkedReplay`` you can chain modifications on:
-``modify_prompt``, ``modify_input``, ``modify_config``. (To fork from a saved
-checkpoint with a modified *state*, use ``Chain.afork`` / ``Agent.afork`` — see
-[Durability](../durability/index.md).)
+``modify_prompt``, ``modify_input``, ``modify_config``. The step is a label on
+the rerun: the agent reruns from the top, and the new prompt applies to the
+whole run. (To fork from a saved checkpoint with a modified *state*, use
+``Chain.afork`` / ``Agent.afork`` — see [Durability](../durability/index.md).)
 
 ## 5. Rerun and compare
 
@@ -88,8 +89,9 @@ diff = forked.compare(rerun)
 print("Diverged at step:", diff.diverged_at)
 ```
 
-The rerun uses the modified prompt; ``compare`` shows where the original
-and rerun diverged.
+The rerun uses the modified prompt; ``compare`` reads both whole runs and
+shows the first step where they diverged, including a tool called with
+different arguments.
 
 ## 6. Multimodal forks
 
@@ -105,6 +107,13 @@ forked.modify_input([
 ])
 result = forked.rerun()
 ```
+
+Without ``modify_input``, a rerun rebuilds the original multimodal input
+(1.115.0): from the file each part was read from, your
+``fastaiagent.trace.set_attachment_resolver``, or the copy the SDK kept with
+``FASTAIAGENT_TRACE_FULL_IMAGES=1``, each checked against the fingerprint the
+trace recorded. When none has the bytes, it refuses and says how to fix it. See
+[Multimodal inputs](../replay/index.md#multimodal-inputs).
 
 See [docs/multimodal/](../multimodal/index.md) for more on multimodal
 inputs.

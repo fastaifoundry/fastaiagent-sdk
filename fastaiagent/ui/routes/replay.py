@@ -87,26 +87,61 @@ def load_replay(
     trace_id: str,
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
+    from fastaiagent.trace.replay import recorded_middleware
+
     ctx = get_context(request)
     replay = _replay_for(ctx.db_path, trace_id)
     return {
         "steps": [s.model_dump() for s in replay.steps()],
         "tools": _tool_choices(replay, ctx),
+        # 1.115.0: the middleware the run had, and whether this UI's registered
+        # agent supplies it. When it does not, a rerun needs "without middleware".
+        "middleware": {
+            "recorded": recorded_middleware(replay._trace),
+            "supplied": _trace_agent(replay, ctx) is not None,
+        },
     }
+
+
+def _trace_agent(replay: Replay, ctx: Any) -> Any | None:
+    """The registered agent (``ui --agent``) that ran this trace, matched by name.
+
+    A rerun takes its tools from it (1.115.0). Before, the tool list read every
+    runner's tools, the first of a name winning, and the rerun ran the global
+    registry's, the last of a name winning: with two agents that each have a
+    ``lookup_order``, one agent's rerun ran the other's, and a tool built with
+    ``register=False`` showed as runnable and then had no function.
+    """
+    from fastaiagent.ui.routes.agents import _live_agent
+
+    root = next((s for s in replay._trace.spans if not s.parent_span_id), None)
+    name = (root.attributes or {}).get("agent.name") if root is not None else None
+    if not name:
+        return None
+    agent = _live_agent(getattr(ctx, "runners", None) or {}, str(name))
+    return agent if agent is not None and hasattr(agent, "tools") else None
+
+
+def _agent_tools(agent: Any | None) -> dict[str, Any] | None:
+    if agent is None:
+        return None
+    return {getattr(t, "name", ""): t for t in getattr(agent, "tools", None) or []}
 
 
 def _tool_choices(replay: Replay, ctx: Any) -> list[dict[str, Any]]:
     """The original agent's tools, and what a rerun could do with each (1.89.0).
 
-    ``live_available``: this process has the function (a registered runner's
-    tool, or the global registry). ``endpoint_from_trace``: a REST/MCP tool
-    whose endpoint the trace recorded; running it calls that endpoint for real.
-    ``credentials_redacted``: its auth headers were redacted, so a live call
-    from the trace would be unauthenticated.
+    ``live_available``: the rerun has the function to run, by the same rule the
+    rerun applies (the registered agent's own tool, else a registry tool that
+    matches the recorded one); ``live_unavailable_reason`` says why not when a
+    tool of that name exists but is not the recorded one (1.115.0).
+    ``endpoint_from_trace``: a REST/MCP tool whose endpoint the trace recorded;
+    running it calls that endpoint for real. ``credentials_redacted``: its auth
+    headers were redacted, so a live call from the trace would be
+    unauthenticated.
     """
-    from fastaiagent.tool.function import FunctionTool
-    from fastaiagent.tool.registry import ToolRegistry
     from fastaiagent.tool.rest import RESTTool
+    from fastaiagent.trace.replay import _live_function
 
     root = next((s for s in replay._trace.spans if not s.parent_span_id), None)
     raw = (root.attributes or {}).get("agent.tools") if root is not None else None
@@ -114,17 +149,14 @@ def _tool_choices(replay: Replay, ctx: Any) -> list[dict[str, Any]]:
         specs = json.loads(raw) if isinstance(raw, str) else (raw or [])
     except json.JSONDecodeError:
         specs = []
-    runner_tools: dict[str, Any] = {}
-    for runner in (getattr(ctx, "runners", None) or {}).values():
-        for t in getattr(runner, "tools", None) or []:
-            runner_tools.setdefault(getattr(t, "name", ""), t)
+    own_tools = _agent_tools(_trace_agent(replay, ctx))
     out: list[dict[str, Any]] = []
     for spec in specs if isinstance(specs, list) else []:
         if not isinstance(spec, dict) or not spec.get("name"):
             continue
         name = str(spec["name"])
         tool_type = spec.get("tool_type", "function")
-        live = runner_tools.get(name) or ToolRegistry.get(name)
+        live, reason = _live_function(name, spec, own_tools)
         headers = (spec.get("config") or {}).get("headers") or {}
         out.append(
             {
@@ -132,7 +164,8 @@ def _tool_choices(replay: Replay, ctx: Any) -> list[dict[str, Any]]:
                 "tool_type": tool_type,
                 "origin": spec.get("origin"),
                 "replay_class": spec.get("replay_class"),
-                "live_available": isinstance(live, FunctionTool) and live.fn is not None,
+                "live_available": live is not None,
+                "live_unavailable_reason": reason,
                 "endpoint_from_trace": tool_type in ("rest_api", "mcp"),
                 "credentials_redacted": isinstance(headers, dict)
                 and RESTTool._REDACTED_HEADER_VALUE in headers.values(),
@@ -159,6 +192,13 @@ def fork(
     except ReplayError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
     forked._surface = "ui"
+    # Allowed tools run as the registered agent's own, and the rerun has its
+    # middleware (1.115.0), see _trace_agent. Without a registered agent a run
+    # that had middleware is refused unless the user ticks "without middleware".
+    agent = _trace_agent(replay, ctx)
+    forked._agent_tools = _agent_tools(agent)
+    if agent is not None:
+        forked.with_middleware(getattr(agent, "middleware", None) or [])
     # The rerun's trace goes to the store this UI reads (1.89.0). Under
     # ``fastaiagent ui --db X`` it used to go to the tracer's configured store,
     # so compare found nothing and reported the rerun as failed.
@@ -202,6 +242,9 @@ class ModifyRequest(BaseModel):
     on_miss: Literal["live", "error"] | None = None
     tool_policy: Literal["block", "error", "live"] | None = None
     allow_tools: list[str] | None = None
+    # 1.115.0: rerun a run that had middleware without it, on purpose. Only
+    # needed when no registered agent of the trace's name supplies its own.
+    without_middleware: bool | None = None
 
 
 @router.patch("/forks/{fork_id}")
@@ -251,6 +294,8 @@ def modify_fork(
             raise HTTPException(422, str(e)) from e
     if body.state is not None:
         forked.modify_state(body.state)
+    if body.without_middleware:
+        forked.with_middleware([])
 
     response: dict[str, Any] = {"fork_id": fork_id, "status": "modified"}
     if deprecation_warnings:
