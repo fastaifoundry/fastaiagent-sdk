@@ -715,7 +715,10 @@ class TraceStore:
     def export(self, trace_id: str, format: str = "json") -> str:
         """Export a trace as JSON."""
         trace = self.get_trace(trace_id)
-        return trace.model_dump_json(indent=2)
+        try:
+            return trace.model_dump_json(indent=2)
+        except ValueError:  # half an emoji (1.115.0); json escapes it, so none of it is lost
+            return json.dumps(trace.model_dump(mode="json"), indent=2)
 
     # --- Platform-export buffer ------------------------------------------
     # ``LocalStorageProcessor`` writes a span with ``synced=0`` while trace

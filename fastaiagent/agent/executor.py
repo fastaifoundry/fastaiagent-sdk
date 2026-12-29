@@ -400,7 +400,10 @@ def _coerce_tool_output_to_message_content(
     if isinstance(output, BaseModel):
         # Covers tools that return a Pydantic model (e.g. via ``output_type``
         # validation) — emit clean JSON rather than a Python repr.
-        text = output.model_dump_json()
+        try:
+            text = output.model_dump_json()
+        except ValueError:  # half an emoji (1.115.0): escaped, as in a dict
+            text = json.dumps(output.model_dump(mode="json"))
         return text, text
     text = json.dumps(output, default=str)
     return text, text

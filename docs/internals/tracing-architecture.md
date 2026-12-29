@@ -82,6 +82,12 @@ it **drains the `synced=0` rows from SQLite**, POSTs them, and marks them
   keep the same promise in their own way. Checkpoints are halved and quarantined
   (`checkpointers/platform_replica.py`). Approval events and eval runs are sent one by
   one, in order, and one that fails stays queued (`_internal/outbox.py`).
+- **Half an emoji is replaced where text leaves Python (1.115.0).** `whole_text()`
+  (`_internal/serialization.py`) turns a lone surrogate into `U+FFFD` in the finished
+  body of every model request, in a value for a SQLite `TEXT` column
+  (`_internal/storage.py`) and in a Local UI answer that fails without it
+  (`WholeTextJSONResponse`). Span attributes are JSON, which escapes it, so `local.db`
+  keeps the original. A new provider's request builder must call it too.
 - **Single representation.** The platform receives exactly what SQLite holds
   (same capture-mode redaction/normalization), since both sinks read the same
   stored row.

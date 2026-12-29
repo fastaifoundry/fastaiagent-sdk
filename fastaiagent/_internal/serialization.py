@@ -33,13 +33,39 @@ def serialize_value(value: Any) -> Any:
     return str(value)
 
 
+def whole_text(value: Any) -> Any:
+    """``value`` with half an emoji replaced, wherever it is (1.115.0).
+
+    A program that cuts text at a fixed length can leave one half of a surrogate pair.
+    Python holds it, but it has no UTF-8 form, so a request, a database or a web answer
+    that carries it raises ``UnicodeEncodeError``. Two halves side by side become the
+    emoji again; a lone one becomes ``U+FFFD``. Without one the very same object comes
+    back.
+    """
+    if isinstance(value, str):
+        if value.isascii():
+            return value
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        return value
+    new: Any
+    if isinstance(value, dict):
+        new = {whole_text(k): whole_text(v) for k, v in value.items()}
+    elif type(value) in (list, tuple):
+        new = type(value)(whole_text(v) for v in value)
+    else:
+        return value
+    return value if new == value else new
+
+
 def json_sendable(value: Any, *, zero_bytes: bool = True) -> Any:
     """``value`` with the two things a JSON request cannot carry replaced (1.115.0).
 
     ``local.db`` holds both, and ``httpx`` raises while building the request:
 
-    * half of a surrogate pair, from text another program cut inside an emoji. Two
-      halves side by side become the emoji again; a lone one becomes ``U+FFFD``.
+    * half of a surrogate pair, as :func:`whole_text` does.
     * ``NaN`` and the infinities, which JSON has no number for: sent as text.
 
     JSON can carry a zero byte, but the plane cannot store one in an approval event or
@@ -48,11 +74,7 @@ def json_sendable(value: Any, *, zero_bytes: bool = True) -> Any:
     if isinstance(value, str):
         if not zero_bytes:
             value = value.replace("\x00", "\ufffd")
-        try:
-            value.encode()
-        except UnicodeEncodeError:
-            return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-        return value
+        return whole_text(value)
     if isinstance(value, float) and not math.isfinite(value):
         return json.dumps(value)
     if isinstance(value, dict):

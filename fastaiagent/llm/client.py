@@ -21,6 +21,7 @@ from fastaiagent._internal.async_utils import run_sync
 from fastaiagent._internal.config import get_config
 from fastaiagent._internal.errors import LLMError, LLMProviderError, LLMRateLimitError
 from fastaiagent._internal.scrub import CREDENTIAL_HEADERS, RedactedHeaders
+from fastaiagent._internal.serialization import whole_text
 from fastaiagent.llm.decisions import DecisionResult
 from fastaiagent.llm.message import (
     Message,
@@ -1965,6 +1966,7 @@ class LLMClient:
 
     async def _post_decision(self, body: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
         """POST the request; returns the JSON body and OpenAI's ``x-request-id``."""
+        body = whole_text(body)
         if self._openai_client is not None:
             return await self._decide_via_openai_client(body)
 
@@ -2242,7 +2244,8 @@ class LLMClient:
         if reasoning is not None:
             body["reasoning_effort"] = reasoning
 
-        return body, self._openai_auth(body, kwargs)
+        headers = self._openai_auth(body, kwargs)
+        return whole_text(body), headers
 
     def _openai_auth(self, body: dict[str, Any], kwargs: dict[str, Any]) -> dict[str, str]:
         """Headers for an OpenAI-compatible request, with the pass-through options
@@ -2441,7 +2444,8 @@ class LLMClient:
         from fastaiagent.llm.responses import build_body
 
         body = build_body(self, messages, tools, stream=stream, kwargs=kwargs)
-        return body, self._openai_auth(body, kwargs)
+        headers = self._openai_auth(body, kwargs)
+        return whole_text(body), headers
 
     async def _responses_via_openai_client(self, body: dict[str, Any]) -> Any:
         """``responses.create`` on the injected OpenAI-SDK client; an HTTP error
@@ -2675,7 +2679,7 @@ class LLMClient:
         )
         self._apply_extras(body, headers, kwargs)
 
-        return body, headers
+        return whole_text(body), headers
 
     def _anthropic_api_key(self) -> str:
         api_key = self.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
@@ -2811,7 +2815,7 @@ class LLMClient:
         ollama_headers: dict[str, str] = {}
         self._apply_extras(body, ollama_headers, kwargs)
         async with self._new_async_client() as client:
-            resp = await client.post(url, json=body, headers=ollama_headers or None)
+            resp = await client.post(url, json=whole_text(body), headers=ollama_headers or None)
             if resp.status_code != 200:
                 raise self._provider_error(
                     f"Ollama API error {resp.status_code}",
@@ -3349,7 +3353,7 @@ class LLMClient:
         self._apply_extras(body, ollama_headers, kwargs)
         async with self._new_async_client() as client:
             async with client.stream(
-                "POST", url, json=body, headers=ollama_headers or None
+                "POST", url, json=whole_text(body), headers=ollama_headers or None
             ) as resp:
                 if resp.status_code != 200:
                     body_text = await resp.aread()

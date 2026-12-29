@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 from typing import Any, Literal
 
+from fastaiagent._internal.serialization import whole_text
 from fastaiagent.kb.chunking import Chunk, chunk_text
 from fastaiagent.kb.document import Document, ingest_file
 from fastaiagent.kb.embedding import Embedder, get_default_embedder
@@ -24,6 +25,13 @@ SearchType = Literal["vector", "keyword", "hybrid"]
 
 # Supported file extensions for directory ingestion
 _SUPPORTED_EXTENSIONS = {".txt", ".md", ".pdf"}
+
+
+def _whole(doc: Document) -> Document:
+    """``doc`` without half an emoji (1.115.0): no embedder or store can take one."""
+    fields = {"content": doc.content, "metadata": doc.metadata, "source": doc.source}
+    clean = whole_text(fields)
+    return doc if clean is fields else doc.model_copy(update=clean)
 
 
 class LocalKB:
@@ -212,6 +220,7 @@ class LocalKB:
 
     def add_documents(self, docs: list[Document]) -> int:
         """Add documents to the KB. Returns number of chunks created."""
+        docs = [_whole(doc) for doc in docs]
         new_chunks: list[Chunk] = []
         for doc in docs:
             # A non-empty ``Document.source`` (a file or directory ingest) wins;
@@ -263,6 +272,7 @@ class LocalKB:
 
     def search(self, query: str, top_k: int = 5) -> list[SearchResult]:
         """Search the knowledge base."""
+        query = whole_text(query)
         if not self._chunks and (self._vector is None or self._vector.count() == 0):
             return []
 
@@ -404,6 +414,7 @@ class LocalKB:
         if idx is None:
             return False
 
+        content = whole_text(content)
         self._chunks[idx].content = content
 
         # Re-embed if needed

@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from fastaiagent._internal.serialization import whole_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -54,6 +56,18 @@ def _enable_wal(conn: sqlite3.Connection, db_path: Path) -> None:
                 raise
             time.sleep(0.05 * (attempt + 1))
     logger.debug("Could not switch %s to WAL — another process holds it", db_path)
+
+
+def _run(
+    conn: sqlite3.Connection, sql: str, params: tuple[Any, ...] | dict[str, Any]
+) -> sqlite3.Cursor:
+    """Run one statement. A TEXT column cannot hold half an emoji: SQLite refuses the
+    value before it runs anything, so the statement is run again with it replaced
+    (1.115.0). A fact, or the approval of a run, was lost or raised here."""
+    try:
+        return conn.execute(sql, params)
+    except UnicodeEncodeError:
+        return conn.execute(sql, whole_text(params))
 
 
 class SQLiteHelper:
@@ -268,7 +282,7 @@ class SQLiteHelper:
         """Execute a SQL statement."""
         conn = self._get_conn()
         with self._statement(), self._write_lock:
-            cursor = conn.execute(sql, params)
+            cursor = _run(conn, sql, params)
             if not self._in_exclusive():
                 conn.commit()
             return cursor
@@ -293,7 +307,7 @@ class SQLiteHelper:
         # write lock here.
         conn = self._get_conn()
         with self._statement():
-            cursor = conn.execute(sql, params)
+            cursor = _run(conn, sql, params)
             row = cursor.fetchone()
         if row is None:
             return None
@@ -305,7 +319,7 @@ class SQLiteHelper:
         """Execute a query and return all rows as dicts."""
         conn = self._get_conn()
         with self._statement():
-            cursor = conn.execute(sql, params)
+            cursor = _run(conn, sql, params)
             return [dict(row) for row in cursor.fetchall()]
 
     def close(self, timeout: float = 5.0) -> None:

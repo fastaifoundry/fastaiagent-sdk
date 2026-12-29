@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union
 
+from fastaiagent._internal.serialization import whole_text
+
 # A scope_id is either a fixed string or a resolver called per-run with the
 # active RunContext (e.g. ``lambda ctx: ctx.state.user_id``) — the latter lets
 # one agent serve many users safely (unresolved → "" → no personal facts).
@@ -671,7 +673,7 @@ class VectorBlock(MemoryBlock):
     def _make_chunk(self, message: Message) -> Chunk | None:
         from fastaiagent.kb.chunking import Chunk
 
-        content = (message.content or "").strip()
+        content = whole_text(message.content or "").strip()
         if len(content) < self.min_content_chars:
             return None
         text = f"[{message.role.value}] {content}"
@@ -779,7 +781,7 @@ class VectorBlock(MemoryBlock):
         if not query or not query.strip():
             return []
         try:
-            embedding = self.embedder.embed([query])[0]
+            embedding = self.embedder.embed([whole_text(query)])[0]
         except Exception as err:
             _log.warning("VectorBlock failed to embed query: %s", err)
             return []

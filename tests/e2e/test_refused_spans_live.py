@@ -7,7 +7,6 @@ Offline cases, and what must *not* be set aside: ``tests/test_refused_spans.py``
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
@@ -76,9 +75,7 @@ def _cut_comment(provider: tuple[str, str]) -> None:
         system_prompt="Call fetch_comment, then say in one word if the comment is positive.",
         tools=[FunctionTool(name="fetch_comment", fn=fetch_comment)],
     )
-    # The run itself fails on such text today: the model request cannot carry it either.
-    with contextlib.suppress(UnicodeEncodeError):
-        agent.run("Check comment 7.")
+    agent.run("Check comment 7.")
 
 
 def _nan_tag(provider: tuple[str, str]) -> None:

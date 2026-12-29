@@ -20,6 +20,7 @@ skipped. It also found that `TraceData.publish()` sent prompts and outputs with
 `FASTAIAGENT_TRACE_PAYLOADS=0` set. Read that one if you publish traces by hand. And one span the
 control plane could not take stopped every later trace, often without a warning; checkpoints,
 approval events and eval results had the same fault. Read those two if a connected app went quiet.
+Last, text that another system cut in the middle of an emoji crashed a run; it no longer does.
 
 ### Changed — a rerun may now refuse
 
@@ -112,6 +113,19 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   event it did not store, for example one with a `resolver` over 200 characters. The SDK did not read
   that, so the plane never learned the run was approved. Such an event is now kept in `local.db` as
   not sent, and one warning gives the plane's reason.
+- **Text cut in the middle of an emoji crashed the run.** Another system that cuts text at a fixed
+  length can leave half an emoji, and no request, database or web page can carry one. It is now
+  replaced with `�`; whole emojis and all other text are unchanged, and the trace in `local.db` keeps
+  the original. See [Text cut inside an emoji](docs/tools/index.md#text-cut-inside-an-emoji).
+  - *Runs:* in a user message, a prompt or a tool's text or Pydantic result, the run stopped with
+    `UnicodeEncodeError` before the model was asked, after the tool had run, and again on every
+    resume. Such a run can now be resumed; its tool does not run twice. All providers.
+  - *Approvals:* in the reason, the run crashed instead of pausing. In the approver's name, the
+    plane was never told of the approval, without a warning.
+  - *Facts and knowledge bases:* `Memory.persist()` and `LocalKB.add()` raised.
+  - *Local UI:* the page of a trace, a run's state or an eval run answered 500, and the trace page
+    said the trace did not exist. `fastaiagent traces export` and a paused run on
+    `fastaiagent agent serve` failed the same way.
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -150,6 +164,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   claude-haiku-5-5).
 - `tests/test_publish_export_policy.py` (`publish()` against the automatic export, as both arrive at
   a server) and `tests/e2e/test_publish_privacy_live.py` (real models, and a real plane read back).
+- `tests/test_half_emoji.py` (each provider, pause, store and page, and that other text is unchanged)
+  and `tests/e2e/test_half_emoji_live.py` (real models, the real Local UI and a real plane).
 - `tests/test_refused_spans.py` (what is set aside, and what must never be) and
   `tests/e2e/test_refused_spans_live.py` (each cause on real models and a real plane).
   `tests/test_refused_queues.py` and `tests/e2e/test_refused_queues_live.py` do the same for

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastaiagent._internal.errors import LLMProviderError
 from fastaiagent._internal.scrub import RedactedHeaders
+from fastaiagent._internal.serialization import whole_text
 from fastaiagent.llm.client import _augment_system_for_response_format
 from fastaiagent.llm.message import Message, MessageRole, ToolCall
 from fastaiagent.llm.stream import (
@@ -457,7 +458,7 @@ def _build_request(
         {"Content-Type": "application/json", "x-goog-api-key": _api_key(client)}
     )
     client._apply_extras(body, headers, kwargs)  # extra_body / extra_headers (1.91.0)
-    return url, body, headers
+    return url, whole_text(body), headers
 
 
 async def acomplete_gemini(

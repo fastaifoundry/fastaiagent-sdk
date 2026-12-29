@@ -97,7 +97,8 @@ no-op** — nothing is written and nothing is sent.
 - After a 5xx the SDK first sends an empty batch. When that fails too, the plane is down:
   it stops there and every event waits. A wrong key, a missing permission or a rate limit
   never drops an event.
-- A zero byte or half an emoji is sent as `�`. `local.db` keeps the original.
+- A zero byte is sent as `�`; `local.db` keeps the original. Half an emoji in a reason or
+  an approver's name is `�` in both.
 
 **Bounded buffer.** The re-send queue is capped (~100,000 un-acked events or
 ~30 days — gentler than traces, since HITL events are rare and
