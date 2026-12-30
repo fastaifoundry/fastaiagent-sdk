@@ -211,6 +211,10 @@ class SQLiteHelper:
         # files (SQLite uses the umask, typically 0o644) and pre-existing
         # world-readable DBs from older installs. Only removes group/other bits.
         self._tighten_perms(self.db_path, 0o600)
+        # Overwrite what a DELETE or UPDATE removes (1.115.0). SQLite only marks
+        # the space free, so a purged prompt or a scrubbed key could still be
+        # read in the file. Per connection, and any SQLite reads the result.
+        conn.execute("PRAGMA secure_delete=ON")
         with self._connections_lock:
             self._connections.append(conn)
         self._tls.conn = conn
@@ -321,6 +325,57 @@ class SQLiteHelper:
         with self._statement():
             cursor = _run(conn, sql, params)
             return [dict(row) for row in cursor.fetchall()]
+
+    def erase_deleted(self, *, rebuild: bool = False) -> str | None:
+        """Finish making deleted content unreadable in the file (1.115.0).
+
+        ``secure_delete`` overwrites each deleted row, but its words stay in a
+        full-text index until the index is merged, and its old pages stay in the
+        ``-wal`` file while another program has the database open. ``rebuild``
+        also rewrites the whole file, which clears what was deleted before
+        1.115.0 and makes the file smaller. It takes 10 to 15 seconds for 1 GB,
+        holds off other writers for about 5 of them (the most they wait), and
+        needs free disk space up to twice the file.
+
+        Returns ``None``, or why it could not finish. Never raises: the rows are
+        gone from every query either way.
+        """
+        if self._memory_uri is not None:
+            return None
+        try:
+            for row in self.fetchall(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%USING fts5%'"
+            ):
+                self._merge_index(row["name"])
+            if rebuild:
+                self.execute("VACUUM")
+            # Another connection's own checkpoint makes this one return at once,
+            # without the usual wait, so try again for as long as that wait.
+            deadline = time.monotonic() + 5
+            while (self.fetchone("PRAGMA wal_checkpoint(TRUNCATE)") or {}).get("busy"):
+                if time.monotonic() > deadline:
+                    return "another program is using it"
+                time.sleep(0.05)
+        except sqlite3.Error as exc:
+            logger.debug("Could not erase deleted content in %s", self.db_path, exc_info=True)
+            return str(exc)
+        return None
+
+    def _merge_index(self, name: str) -> None:
+        """Merge a full-text index, which drops the words of deleted rows.
+
+        In small steps, as SQLite documents, with a pause so that other writers get
+        in between. ``optimize`` does it in one, and holds them off for seconds at 1 GB.
+        """
+        conn = self._get_conn()
+        pages = -250  # negative: start on the whole index, then carry on
+        while True:
+            before = conn.total_changes
+            self.execute(f"INSERT INTO {name}({name}, rank) VALUES ('merge', ?)", (pages,))
+            if pages > 0 and conn.total_changes - before < 2:  # nothing left to merge
+                return
+            pages = 250
+            time.sleep(0.005)
 
     def close(self, timeout: float = 5.0) -> None:
         """Close every per-thread connection opened so far.

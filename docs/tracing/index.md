@@ -95,7 +95,9 @@ All traces are stored automatically in a local SQLite database at `.fastaiagent/
       ```
 
       Without `--attachments`, images and files stay; see
-      [`traces purge`](../cli/index.md#traces-purge).
+      [`traces purge`](../cli/index.md#traces-purge). Before 1.115.0 the
+      deleted text could still be read in the file: run the command once more
+      after upgrading, before you share it.
 
     * `FASTAIAGENT_TRACE_PAYLOADS=0` does not change this file. It stops
       prompts and outputs from being *sent* anywhere (see [Payload

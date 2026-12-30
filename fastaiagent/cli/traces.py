@@ -126,6 +126,9 @@ def scrub_secrets_cmd(
     preview = scrub_stored_spans(db_path, dry_run=True)
     if preview.spans_changed == 0:
         console.print(f"[green]✓[/green] No credentials found in {preview.spans_scanned} span(s).")
+        if not dry_run:
+            # One an earlier scrub removed can still be in the file (1.115.0).
+            _say_not_erased(scrub_stored_spans(db_path).not_erased)
         return
     console.print(
         f"{preview.spans_changed} span(s) in {preview.traces_changed} trace(s) of "
@@ -151,6 +154,16 @@ def scrub_secrets_cmd(
         raise typer.Exit(code=1)
     report = scrub_stored_spans(db_path)
     console.print(f"[green]✓[/green] Scrubbed {report.spans_changed} span(s).")
+    _say_not_erased(report.not_erased)
+
+
+def _say_not_erased(reason: str | None) -> None:
+    if reason:
+        console.print(
+            f"[yellow]The file was not fully cleaned ({escape(reason)}): what was deleted may "
+            f"still be readable in it. Close the programs that use it and run this again."
+            f"[/yellow]"
+        )
 
 
 @traces_app.command("purge")
@@ -184,7 +197,9 @@ def purge_traces(
     way to scrub older history before sharing a project directory or
     cutting a backup. ``fastaiagent traces purge`` is that knob.
 
-    A trace's notes, favorite and guardrail events go with it.
+    A trace's notes, favorite and guardrail events go with it. The file is then
+    rebuilt, so that nothing deleted can be read in it. For a file over about
+    500 MB, stop your agents first: they wait while it is rebuilt.
 
     Examples:
         # Delete every trace older than 30 days, including attachments.
@@ -254,6 +269,8 @@ def purge_traces(
         ) or (attachments and has_images and count_orphaned_attachments(db) > 0)
         if n_traces == 0 and not left_behind:
             console.print("[dim]No matching traces.[/dim]")
+            # What an earlier purge deleted can still be in the file (1.115.0).
+            _say_not_erased(db.erase_deleted(rebuild=True))
             if attachments and has_images:
                 _say_recent_attachments_stay(count_orphaned_attachments(db, grace_seconds=0))
             return
@@ -290,6 +307,7 @@ def purge_traces(
         if attachments and has_images:
             delete_orphaned_attachments(db)
         kept = count_orphaned_attachments(db, grace_seconds=0) if has_images else 0
+        not_erased = db.erase_deleted(rebuild=True)
     done = f"{n_traces} {what}{also}" if n_traces else _LEFT_BEHIND
     console.print(f"[green]\N{CHECK MARK} Deleted {done}.[/green]")
     if attachments:
@@ -301,6 +319,7 @@ def purge_traces(
             f"[yellow]Kept {kept} attachment(s) of deleted traces. To delete them too: "
             f"fastaiagent traces purge{scope} --attachments[/yellow]"
         )
+    _say_not_erased(not_erased)
 
 
 _LEFT_BEHIND = "what deleted traces left behind"

@@ -124,6 +124,18 @@ after an earlier purge without it. Those saved in the last hour stay, because a
 run in progress saves its images before its trace appears; run the command again
 later to delete them.
 
+Since 1.115.0 the command then rebuilds the file, also when no trace matches, so
+that [deleted text cannot be read in it](../security.md#deleted-text-is-erased-from-the-file)
+and the file gets smaller.
+
+- It takes about 7 seconds for a 400 MB file and 10 to 15 for 1 GB, and needs
+  free disk space of up to twice the file's size.
+- Agents that use the same file wait meanwhile, for 5 seconds at most; after that
+  a step of the trace is not recorded, and the SDK logs a warning. For a file over about
+  500 MB, stop them first.
+- If another program keeps the file busy, the traces are still deleted, and the
+  command says that the file was not fully cleaned. Run it again later.
+
 Before 1.115.0 notes and favorites were left behind, and images left by an
 earlier purge could not be deleted. The next `traces purge` removes such notes
 and favorites, or only those older than `--older-than-days` when you pass it.
@@ -155,6 +167,11 @@ credential:
 
 Until 1.115.0 both were reported as already sent, also in a project that never
 connected.
+
+Since 1.115.0 the command also rebuilds the file, as [`traces purge`](#traces-purge)
+does. Before, a removed key could still be read in it. If you scrubbed a key with
+an older version, run the command once more, even if it finds no credentials.
+`--dry-run` does not rebuild.
 
 ## `fastaiagent replay`
 

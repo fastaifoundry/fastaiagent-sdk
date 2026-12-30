@@ -51,6 +51,9 @@ class StoredScrubReport:
     """Changed spans that may have been sent: ``local.db`` does not show whether
     they were. Never read this as "not sent" (1.115.0)."""
     dry_run: bool = False
+    not_erased: str | None = None
+    """Why a removed credential may still be readable in the file, when it could
+    not be rebuilt, for example because another program is using it (1.115.0)."""
 
 
 def _clean_guardrails(value: Any) -> Any:
@@ -127,6 +130,10 @@ def scrub_stored_spans(db_path: str | Path, *, dry_run: bool = False) -> StoredS
                     "UPDATE spans SET attributes = ?, events = ? WHERE span_id = ?",
                     (json.dumps(new_attrs), json.dumps(new_events), row["span_id"]),
                 )
+        # Also when no row holds a credential: before 1.115.0 a scrub left it
+        # readable in the file's unused space.
+        if not dry_run:
+            report.not_erased = db.erase_deleted(rebuild=True)
     report.traces_changed = len(changed_traces)
     return report
 

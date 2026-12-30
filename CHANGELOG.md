@@ -25,7 +25,8 @@ approval events and eval results had the same fault. Read those two if a connect
 system cut in the middle of an emoji crashed a run; it no longer does. Two messages about
 traces that were never sent gave wrong advice. A `RedactionPolicy` left some prompts and error
 texts readable, some of them on the plane. Last, deleting a trace left its images and notes on the
-machine.
+machine, and its text could still be read in the database file: run `fastaiagent traces purge` or
+`traces scrub-secrets` once after upgrading if you relied on either.
 
 ### Changed — a rerun may now refuse
 
@@ -181,6 +182,19 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - *`traces purge --attachments`* after a purge without it said "No matching traces" and the images
     stayed for good. It now deletes images whose trace is gone, except those saved in the last hour.
     See [`traces purge`](docs/cli/index.md#traces-purge).
+- **Deleted text could still be read in `local.db`.** Read this one if you ever ran `traces purge`
+  before sharing a project folder, or `traces scrub-secrets` after a key leaked. SQLite leaves a
+  deleted row's text in the file: after a purge of three traces their prompt was in it 18 times, and
+  of 60 scrubbed keys 4 were.
+  - The SDK now overwrites what it deletes or changes, in every SQLite file it opens. Deleting a trace
+    in the Local UI also removes its words from the search index.
+  - *`traces purge` and `traces scrub-secrets`* also rebuild the file, which clears what older versions
+    left and makes it smaller. **Run one of them once after upgrading**; it works when nothing matches.
+  - Both now take longer: about 7 seconds for 400 MB and 10 to 15 for 1 GB. Agents using the file wait
+    meanwhile, and above about 500 MB a step of a trace could be lost, so stop them first. If another program
+    keeps the file busy, the command says it was not fully cleaned (`StoredScrubReport.not_erased`).
+  - Backups and copies you already made keep the text. See
+    [Deleted text is erased from the file](docs/security.md#deleted-text-is-erased-from-the-file).
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -226,6 +240,9 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   `tests/e2e/test_connect_again_live.py` (real models, and a real plane read back).
 - `tests/test_redaction_coverage.py` (every message field, policy mode, way out and page, and what must
   not change) and `tests/e2e/test_redaction_live.py` (real models, a real plane and the Local UI).
+- `tests/test_deleted_text_is_erased.py` (the raw file after each way to delete, files from older
+  versions, and a file in use) and `tests/e2e/test_deleted_text_is_erased_live.py` (real models, the
+  Local UI and the CLI as their own processes, and a purge while an agent runs).
 - `tests/test_delete_leaves_nothing.py` (each way to delete, shared images, runs in progress and older
   files) and `tests/e2e/test_delete_leaves_nothing_live.py` (real models reading a real image, the
   Local UI and the real CLI).

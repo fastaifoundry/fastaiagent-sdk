@@ -24,6 +24,26 @@ repairs databases created by older versions that left them world-readable.
 If you deliberately share the directory with a group, opt out with
 `FASTAIAGENT_DB_KEEP_PERMS=1`. Back it up like any other state directory.
 
+### Deleted text is erased from the file
+
+*Since 1.115.0.* SQLite marks a deleted row's space as free and leaves its text
+in the file, where anyone who opens `local.db` in a text editor can find it. The
+SDK now overwrites it:
+
+| What you do | What is erased |
+|---|---|
+| Delete a trace in the Local UI | Its text and images, and its words in the search index |
+| `fastaiagent traces purge` or `traces scrub-secrets` | The same, and everything deleted earlier, by any version: the file is rebuilt |
+| `fastaiagent traces prune`, or change or delete a note | The text. Single words of a pruned trace can stay in the search index until the next purge |
+
+If you deleted traces or scrubbed a key with an older version, run
+`fastaiagent traces purge --older-than-days N` or `traces scrub-secrets` once
+after upgrading. It cleans the file even when it finds nothing to delete.
+
+This covers the database file only. Backups and copies you already made keep the
+text, and so does a control plane that received the trace. A kept original image
+is a separate file, deleted the ordinary way.
+
 ## Local UI authentication
 
 The bundled Local UI (`fastaiagent ui`) ships with three modes:

@@ -2940,7 +2940,7 @@ Run `fastaiagent <command> --help` for flags. Entry point: `fastaiagent` (also `
 | `traces list` / `export` | List recent traces / export a trace. |
 | `traces prune` | Delete spans the plane already has, to reclaim space. |
 | `traces scrub-secrets` | Remove credentials from spans stored by an older SDK. Reports how many were already sent and how many may have been: rotate the key in both cases, unless the project never connected. |
-| `traces purge` | Delete traces from `local.db` (all, or `--older-than-days N`). Images and files stay unless you pass `--attachments`. |
+| `traces purge` | Delete traces from `local.db` (all, or `--older-than-days N`). Images and files stay unless you pass `--attachments`. Rebuilds the file so deleted text cannot be read in it (1.115.0); stop agents first above about 500 MB. |
 | `replay show` / `inspect` / `fork` | Show replay steps / inspect one step / fork a trace at a step, modify, rerun. |
 | `eval run` | Run an evaluation and gate on it (non-zero exit for CI; 3 = invalid run). |
 | `eval compare` | Compare two persisted eval runs, baseline first. |

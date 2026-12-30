@@ -1276,6 +1276,7 @@ def _delete_traces(db: Any, trace_ids: list[str], ctx: Any | None = None) -> int
         from fastaiagent.ui.events import gc_guardrail_payloads
 
         gc_guardrail_payloads(db)
+        db.erase_deleted()
     return len(deleted)
 
 
