@@ -99,27 +99,31 @@ Existing rows pre-migration are backfilled with the current
 
 `fastaiagent ui` does not filter: it shows everything in the database it
 opens. Filtering applies when you embed the server yourself and pass
-`build_app(project_id="refund-bot")`. These read endpoints then return only
-that project's data; a parameterised leakage test in
-[`tests/e2e/test_project_scoping.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/tests/e2e/test_project_scoping.py)
-asserts that none of these reveal another project's data:
+`build_app(project_id="refund-bot")`. These endpoints then return only that
+project's data, and the ones that change something change only that project's.
+[`tests/test_project_scope_sweep.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/tests/test_project_scope_sweep.py)
+checks each address of the server, and fails when a new one has no case:
 
 - Traces — `GET /api/traces`, `GET /api/traces/{id}`,
   `GET /api/traces/{id}/spans`, `GET /api/traces/{id}/scores`,
   `GET /api/traces/{id}/spans/{span_id}/attachments` (+ binary stream),
   `GET /api/traces/threads`, `GET /api/threads/{thread_id}`,
-  `GET /api/traces/compare`
+  `GET /api/traces/compare`, `GET /api/traces/{id}/export` (since 1.115.0),
+  delete, notes and favorites
+- Replay — open, fork, rerun and compare (since 1.115.0)
 - Agents — `GET /api/agents`, `GET /api/agents/{name}`,
-  `GET /api/agents/{name}/tools`
+  `GET /api/agents/{name}/tools`, `GET /api/agents/{name}/dependencies`
 - Workflows — `GET /api/workflows`, `GET /api/workflows/{type}/{name}`
 - Analytics — `GET /api/analytics`, `GET /api/analytics/costs`
 - Overview — `GET /api/overview`
 - Prompts — `GET /api/prompts`, `GET /api/prompts/{slug}`,
   `GET /api/prompts/{slug}/versions`,
-  `GET /api/prompts/{slug}/lineage`
+  `GET /api/prompts/{slug}/lineage`, and since 1.115.0 a single version, the
+  diff, editing and aliases
 - Evals — `GET /api/evals`, `GET /api/evals/{run_id}`,
-  `GET /api/evals/trend`, `GET /api/evals/compare`
-- Guardrails — `GET /api/guardrails`
+  `GET /api/evals/trend`, `GET /api/evals/compare`, labels and reruns
+- Simulations, optimizer runs, learned memories and saved filters
+- Guardrails — `GET /api/guardrail-events`, `GET /api/guardrail-events/{id}`
 - Executions — `GET /api/pending-interrupts`,
   `GET /api/executions/{id}`,
   `GET /api/executions/{id}/idempotency-cache`,
@@ -135,9 +139,24 @@ projects.
 When `project_id` is the empty string the filter is skipped. That is the
 default, and what `fastaiagent ui` uses.
 
-Two limits when you do pass a `project_id`: `GET /api/traces/{id}/export` is
-not filtered, and records stored with no project name are hidden. Learned
-memories are stored that way.
+Limits when you do pass a `project_id`:
+
+- Records stored with no project name are hidden. Learned memories are stored
+  that way.
+- Prompt fragments (`{{@name}}`) have no project: any project can use them and,
+  by name, read them.
+- Datasets and knowledge bases are files, not rows in the database, and have no
+  project. Knowledge bases are read from the folder the UI runs in. So are
+  datasets, unless the database is in a folder named `.fastaiagent`: then they
+  are beside it, and every UI on that database shows them.
+- A prompt name exists once per database. When two projects register the same
+  name, the first owns it and only its UI shows it.
+- Replay reruns are stored under the project of the folder the UI runs in. If
+  that is another project, the comparison works but the rerun's own trace page
+  answers 404.
+
+It keeps projects apart in the UI. It is not a security boundary: anyone who can
+read the database file can read every project in it.
 
 ## Multiple projects, one database
 
@@ -160,10 +179,11 @@ Local UI.
 
 ## Tests
 
-The leakage suite at
+[`tests/test_project_scope_sweep.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/tests/test_project_scope_sweep.py)
+seeds two projects in one DB and calls every address with the other
+project's ids. `tests/e2e/test_project_scope_live.py` does the same with two
+real projects on real models.
 [`tests/e2e/test_project_scoping.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/tests/e2e/test_project_scoping.py)
-seeds two projects in one DB and asserts each UI client sees only its
-own rows on `/api/traces`, `/api/traces/{id}`, and `/api/agents`. It
 also covers:
 
 - the lifecycle (config.toml + .gitignore creation on first call)

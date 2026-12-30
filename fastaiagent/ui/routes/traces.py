@@ -12,7 +12,12 @@ from pydantic import BaseModel, Field
 
 from fastaiagent.trace.normalize import _SPAN_KIND_MAP
 from fastaiagent.trace.provenance import non_production_filter
-from fastaiagent.ui.deps import get_context, project_filter, require_session
+from fastaiagent.ui.deps import (
+    get_context,
+    project_filter,
+    require_session,
+    trace_in_project,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1191,6 +1196,8 @@ def export_trace(
     ctx = get_context(request)
     db = ctx.db()
     try:
+        if not trace_in_project(db, ctx, trace_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         try:
             payload = build_export_payload(
                 db,
@@ -1221,24 +1228,6 @@ def export_trace(
 
 class BulkDeleteRequest(BaseModel):
     trace_ids: list[str]
-
-
-def _trace_in_project(db: Any, ctx: Any, trace_id: str) -> bool:
-    """True if ``trace_id`` has at least one span in the caller's project.
-
-    security_audit_2 N9: ``trace_notes`` / ``trace_favorites`` carry no
-    ``project_id`` column, so the trace's ownership is authoritative on the
-    ``spans`` table (which does). When ``ctx.project_id`` is empty (legacy DB /
-    test fixtures) ``project_filter`` yields no clause, preserving the previous
-    "act on any trace" behavior — so this is not a breaking change for
-    single-project installs.
-    """
-    clause, extra = project_filter(ctx)
-    row = db.fetchone(
-        f"SELECT 1 AS present FROM spans WHERE trace_id = ? {clause} LIMIT 1",
-        (trace_id, *extra),
-    )
-    return row is not None
 
 
 def _delete_traces(db: Any, trace_ids: list[str], ctx: Any | None = None) -> int:
@@ -1351,7 +1340,7 @@ def set_note(
     db = ctx.db()
     try:
         # N9: only annotate a trace owned by the caller's project.
-        if not _trace_in_project(db, ctx, trace_id):
+        if not trace_in_project(db, ctx, trace_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         if not body.note.strip():
             # Saving an empty note used to store an empty row, which
@@ -1383,7 +1372,7 @@ def delete_note(
     db = ctx.db()
     try:
         # N9: only touch a trace owned by the caller's project.
-        if not _trace_in_project(db, ctx, trace_id):
+        if not trace_in_project(db, ctx, trace_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         had_note = _read_note(db, trace_id) is not None
         db.execute("DELETE FROM trace_notes WHERE trace_id = ?", (trace_id,))
@@ -1402,7 +1391,7 @@ def toggle_favorite(
     db = ctx.db()
     try:
         # N9: only (un)favorite a trace owned by the caller's project.
-        if not _trace_in_project(db, ctx, trace_id):
+        if not trace_in_project(db, ctx, trace_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         existing = db.fetchone(
             "SELECT trace_id FROM trace_favorites WHERE trace_id = ?",

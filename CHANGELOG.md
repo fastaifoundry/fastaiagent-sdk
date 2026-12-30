@@ -195,6 +195,17 @@ Your code in the loop is no longer part of the run (see the first item under Fix
     keeps the file busy, the command says it was not fully cleaned (`StoredScrubReport.not_erased`).
   - Backups and copies you already made keep the text. See
     [Deleted text is erased from the file](docs/security.md#deleted-text-is-erased-from-the-file).
+- **A UI limited to one project opened another project's data.** This is only about an embedded
+  server with `build_app(project_id=...)` on a database that several projects share; `fastaiagent ui`
+  shows everything in its database by design and is unchanged. With an id or a prompt name from the
+  other project you could export its trace, open and rerun it on the replay page, compare against it,
+  and read a version or a diff of its prompt. When the server ran from the folder that holds the
+  database, you could also edit that prompt and move its aliases, and the other project's program then
+  loaded the edited text. All of these now answer 404, as the trace and prompt pages did. Records
+  stored with no project name answer 404 there too.
+  - `docs/ui/projects.md` now lists what a project limit does not cover, and
+    `scripts/verify_project_scoping.py` works again: the UI had refused each of its requests, which it
+    printed as a pass.
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -240,6 +251,9 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   `tests/e2e/test_connect_again_live.py` (real models, and a real plane read back).
 - `tests/test_redaction_coverage.py` (every message field, policy mode, way out and page, and what must
   not change) and `tests/e2e/test_redaction_live.py` (real models, a real plane and the Local UI).
+- `tests/test_project_scope_sweep.py` (every address of the UI server with another project's ids, and a
+  new address without a case fails) and `tests/e2e/test_project_scope_live.py` (two real projects on
+  real models). `tests/e2e/test_project_scoping.py` now checks first that the owner sees the data.
 - `tests/test_deleted_text_is_erased.py` (the raw file after each way to delete, files from older
   versions, and a file in use) and `tests/e2e/test_deleted_text_is_erased_live.py` (real models, the
   Local UI and the CLI as their own processes, and a purge while an agent runs).

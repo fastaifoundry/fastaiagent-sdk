@@ -16,7 +16,7 @@ from fastaiagent._internal.errors import ReplayError
 from fastaiagent.multimodal.format import resolve_wire_markers as _resolve_modify_input
 from fastaiagent.trace.replay import Replay
 from fastaiagent.trace.storage import TraceStore
-from fastaiagent.ui.deps import get_context, require_session
+from fastaiagent.ui.deps import get_context, require_session, trace_in_project
 
 router = APIRouter(prefix="/api/replay", tags=["replay"])
 
@@ -73,8 +73,19 @@ def _get_fork(fork_id: str) -> Any:
         return _forks[fork_id]
 
 
-def _replay_for(db_path: str, trace_id: str) -> Replay:
-    store = TraceStore(db_path=db_path)
+def _require_trace(ctx: Any, trace_id: str) -> None:
+    """404 for a trace of another project, as its own page answers (1.115.0)."""
+    db = ctx.db()
+    try:
+        if not trace_in_project(db, ctx, trace_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
+    finally:
+        db.close()
+
+
+def _replay_for(ctx: Any, trace_id: str) -> Replay:
+    _require_trace(ctx, trace_id)
+    store = TraceStore(db_path=ctx.db_path)
     try:
         return Replay.load(trace_id, store=store)
     except Exception as e:
@@ -90,7 +101,7 @@ def load_replay(
     from fastaiagent.trace.replay import recorded_middleware
 
     ctx = get_context(request)
-    replay = _replay_for(ctx.db_path, trace_id)
+    replay = _replay_for(ctx, trace_id)
     return {
         "steps": [s.model_dump() for s in replay.steps()],
         "tools": _tool_choices(replay, ctx),
@@ -186,7 +197,7 @@ def fork(
     _user: str = Depends(require_session),
 ) -> dict[str, str]:
     ctx = get_context(request)
-    replay = _replay_for(ctx.db_path, trace_id)
+    replay = _replay_for(ctx, trace_id)
     try:
         forked = replay.fork_at(body.step)
     except ReplayError as e:
@@ -313,6 +324,7 @@ async def rerun_fork(
         result = await forked.arerun()
     except ReplayError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
+    forked._ui_reruns = {*getattr(forked, "_ui_reruns", ()), result.trace_id}
     return {
         "fork_id": fork_id,
         "new_trace_id": result.trace_id,
@@ -338,6 +350,10 @@ def compare_fork(
 ) -> dict[str, Any]:
     ctx = get_context(request)
     forked = _get_fork(fork_id)
+    # This fork's own rerun is filed under the project of the folder the UI runs
+    # in, which can differ from the one it is limited to.
+    if against not in getattr(forked, "_ui_reruns", ()):
+        _require_trace(ctx, against)
     store = TraceStore(db_path=ctx.db_path)
     try:
         new_trace = store.get_trace(against)

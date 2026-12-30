@@ -683,11 +683,10 @@ same export is available via `fastaiagent export-trace --trace-id <id>
 
 #### Project scoping
 
-The header breadcrumb shows the current project name
-(`Local UI // my-project // auth disabled`). Every read endpoint
-filters by `project_id` so multiple projects can share a single
-Postgres backend without cross-contamination. See
-[Project scoping](projects.md).
+`fastaiagent ui` shows everything in the database it opens, which is the one
+in your project's folder by default. When several projects share one
+database, embed the server with `build_app(project_id=...)` to show one of
+them. See [Project scoping](projects.md).
 
 ### Agents
 

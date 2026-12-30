@@ -27,8 +27,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent
-sys.path.insert(0, "/Users/upendrabhandari/fastaiagent-sdk")
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
 
 from fastapi.testclient import TestClient
 
@@ -39,7 +39,6 @@ from fastaiagent.ui.server import build_app
 
 # Reuse the repo's hand-rolled LLM fake (not a mock library — it's a real
 # Python subclass of LLMClient that returns canned responses).
-sys.path.insert(0, "/Users/upendrabhandari/fastaiagent-sdk")
 from tests.conftest import MockLLMClient
 
 # ---------------------------------------------------------------------------
@@ -119,8 +118,10 @@ alpha_app = build_app(
 beta_app = build_app(
     db_path=str(SHARED_DB), no_auth=True, project_id="project-beta"
 )
-alpha = TestClient(alpha_app)
-beta = TestClient(beta_app)
+# The UI serves only loopback hosts: with the default ``http://testserver`` every
+# request was refused with 400, and "no leak" held for each refusal.
+alpha = TestClient(alpha_app, base_url="http://127.0.0.1")
+beta = TestClient(beta_app, base_url="http://127.0.0.1")
 
 
 def expect_only(client: TestClient, label: str, expected: str, forbidden: str) -> None:
@@ -132,8 +133,10 @@ def expect_only(client: TestClient, label: str, expected: str, forbidden: str) -
         f"/api/traces/{expected}/scores",
         f"/api/traces/threads",
         f"/api/agents",
-        f"/api/agents/{label}-agent",
-        f"/api/agents/{label}-agent/tools",
+        f"/api/traces/{expected}/export",
+        f"/api/replay/{expected}",
+        f"/api/agents/{label.removeprefix('project-')}-agent",
+        f"/api/agents/{label.removeprefix('project-')}-agent/tools",
         f"/api/workflows",
         f"/api/analytics?hours=24",
         f"/api/analytics/costs?group_by=agent&period=1d",
@@ -148,6 +151,7 @@ def expect_only(client: TestClient, label: str, expected: str, forbidden: str) -
         leaked = forbidden in body
         leak_marker = "  ✗ LEAK" if leaked else "  ✓"
         print(f"    {leak_marker}  {status}  {path}")
+        assert status == 200, f"{label} cannot open its own {path}: {status} {body[:200]}"
         assert not leaked, (
             f"LEAK: {label} client saw {forbidden!r} on {path}\n  body: {body[:300]}"
         )
@@ -188,6 +192,10 @@ print("\n▸ Step 5: cross-project per-id lookups must 404")
 r = alpha.get(f"/api/traces/{beta_trace}")
 print(f"  alpha → /traces/{beta_trace[:12]}…  {r.status_code}")
 assert r.status_code == 404, f"expected 404, got {r.status_code}"
+for path in (f"/api/traces/{beta_trace}/export", f"/api/replay/{beta_trace}"):
+    r = alpha.get(path)
+    print(f"  alpha → {path.replace(beta_trace, beta_trace[:12] + '…')}  {r.status_code}")
+    assert r.status_code == 404, f"expected 404, got {r.status_code}"
 
 # beta tries to fetch alpha's agent detail
 r = beta.get(f"/api/agents/alpha-agent")

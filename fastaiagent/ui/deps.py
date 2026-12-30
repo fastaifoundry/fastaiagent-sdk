@@ -97,6 +97,24 @@ def project_filter(ctx: AppContext, *, alias: str | None = None) -> tuple[str, t
     return f"AND {column} = ?", (ctx.project_id,)
 
 
+def trace_in_project(db: Any, ctx: Any, trace_id: str) -> bool:
+    """True if ``trace_id`` has at least one span in the caller's project.
+
+    security_audit_2 N9: ``trace_notes`` / ``trace_favorites`` carry no
+    ``project_id`` column, so the trace's ownership is authoritative on the
+    ``spans`` table (which does). When ``ctx.project_id`` is empty (legacy DB /
+    test fixtures) ``project_filter`` yields no clause, preserving the previous
+    "act on any trace" behavior — so this is not a breaking change for
+    single-project installs.
+    """
+    clause, extra = project_filter(ctx)
+    row = db.fetchone(
+        f"SELECT 1 AS present FROM spans WHERE trace_id = ? {clause} LIMIT 1",
+        (trace_id, *extra),
+    )
+    return row is not None
+
+
 def require_session(request: Request) -> str:
     """FastAPI dependency that returns the logged-in username.
 

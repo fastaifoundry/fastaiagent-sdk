@@ -19,6 +19,26 @@ def _registry(request: Request) -> PromptRegistry:
     return PromptRegistry(path=ctx.db_path)
 
 
+def _require_own_prompt(ctx: Any, slug: str, *, new_ok: bool = False) -> None:
+    """404 for a prompt another project owns, whether or not it exists.
+
+    Every address that takes a slug calls it (1.115.0). Only the prompt page did:
+    a UI limited to one project could read another's versions, edit its prompt
+    and move its aliases. ``new_ok`` lets a slug that is not used yet through.
+    """
+    if not ctx.project_id:
+        return
+    db = ctx.db()
+    try:
+        row = db.fetchone("SELECT project_id FROM prompts WHERE slug = ?", (slug,))
+    finally:
+        db.close()
+    if row is None and new_ok:
+        return
+    if row is None or row["project_id"] != ctx.project_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Prompt '{slug}' not found")
+
+
 @router.get("")
 def list_prompts(request: Request, _user: str = Depends(require_session)) -> dict[str, Any]:
     ctx = get_context(request)
@@ -92,19 +112,7 @@ def get_prompt(
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
     ctx = get_context(request)
-    if ctx.project_id:
-        # 404 cross-project lookups before opening the registry to avoid
-        # confirming the slug exists in another project.
-        db = ctx.db()
-        try:
-            row = db.fetchone(
-                "SELECT 1 FROM prompts WHERE slug = ? AND project_id = ? LIMIT 1",
-                (slug, ctx.project_id),
-            )
-        finally:
-            db.close()
-        if row is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Prompt '{slug}' not found")
+    _require_own_prompt(ctx, slug)
     reg = _registry(request)
     try:
         payload = _version_payload(reg, slug, None)
@@ -216,6 +224,7 @@ def get_version(
     version: str,
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
+    _require_own_prompt(get_context(request), slug)
     reg = _registry(request)
     try:
         return _version_payload(reg, slug, int(version))
@@ -231,6 +240,7 @@ def diff_versions(
     b: int,
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
+    _require_own_prompt(get_context(request), slug)
     reg = _registry(request)
     try:
         side_a = reg.load(slug, version=a, resolve_fragments=False)
@@ -283,6 +293,7 @@ def set_alias(
             status.HTTP_403_FORBIDDEN,
             "This registry is external. Set aliases from the environment that owns it.",
         )
+    _require_own_prompt(get_context(request), slug)
     try:
         reg.set_alias(slug, body.version, alias)
     except PromptNotFoundError as e:
@@ -303,6 +314,7 @@ def delete_alias(
             status.HTTP_403_FORBIDDEN,
             "This registry is external. Remove aliases from the environment that owns it.",
         )
+    _require_own_prompt(get_context(request), slug)
     if not reg.delete_alias(slug, alias):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Alias '{alias}' not found for '{slug}'")
     return {"slug": slug, "aliases": reg.aliases(slug)}
@@ -333,6 +345,7 @@ def update_prompt(
             "This registry is external. Edit prompts via code or from the "
             "environment that owns this path.",
         )
+    _require_own_prompt(ctx, slug, new_ok=True)
     # Stamp the new version with the *active* project so the UI's
     # project-scoped reads see it. Without this, ``safe_get_project_id()``
     # fallback inside the storage layer can write a different project id
