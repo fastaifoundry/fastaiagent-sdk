@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { TraceStatusBadge } from "./TraceStatusBadge";
 import { WorkflowBadge } from "./WorkflowBadge";
-import { copyToClipboard, formatCost, formatDurationMs, formatTokens } from "@/lib/format";
+import { copyToClipboard, formatDurationMs, formatTokens, traceCostLabel } from "@/lib/format";
 import type { TraceDetail } from "@/lib/types";
 import { Timestamp } from "@/components/shared/Timestamp";
 
@@ -13,9 +13,9 @@ interface Props {
   duration_ms: number | null;
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col" title={title}>
       <span className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
         {label}
       </span>
@@ -25,6 +25,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 }
 
 export function TraceSummaryBar({ trace, duration_ms }: Props) {
+  const cost = traceCostLabel(trace);
   return (
     <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border bg-card px-4 py-3">
       <div className="flex flex-wrap items-center gap-6">
@@ -72,7 +73,7 @@ export function TraceSummaryBar({ trace, duration_ms }: Props) {
         <Stat label="Duration" value={formatDurationMs(duration_ms)} />
         <Stat label="Spans" value={String(trace.span_count)} />
         <Stat label="Tokens" value={formatTokens(trace.total_tokens)} />
-        <Stat label="Cost" value={formatCost(trace.total_cost_usd)} />
+        <Stat label="Cost" value={cost.text} title={cost.title} />
       </div>
     </div>
   );

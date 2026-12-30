@@ -127,6 +127,16 @@ describe("TraceDetailPage", () => {
     await waitFor(() => expect(urls().slice(plain.length).sort()).toEqual(paths.sort()));
   });
 
+  it("marks a cost that misses a model call with no price (1.115.0)", async () => {
+    stub(detail({ total_cost_usd: 0.0042, cost_known: false }));
+    renderPage();
+    const cost = await screen.findByText("≥ $0.0042");
+    expect(cost.closest("[title]")).toHaveAttribute(
+      "title",
+      "at least this much: a model call had no price"
+    );
+  });
+
   it("shows the trace's note", async () => {
     stub(detail({ note: { text: "bad refund", updated_at: "2026-10-14T00:00:00Z" } }));
     renderPage();

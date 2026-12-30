@@ -31,6 +31,8 @@ export interface TraceRow {
   agent_name: string | null;
   thread_id: string | null;
   total_cost_usd: number | null;
+  /** False: a model call has no price, so the cost misses it (1.115.0). */
+  cost_known?: boolean;
   total_tokens: number | null;
   runner_type: RunnerType;
   runner_name: string | null;
@@ -114,6 +116,8 @@ export interface TraceDetail {
   agent_name: string | null;
   thread_id: string | null;
   total_cost_usd: number | null;
+  /** See `TraceRow.cost_known` (1.115.0). */
+  cost_known?: boolean;
   total_tokens: number | null;
   span_count: number;
   runner_type: RunnerType;

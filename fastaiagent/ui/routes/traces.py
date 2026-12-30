@@ -45,6 +45,9 @@ class TraceRow(BaseModel):
     agent_name: str | None = None
     thread_id: str | None = None
     total_cost_usd: float | None = None
+    # False: a model call has no price, so ``total_cost_usd`` misses it, or is
+    # null when no call has one (1.115.0). The UI puts "≥" before the sum.
+    cost_known: bool = True
     total_tokens: int | None = None
     runner_type: str = "agent"
     runner_name: str | None = None
@@ -198,6 +201,7 @@ def _summarize_trace(spans: list[dict[str, Any]]) -> dict[str, Any]:
         "agent_name": agent_name,
         "thread_id": thread_id,
         "total_cost_usd": rollup.cost_usd or None,
+        "cost_known": not rollup.unpriced,
         "total_tokens": rollup.tokens,
         "start_time": start_time,
         "end_time": end_time,
@@ -568,6 +572,7 @@ def list_traces(
                         agent_name=summary["agent_name"],
                         thread_id=summary["thread_id"],
                         total_cost_usd=summary["total_cost_usd"],
+                        cost_known=summary["cost_known"],
                         total_tokens=summary["total_tokens"],
                         runner_type=summary["runner_type"],
                         runner_name=summary["runner_name"],
@@ -1107,6 +1112,7 @@ def get_trace(
             "agent_name": summary["agent_name"],
             "thread_id": summary["thread_id"],
             "total_cost_usd": summary["total_cost_usd"],
+            "cost_known": summary["cost_known"],
             "total_tokens": summary["total_tokens"],
             "span_count": len(spans),
             "runner_type": summary["runner_type"],

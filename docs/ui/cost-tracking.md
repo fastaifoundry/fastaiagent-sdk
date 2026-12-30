@@ -103,6 +103,11 @@ private fine-tune, an unpriced deployment), the eval run's cost is flagged
 `*_cost_known: false` and the page shows it as partial; a run with nothing
 traced shows "—", never `$0.00`.
 
+The Traces list and the trace page do the same (1.115.0): "≥ $0.0042" is at least
+this much, because a model call in the trace has no price, and "—" is no known cost
+at all. `GET /api/traces`, `GET /api/traces/{id}` and the
+[export](export-trace.md#when-a-cost-is-not-known) say it as `cost_known: false`.
+
 **Tokens are counted once.** The root agent span also carries a roll-up,
 `agent.tokens_used`. The Traces list and trace detail used to add it *and* each
 call's tokens, so every agent trace showed twice its tokens. The per-call

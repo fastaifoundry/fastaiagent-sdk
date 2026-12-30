@@ -19,6 +19,7 @@ import logging
 import math
 import sqlite3
 import threading
+import weakref
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -135,6 +136,8 @@ def plane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Plane]:
 def checkpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SQLiteCheckpointer:
     # Writes do not start a drain of their own; each test drains when it is ready.
     monkeypatch.setattr(platform_replica, "kick", lambda cp: None)
+    # Nor does a drain send what an earlier test's store, not yet collected, still holds.
+    monkeypatch.setattr(platform_replica, "_REGISTRY", weakref.WeakSet())
     store = SQLiteCheckpointer(db_path=str(tmp_path / "ckpt.db"))
     store.setup()
     return store

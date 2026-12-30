@@ -27,6 +27,7 @@ from fastaiagent.trace.storage import duration_ms as _duration_ms
 from fastaiagent.trace.top_steps import run_status, run_steps
 from fastaiagent.ui.attrs import attr, trace_cost_usd
 from fastaiagent.ui.pricing import compute_cost_usd
+from fastaiagent.ui.trace_cost import rollup_spans
 
 EXPORT_VERSION = "1.0"
 
@@ -109,7 +110,7 @@ def build_export_payload(
                 "events": events,
                 "model": attrs.get("gen_ai.request.model"),
                 "tokens": tokens,
-                "cost": round(cost, 6) if cost else None,
+                "cost": round(cost, 8) if cost else None,
             }
         )
 
@@ -142,7 +143,9 @@ def build_export_payload(
             else max((r.get("end_time") or "" for r in span_rows), default=None),
         ),
         "total_tokens": total_tokens,
-        "total_cost": round(total_cost, 6) if total_cost else 0.0,
+        "total_cost": round(total_cost, 8) if total_cost else 0.0,
+        # False: a model call has no price, so ``total_cost`` misses it (1.115.0).
+        "cost_known": not rollup_spans(span_rows).unpriced,
         "workflow_type": runner_type,
         "runner": runner_name,
         "execution_id": execution_id,

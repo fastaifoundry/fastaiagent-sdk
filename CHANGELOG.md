@@ -234,6 +234,14 @@ Your code in the loop is no longer part of the run (see the first item under Fix
     finished. Usually that is a few milliseconds later, but your own `trace_context(...)` block that
     works on after the agent ended seconds too early. `Replay.summary()`, `traces export` and
     `Replay.from_platform()` show the same time.
+- **The export said a run cost 0.0 when its price was not known.** The trace export, from the Local UI
+  and from `export-trace`, now has `cost_known` next to `total_cost`. It is `false` when a model call
+  has no known price, or the provider sent no token counts: `total_cost` then misses that call. It
+  works for older traces too.
+  - The Traces list, the trace page and the Compare picker show such a partial sum as "≥ $0.0042", as
+    the Eval pages do; those now also mark a call without token counts. `GET /api/traces` and
+    `GET /api/traces/{id}` gain the same `cost_known`.
+  - The export keeps eight decimals of a cost, not six: a call of $0.0000045 was written as $0.000005.
 - **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
   the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
   span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the

@@ -250,7 +250,9 @@ Analytics, and `traces purge --older-than-days` never deleted any of them.
 ### Trace detail
 
 Summary bar across the top with trace id, agent, duration, span count,
-tokens, cost, and status pill. The left pane is a Gantt-style span tree —
+tokens, cost, and status pill. A cost with "≥" is at least that much: a model
+call in the trace [has no known price](cost-tracking.md#where-a-cost-belongs-1890).
+The left pane is a Gantt-style span tree —
 icons and colors per span type (agent / LLM / tool / retrieval / guardrail),
 indentation reflects the parent→child relationship, error spans are marked.
 The right pane is an inspector with four tabs:

@@ -37,6 +37,10 @@ class TraceRollup:
     tokens: int | None
     duration_ms: float | None
     """The root span's wall-clock duration."""
+    unpriced: bool = False
+    """A model call has no price, or no token counts to price, so ``cost_usd``
+    misses it (1.115.0). Not the opposite of ``cost_known``: a trace that called
+    no model is neither."""
 
 
 def _attrs(raw: Any) -> dict[str, Any]:
@@ -93,6 +97,9 @@ def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
                 leaf_priced += 1
             elif (tin or 0) + (tout or 0) > 0:
                 unpriced_calls += 1
+        elif a.get("gen_ai.response.finish_reason") and a.get("replay.mode") != "recorded":
+            # The model answered and the provider sent no token counts (1.115.0).
+            unpriced_calls += 1
         rt = _num(attr(a, "agent.tokens_used"))
         if rt is not None:
             rollup_tokens = (rollup_tokens or 0) + int(rt)
@@ -117,7 +124,11 @@ def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
         cost, known = None, False
     tokens = leaf_tokens if leaf_token_spans else rollup_tokens
     return TraceRollup(
-        cost_usd=cost, cost_known=known, tokens=tokens or None, duration_ms=duration_ms
+        cost_usd=cost,
+        cost_known=known,
+        tokens=tokens or None,
+        duration_ms=duration_ms,
+        unpriced=unpriced_calls > 0 and not known,
     )
 
 
