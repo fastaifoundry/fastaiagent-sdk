@@ -408,6 +408,20 @@ class EvalRunExporter(SpanExporter):
             self._store = EvalRunStore(db_path=self._db_path)
         return self._store
 
+    def waiting(self) -> set[str]:
+        """The runs the next :meth:`export` would send. Waits for a drain on another
+        thread first: it is sending them, and export() would leave them to it."""
+        from fastaiagent._internal.project import safe_get_project_id
+
+        store = self._get_store()
+        while True:
+            with _drain_lock:
+                if store.db_path not in _draining:
+                    break
+            time.sleep(0.02)
+        pending = store.fetch_unsynced(self._DRAIN_LIMIT, safe_get_project_id())
+        return {p.run_id for p in pending}
+
     def export(self, spans: Sequence[ReadableSpan] = ()) -> SpanExportResult:
         """Drain the outbox, one drain per database file at a time (1.99.0).
 

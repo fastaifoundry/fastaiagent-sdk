@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+from collections.abc import Callable
 from typing import Any
 
 from fastaiagent._version import __version__
@@ -71,6 +73,7 @@ class _Connection:
         # ``target`` (split-origin dev). Defaults to ``target`` when unset.
         self.console_url: str | None = None
         self._platform_processor: Any = None
+        self._platform_exporter: Any = None
         self._hitl_processor: Any = None
         self._eval_processor: Any = None
         # Agent-CI verdict egress posture. None = unset (resolved against
@@ -451,6 +454,7 @@ def connect(
             processor = BatchSpanProcessor(exporter)
             if add_span_processor(processor):
                 _connection._platform_processor = processor
+                _connection._platform_exporter = exporter
         except Exception:
             logger.debug("Could not register platform trace exporter", exc_info=True)
     elif not export_traces:
@@ -568,21 +572,60 @@ def push(agent: Any, *, force: bool = True) -> Any:
 
 def _stop_trace_sender() -> None:
     """Send the traces that still wait, then stop the sender ``connect()`` started."""
-    if _connection._platform_processor is None:
+    processor, exporter = _connection._platform_processor, _connection._platform_exporter
+    if processor is None:
         return
     try:
-        _connection._platform_processor.force_flush(timeout_millis=5000)
-        _connection._platform_processor.shutdown()
+        if exporter is not None:
+            exporter.tried = set()
+        processor.shutdown()  # sends what it holds first; a flush would also take new spans
+        if exporter is not None and _connection.is_connected:
+            from fastaiagent._internal.outbox import send_all
+
+            send_all(exporter, exporter.tried)
+            exporter.shutdown()
     except Exception:
         logger.debug("Failed to flush/shutdown the platform trace processor", exc_info=True)
-    _connection._platform_processor = None
+    _connection._platform_processor = _connection._platform_exporter = None
+
+
+def _send_waiting(get_exporter: Callable[[], Any]) -> None:
+    from fastaiagent._internal.outbox import send_all
+
+    try:
+        send_all(get_exporter())
+    except Exception:
+        logger.debug("Could not send what waits on disconnect", exc_info=True)
+
+
+def _start_sending_approvals_and_evals() -> list[threading.Thread]:
+    """Send the approval events and eval runs that still wait (1.115.0), beside the
+    traces: a plane that hangs is then waited for once, not once for each."""
+    from fastaiagent.eval.platform_export import eval_export_enabled, get_eval_exporter
+    from fastaiagent.trace.hitl_export import get_hitl_exporter
+
+    exporters: list[Callable[[], Any]] = [get_hitl_exporter]
+    if eval_export_enabled():
+        exporters.append(get_eval_exporter)
+    started = []
+    for get_exporter in exporters:
+        thread = threading.Thread(target=_send_waiting, args=(get_exporter,), daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:  # called from atexit: Python starts no more threads
+            _send_waiting(get_exporter)
+        else:
+            started.append(thread)
+    return started
 
 
 def disconnect() -> None:
     """Disconnect from platform. Revert to local-only mode.
 
-    Forces a flush of any pending trace spans before disconnecting, and logs a
-    short session summary so the last thing a developer sees is proof it flushed.
+    First sends every trace, approval event, eval run and checkpoint that still
+    waits, also from an outage earlier on. When the plane is down each is tried once
+    more and stays in ``local.db`` for the next connected program. Logs a short
+    session summary.
     """
     # Session summary (Gap 2 DX) — emitted before teardown, via the logger.
     try:
@@ -598,21 +641,10 @@ def disconnect() -> None:
     except Exception:
         logger.debug("Could not build session summary on disconnect", exc_info=True)
 
+    others = _start_sending_approvals_and_evals() if _connection.is_connected else []
     _stop_trace_sender()
-    if _connection._hitl_processor is not None:
-        try:
-            _connection._hitl_processor.force_flush(timeout_millis=5000)
-            _connection._hitl_processor.shutdown()
-        except Exception:
-            logger.debug("Failed to flush/shutdown HITL processor on disconnect", exc_info=True)
-        _connection._hitl_processor = None
-    if _connection._eval_processor is not None:
-        try:
-            _connection._eval_processor.force_flush(timeout_millis=5000)
-            _connection._eval_processor.shutdown()
-        except Exception:
-            logger.debug("Failed to flush/shutdown eval processor on disconnect", exc_info=True)
-        _connection._eval_processor = None
+    for thread in others:
+        thread.join()
     # Flush any pending checkpoint replications before tearing the connection
     # down (WS2 durability — non-lossy). Runs while still connected.
     try:
@@ -622,6 +654,16 @@ def disconnect() -> None:
     except Exception:
         logger.debug("Could not flush checkpoint outbox on disconnect", exc_info=True)
     _connection.api_key = None
+    # Stopped once disconnected: their last flush has nothing left to do, and must not
+    # wait for a plane that is down a second time.
+    for name in ("_hitl_processor", "_eval_processor"):
+        processor = getattr(_connection, name)
+        if processor is not None:
+            try:
+                processor.shutdown()
+            except Exception:
+                logger.debug("Failed to shut down %s on disconnect", name, exc_info=True)
+            setattr(_connection, name, None)
     _connection.project = None
     _connection.domain_id = None
     _connection.project_id = None

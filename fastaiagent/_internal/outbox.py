@@ -1,4 +1,7 @@
-"""Sending the approval and eval queues so that a bad item holds back only itself (1.115.0).
+"""What the trace, approval and eval queues share when they send (1.115.0).
+
+:func:`send_all` is how ``disconnect()`` empties a queue. The rest is for approvals and
+evals, and makes a bad item hold back only itself.
 
 Both queues send their oldest rows as one batch and take them off the queue after a 2xx.
 A batch that failed because of one row stayed whole at the front, so every later row
@@ -39,6 +42,35 @@ class Answer(NamedTuple):
         500 to a value its database will not take. Every other 4xx is about the
         connection (a bad key, no permission, a rate limit) and holds for any item."""
         return self.code is not None and (self.code in (400, 413, 422) or self.code >= 500)
+
+
+class Exporter(Protocol):
+    _DRAIN_LIMIT: int  #: The most items one export sends.
+    _MAX_UNSYNCED: int  #: The most items that wait.
+
+    def export(self, spans: Any) -> Any: ...
+
+    def waiting(self) -> set[str]:
+        """The ids the next :meth:`export` would send."""
+
+
+def send_all(exporter: Exporter, tried: set[str] | None = None) -> None:
+    """Export until nothing waits, or until all that waits has just been tried: the plane
+    is down, or will not take it. ``tried`` is what an export just before this one sent.
+
+    One export sends one batch, and a flush of the span processor starts none unless a
+    span was recorded since the last try. So after an outage ``disconnect()`` sent nothing.
+
+    Threads that go on recording cannot keep it here: it ends after as many batches as a
+    full queue needs.
+    """
+    tried = tried or set()
+    for _ in range(exporter._MAX_UNSYNCED // exporter._DRAIN_LIMIT + 1):
+        waiting = exporter.waiting()
+        if waiting <= tried:
+            return
+        tried = waiting
+        exporter.export([])
 
 
 class Post(Protocol):

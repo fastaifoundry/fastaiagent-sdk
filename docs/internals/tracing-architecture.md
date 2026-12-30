@@ -375,7 +375,7 @@ Headers: `X-API-Key: {api_key}`, `Content-Type: application/json`, `User-Agent: 
 
 ### Flush and disconnect
 
-`fa.disconnect()` calls `_platform_processor.force_flush(timeout_millis=5000)` to drain any remaining batched spans, then `shutdown()` to stop the background thread.
+`fa.disconnect()` calls `_platform_processor.shutdown()`, which exports the batch it holds and stops the background thread. That alone is not enough: the processor exports only when it holds a new span, and one export sends at most 500. So `send_all()` (`_internal/outbox.py`, 1.115.0) then exports until `waiting()` is empty, or until all that waits has just been tried. Approval events and eval runs go through the same function on their own threads, at the same time, so a plane that hangs is waited for once. Checkpoints follow with their own loop.
 
 ---
 

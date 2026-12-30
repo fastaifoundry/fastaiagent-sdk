@@ -21,7 +21,8 @@ skipped. It also found that `TraceData.publish()` sent prompts and outputs with
 `connect(export_traces=False)` after a `connect()` kept sending them. And one span the
 control plane could not take stopped every later trace, often without a warning; checkpoints,
 approval events and eval results had the same fault. Read those two if a connected app went quiet.
-Last, text that another system cut in the middle of an emoji crashed a run; it no longer does.
+`disconnect()` left traces behind after a short outage; it now sends them. Last, text that another
+system cut in the middle of an emoji crashed a run; it no longer does.
 
 ### Changed — a rerun may now refuse
 
@@ -97,7 +98,16 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   connects once is unchanged. See [Parameters](docs/platform/index.md#parameters).
   - `connect()` called again also started one more sender each time: a trace could be sent twice (the
     plane ignores the copy), `disconnect()` could leave a trace unsent, and threads added up. There is
-    now one. With another key or target, waiting traces go out on the old connection first.
+    now one. With another key or target, traces just recorded go out on the old connection first.
+- **`disconnect()` left traces, approvals and eval results behind.** After a short outage it sent
+  nothing, although the plane was back: the background try had failed and nothing started another.
+  They went out only if a later program on the machine ran an agent, so a one-off container never
+  sent them, and nothing said so. An approval or eval result recorded just before `disconnect()`
+  could be left behind on a healthy plane too, and so could a few spans of a large burst. Now
+  `disconnect()` sends until nothing waits. When the plane is still down it tries once more (about 1.5
+  seconds, or about 30 when the plane does not answer) and all of it stays queued. A backlog sent this
+  way counts toward a monthly trace limit, as it would have later. See
+  [Disconnecting](docs/platform/index.md#disconnecting).
 - **One bad span stopped every later trace from reaching the plane.** The exporter sends the oldest
   waiting spans as one batch, and a batch that failed stayed at the front of the queue for up to 7
   days, across restarts. Three things caused it: a backlog over the plane's request size limit after
@@ -173,6 +183,9 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   claude-haiku-5-5).
 - `tests/test_publish_export_policy.py` (`publish()` against the automatic export, as both arrive at
   a server) and `tests/e2e/test_publish_privacy_live.py` (real models, and a real plane read back).
+- `tests/test_disconnect_sends_all.py` (traces, approvals and evals after an outage, and a plane that
+  stays down, hangs or refuses) and `tests/e2e/test_disconnect_live.py` (real models, and a real plane
+  behind a proxy that can be down).
 - `tests/test_connect_again.py` (every order of `connect()`, traces off and `disconnect()`) and
   `tests/e2e/test_connect_again_live.py` (real models, and a real plane read back).
 - `tests/test_half_emoji.py` (each provider, pause, store and page, and that other text is unchanged)

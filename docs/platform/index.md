@@ -323,9 +323,9 @@ outage never loses spans:
    4xx (e.g. a bad key) is **not** retried: the spans stay queued for the next
    export. A batch refused for its content is split instead (below).
 3. Spans are marked acked (`synced=1`) only after a confirmed `2xx`. Anything
-   still un-acked stays buffered and **re-drains on the next export** — when the
-   platform comes back, the backlog flushes automatically. No reconnect hook is
-   needed.
+   still un-acked stays buffered and **re-drains on the next export**: when the
+   next trace is recorded, or on `disconnect()` ([below](#disconnecting)). No
+   reconnect hook is needed.
 
 Re-sending is safe: `/traces/ingest` is **idempotent by `span_id`** (a span
 already stored returns `{"ingested": 0}`), so an outage that overlaps a partial
@@ -394,6 +394,20 @@ below to push one on demand.
 fa.disconnect()
 # Reverts to local-only mode
 ```
+
+**End a script with `disconnect()`.** It first sends every trace, approval, eval result and
+checkpoint that still waits, also from an outage earlier in the run or in an earlier program
+(since 1.115.0). A program that ends without it can leave some of them behind: they stay in
+`local.db` until a later program on the same machine connects, which never happens in a
+one-off container.
+
+When the plane is still down, each is tried once more and then stays queued; nothing is
+lost. That takes about 1.5 seconds, or about 30 when the plane takes the connection but does
+not answer.
+
+> Before 1.115.0 `disconnect()` sent nothing that an earlier try had failed to send. A script
+> that ran during a short outage left its trace behind although the plane was back, without a
+> warning.
 
 ## Error Handling
 

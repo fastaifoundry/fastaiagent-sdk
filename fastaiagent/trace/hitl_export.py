@@ -346,6 +346,13 @@ class HitlEventExporter(SpanExporter):
             self._store = HitlEventStore()
         return self._store
 
+    def waiting(self) -> set[str]:
+        """The events the next :meth:`export` would send."""
+        from fastaiagent._internal.project import safe_get_project_id
+
+        pending = self._get_store().fetch_unsynced(self._DRAIN_LIMIT, safe_get_project_id())
+        return {e.event_id for e in pending}
+
     def export(self, spans: Sequence[ReadableSpan] = ()) -> SpanExportResult:
         """Drain buffered HITL events from local SQLite and push them."""
         from fastaiagent.client import _connection

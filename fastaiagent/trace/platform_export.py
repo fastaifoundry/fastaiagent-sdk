@@ -155,6 +155,14 @@ class PlatformSpanExporter(SpanExporter):
     def __init__(self) -> None:
         # Lazily opened in the bg thread on first export(); cached thereafter.
         self._store: TraceStore | None = None
+        #: The spans the last export() sent or tried to send, for ``disconnect()``.
+        self.tried: set[str] = set()
+
+    def waiting(self) -> set[str]:
+        """The spans the next :meth:`export` would send."""
+        from fastaiagent._internal.project import safe_get_project_id
+
+        return self._get_store().unsynced_ids(self._DRAIN_LIMIT, safe_get_project_id())
 
     def _get_store(self) -> TraceStore:
         if self._store is None:
@@ -184,6 +192,7 @@ class PlatformSpanExporter(SpanExporter):
                 return SpanExportResult.SUCCESS
 
             pending = store.fetch_unsynced(limit=self._DRAIN_LIMIT, project_id=pid)
+            self.tried = {s.span_id for s in pending}
             if pending:
                 # Egress filter (N3/N4): local.db keeps full fidelity, but what
                 # leaves the machine has payloads stripped when the operator set

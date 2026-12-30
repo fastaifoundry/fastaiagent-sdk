@@ -746,6 +746,15 @@ class TraceStore:
             )
         return [self._row_to_span(r) for r in rows]
 
+    def unsynced_ids(self, limit: int, project_id: str | None = None) -> set[str]:
+        """The ids of the spans :meth:`fetch_unsynced` would return, without their content."""
+        rows = self._db.fetchall(
+            "SELECT span_id FROM spans WHERE synced = 0 AND project_id = COALESCE(?, project_id) "
+            "ORDER BY start_time LIMIT ?",
+            (project_id, limit),
+        )
+        return {row["span_id"] for row in rows}
+
     def mark_synced(self, span_ids: list[str]) -> None:
         """Mark spans the plane confirmed (a 2xx) — the only ones ``prune`` deletes.
 
