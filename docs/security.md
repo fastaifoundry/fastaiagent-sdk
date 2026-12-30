@@ -190,7 +190,10 @@ attachment rows of traces that have no spans left and every kept copy no row
 refers to, leaving anything written in the last hour to a run that may still be
 in progress; until 1.115.0 pruning left attachments behind. `fastaiagent traces
 purge --attachments` deletes the purged traces' rows and, at once, their kept
-copies that no remaining trace uses.
+copies that no remaining trace uses. Since 1.115.0 it also deletes attachments
+whose trace is already gone, except those written in the last hour, and deleting
+a trace in the Local UI deletes its attachments. Before, the UI left them, and
+they still opened.
 
 The root span also records the input's layout, `agent.input.parts` (its text
 parts verbatim, and the paths and URLs its media came from), so a replay can

@@ -176,7 +176,9 @@ name, and thread id. Every row carries a **Workflow** badge that tells you
 at a glance whether the trace was a single agent or a multi-agent
 orchestration. Per-row copy-trace-id, favorite, and delete buttons. Click
 any row to open the detail view; multi-select + bulk delete available
-from a sticky toolbar.
+from a sticky toolbar. Deleting a trace also deletes its images and files
+(since 1.115.0), notes, favorite and guardrail events from this machine. A copy
+already sent to a control plane stays there.
 
 ![Traces list](screenshots/02-traces.png)
 

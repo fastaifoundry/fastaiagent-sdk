@@ -386,8 +386,8 @@ export function TracesTable({ rows, hideBulkSelect }: Props) {
                 : "Delete this trace?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Spans, notes, favorites, and linked guardrail events are removed
-              from <code>local.db</code>. Eval cases that reference the trace
+              Spans, images and files, notes, favorites, and linked guardrail events
+              are removed from this machine. Eval cases that reference the trace
               are kept (trace_id is set to null). This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>

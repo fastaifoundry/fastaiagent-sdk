@@ -23,8 +23,9 @@ control plane could not take stopped every later trace, often without a warning;
 approval events and eval results had the same fault. Read those two if a connected app went quiet.
 `disconnect()` left traces behind after a short outage; it now sends them. Text that another
 system cut in the middle of an emoji crashed a run; it no longer does. Two messages about
-traces that were never sent gave wrong advice. Last, a `RedactionPolicy` left some prompts and error
-texts readable, some of them on the plane.
+traces that were never sent gave wrong advice. A `RedactionPolicy` left some prompts and error
+texts readable, some of them on the plane. Last, deleting a trace left its images and notes on the
+machine.
 
 ### Changed — a rerun may now refuse
 
@@ -170,6 +171,16 @@ Your code in the loop is no longer part of the run (see the first item under Fix
     page or on the *Scores* card of a trace.
   - The docs now say what a policy does not cover: checkpoints and approval events. See
     [`RedactionPolicy`](docs/security.md#redactionpolicy-mask-matched-substrings).
+- **Deleting a trace left part of it on the machine.**
+  - *In the Local UI,* the trace's image stayed in `local.db`, and with
+    `FASTAIAGENT_TRACE_FULL_IMAGES=1` so did the original beside it. Both still opened at their
+    address. They now go with the trace, and the confirmation says so. An image another trace uses
+    stays until that trace goes.
+  - *`traces purge`* left the traces' notes and favorites. They now go too, with those an earlier purge
+    left. Without `--attachments` it still keeps images, and now says how many and how to delete them.
+  - *`traces purge --attachments`* after a purge without it said "No matching traces" and the images
+    stayed for good. It now deletes images whose trace is gone, except those saved in the last hour.
+    See [`traces purge`](docs/cli/index.md#traces-purge).
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -215,6 +226,9 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   `tests/e2e/test_connect_again_live.py` (real models, and a real plane read back).
 - `tests/test_redaction_coverage.py` (every message field, policy mode, way out and page, and what must
   not change) and `tests/e2e/test_redaction_live.py` (real models, a real plane and the Local UI).
+- `tests/test_delete_leaves_nothing.py` (each way to delete, shared images, runs in progress and older
+  files) and `tests/e2e/test_delete_leaves_nothing_live.py` (real models reading a real image, the
+  Local UI and the real CLI).
 - `tests/test_unsent_span_messages.py` (every mark, and files from older versions) and
   `tests/e2e/test_unsent_span_messages_live.py` (real models, the real CLI and a real plane read back).
 - `tests/test_half_emoji.py` (each provider, pause, store and page, and that other text is unchanged)

@@ -104,6 +104,30 @@ fastaiagent traces export <trace_id> --format json
     is a usage error, exit `2`, since 1.97.0) and writes to stdout; shell
     redirection is how you get a file.
 
+### `traces purge`
+
+Deletes traces from `local.db`, whether they were sent to a control plane or
+not. A copy the plane already has stays there.
+
+```bash
+fastaiagent traces purge --older-than-days 30                 # asks first
+fastaiagent traces purge --older-than-days 30 --attachments   # images and files too
+fastaiagent traces purge --attachments -y                     # everything, no prompt
+```
+
+A trace's notes, favorite and guardrail events go with it. Its images and files
+stay unless you pass `--attachments`; the command then says how many it kept and
+how to delete them. An image that a remaining trace also uses stays.
+
+`--attachments` also deletes images whose trace is already gone, for example
+after an earlier purge without it. Those saved in the last hour stay, because a
+run in progress saves its images before its trace appears; run the command again
+later to delete them.
+
+Before 1.115.0 notes and favorites were left behind, and images left by an
+earlier purge could not be deleted. The next `traces purge` removes such notes
+and favorites, or only those older than `--older-than-days` when you pass it.
+
 ### `traces scrub-secrets`
 
 *New in 1.89.0.* Removes credentials that an SDK older than 1.89.0 may have

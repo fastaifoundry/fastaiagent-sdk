@@ -34,7 +34,7 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -172,23 +172,51 @@ def delete_attachments(db: SQLiteHelper, where: str = "", params: tuple[Any, ...
     with a leading space, or ``""`` for all), then their kept copies that no
     remaining row refers to. Returns the number of rows deleted.
 
-    Used by ``fastaiagent traces purge --attachments``: the person asked for
-    these attachments to go, so their copies go now, not after a grace period.
+    Used by ``fastaiagent traces purge --attachments`` and by deleting a trace in
+    the Local UI: the person asked for these attachments to go, so their copies
+    go now, not after a grace period.
     """
     fingerprints = _fingerprints(db, where, params)
     row = db.fetchone(f"SELECT COUNT(*) AS n FROM trace_attachments{where}", params)
     n_rows = int(row["n"]) if row else 0
     if n_rows:
         db.execute(f"DELETE FROM trace_attachments{where}", params)
-    _delete_kept_files(db, fingerprints, older_than=None)
+    if fingerprints:
+        _delete_kept_files(db, fingerprints, older_than=None)
     return n_rows
+
+
+def delete_attachments_of(db: SQLiteHelper, trace_ids: list[str]) -> int:
+    """:func:`delete_attachments` for these traces. Returns the number of rows deleted."""
+    n_rows = 0
+    for i in range(0, len(trace_ids), 500):
+        chunk = trace_ids[i : i + 500]
+        marks = ",".join("?" * len(chunk))
+        n_rows += delete_attachments(db, f" WHERE trace_id IN ({marks})", tuple(chunk))
+    return n_rows
+
+
+def _orphaned(grace_seconds: int) -> tuple[str, tuple[str]]:
+    cutoff = (datetime.now(tz=timezone.utc) - timedelta(seconds=grace_seconds)).isoformat()
+    return (
+        " WHERE created_at < ? AND trace_id NOT IN (SELECT DISTINCT trace_id FROM spans)",
+        (cutoff,),
+    )
+
+
+def count_orphaned_attachments(db: SQLiteHelper, *, grace_seconds: int = 3600) -> int:
+    """How many rows :func:`delete_orphaned_attachments` would delete."""
+    where, params = _orphaned(grace_seconds)
+    row = db.fetchone(f"SELECT COUNT(*) AS n FROM trace_attachments{where}", params)
+    return int(row["n"]) if row else 0
 
 
 def delete_orphaned_attachments(db: SQLiteHelper, *, grace_seconds: int = 3600) -> tuple[int, int]:
     """Delete attachment rows whose trace has no spans left, then every kept copy
     no row refers to. Returns ``(rows, files)`` deleted.
 
-    Called by ``TraceStore.prune_acked``. Before 1.115.0 pruning deleted spans
+    Called by ``TraceStore.prune_acked`` and ``fastaiagent traces purge
+    --attachments``. Before 1.115.0 pruning deleted spans
     only, and the attachment rows (thumbnails, and originals with
     ``trace_full_images``) stayed in ``local.db`` for good.
 
@@ -198,14 +226,11 @@ def delete_orphaned_attachments(db: SQLiteHelper, *, grace_seconds: int = 3600) 
     or reused within ``grace_seconds``: its row may not be written yet.
     """
     import time
-    from datetime import timedelta
 
-    cutoff = (datetime.now(tz=timezone.utc) - timedelta(seconds=grace_seconds)).isoformat()
-    orphaned = " WHERE created_at < ? AND trace_id NOT IN (SELECT DISTINCT trace_id FROM spans)"
-    row = db.fetchone(f"SELECT COUNT(*) AS n FROM trace_attachments{orphaned}", (cutoff,))
-    n_rows = int(row["n"]) if row else 0
+    n_rows = count_orphaned_attachments(db, grace_seconds=grace_seconds)
     if n_rows:
-        db.execute(f"DELETE FROM trace_attachments{orphaned}", (cutoff,))
+        where, params = _orphaned(grace_seconds)
+        db.execute(f"DELETE FROM trace_attachments{where}", params)
     n_files = _delete_kept_files(db, None, older_than=time.time() - grace_seconds)
     return n_rows, n_files
 

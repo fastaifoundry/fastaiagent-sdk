@@ -91,8 +91,11 @@ All traces are stored automatically in a local SQLite database at `.fastaiagent/
       fastaiagent traces purge --older-than-days 30 --attachments
 
       # Wipe the whole trace store (interactive prompt).
-      fastaiagent traces purge
+      fastaiagent traces purge --attachments
       ```
+
+      Without `--attachments`, images and files stay; see
+      [`traces purge`](../cli/index.md#traces-purge).
 
     * `FASTAIAGENT_TRACE_PAYLOADS=0` does not change this file. It stops
       prompts and outputs from being *sent* anywhere (see [Payload
@@ -720,7 +723,8 @@ every trace that old, sent or not.
 Since 1.115.0 prune also deletes the attachments of the traces it removed
 (thumbnails, and the originals kept with `FASTAIAGENT_TRACE_FULL_IMAGES=1`),
 except those written in the last hour, which may belong to a run still in
-progress.
+progress. `purge` deletes attachments only with `--attachments`; see
+[`traces purge`](../cli/index.md#traces-purge).
 
 ## Internals
 

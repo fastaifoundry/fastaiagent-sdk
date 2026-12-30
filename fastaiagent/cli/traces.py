@@ -166,8 +166,8 @@ def purge_traces(
         "--attachments",
         help="Also delete attachments: their thumbnails, and the originals "
         "kept when ``trace_full_images`` was on (BLOBs in local.db before "
-        "1.115.0, files beside it since). "
-        "Without this flag, only span rows are removed.",
+        "1.115.0, files beside it since), and those of traces already deleted. "
+        "Without this flag, attachments are kept.",
     ),
     yes: bool = typer.Option(
         False,
@@ -184,20 +184,28 @@ def purge_traces(
     way to scrub older history before sharing a project directory or
     cutting a backup. ``fastaiagent traces purge`` is that knob.
 
+    A trace's notes, favorite and guardrail events go with it.
+
     Examples:
         # Delete every trace older than 30 days, including attachments.
         fastaiagent traces purge --older-than-days 30 --attachments
 
         # Wipe everything (with prompt).
-        fastaiagent traces purge
+        fastaiagent traces purge --attachments
 
         # Same, scriptable.
-        fastaiagent traces purge -y
+        fastaiagent traces purge --attachments -y
     """
     from datetime import datetime, timedelta, timezone
 
     from fastaiagent._internal.config import get_config
     from fastaiagent._internal.storage import SQLiteHelper
+    from fastaiagent.trace.attachments import (
+        count_orphaned_attachments,
+        delete_attachments,
+        delete_orphaned_attachments,
+    )
+    from fastaiagent.ui.events import delete_guardrail_events
 
     db_path = get_config().resolved_trace_db_path
     cutoff: str | None = None
@@ -228,30 +236,47 @@ def purge_traces(
             scope_params,
         )
         n_traces = len(affected)
-        if n_traces == 0:
+        # An older SDK's file may not have these tables yet.
+        tables = {r["name"] for r in db.fetchall("SELECT name FROM sqlite_master")}
+        has_images = "trace_attachments" in tables
+        # Notes and favorites go with their trace, and so do those an earlier
+        # purge left behind (1.115.0): no page shows them.
+        marks: dict[str, tuple[str, tuple[str, ...]]] = {}
+        for table, stamp in (("trace_notes", "updated_at"), ("trace_favorites", "created_at")):
+            if table in tables:
+                gone = f"{stamp} < ? AND trace_id NOT IN (SELECT DISTINCT trace_id FROM spans)"
+                marks[table] = (
+                    (f"{scope_clause} OR ({gone})", (*scope_params, cutoff)) if cutoff else ("", ())
+                )
+        left_behind = any(
+            db.fetchone(f"SELECT 1 FROM {table}{where} LIMIT 1", params)
+            for table, (where, params) in marks.items()
+        ) or (attachments and has_images and count_orphaned_attachments(db) > 0)
+        if n_traces == 0 and not left_behind:
             console.print("[dim]No matching traces.[/dim]")
+            if attachments and has_images:
+                _say_recent_attachments_stay(count_orphaned_attachments(db, grace_seconds=0))
             return
 
         what = "traces" if cutoff is None else f"traces older than {older_than_days} day(s)"
         also = " plus their attachments" if attachments else ""
         if not yes:
-            confirm = typer.confirm(f"Delete {n_traces} {what}{also} from {db_path}?")
+            scope = f"{n_traces} {what}{also}" if n_traces else _LEFT_BEHIND
+            confirm = typer.confirm(f"Delete {scope} from {db_path}?")
             if not confirm:
                 console.print("[yellow]Aborted.[/yellow]")
                 raise typer.Exit(code=1)
 
-        # Delete in order: attachments → guardrail events → spans. The
+        # Delete in order: attachments → notes → guardrail events → spans. The
         # guardrail rows go by the trace ids collected above: selecting them
         # through ``spans`` after the spans were gone removed none (1.89.0),
         # leaving judged payloads, which can hold PII, behind.
-        from fastaiagent.ui.events import delete_guardrail_events
-
-        if attachments:
+        if n_traces and attachments and has_images:
             # Rows, then the kept copies (files beside local.db since
             # 1.115.0) that no remaining row refers to.
-            from fastaiagent.trace.attachments import delete_attachments
-
             delete_attachments(db, scope_clause, scope_params)
+        for table, (where, params) in marks.items():
+            db.execute(f"DELETE FROM {table}{where}", params)
         delete_guardrail_events(
             db,
             [r["trace_id"] for r in affected],
@@ -262,5 +287,28 @@ def purge_traces(
             f"DELETE FROM spans{scope_clause}",
             scope_params,
         )
+        if attachments and has_images:
+            delete_orphaned_attachments(db)
+        kept = count_orphaned_attachments(db, grace_seconds=0) if has_images else 0
+    done = f"{n_traces} {what}{also}" if n_traces else _LEFT_BEHIND
+    console.print(f"[green]\N{CHECK MARK} Deleted {done}.[/green]")
+    if attachments:
+        _say_recent_attachments_stay(kept)
+    elif kept:
+        # The same scope: without it, the command would delete every trace.
+        scope = "" if older_than_days is None else f" --older-than-days {older_than_days}"
+        console.print(
+            f"[yellow]Kept {kept} attachment(s) of deleted traces. To delete them too: "
+            f"fastaiagent traces purge{scope} --attachments[/yellow]"
+        )
 
-    console.print(f"[green]\N{CHECK MARK} Deleted {n_traces} {what}{also}.[/green]")
+
+_LEFT_BEHIND = "what deleted traces left behind"
+
+
+def _say_recent_attachments_stay(kept: int) -> None:
+    if kept:
+        console.print(
+            f"[dim]Kept {kept} attachment(s) saved in the last hour: a run in progress may "
+            f"need them. Run this again later to delete them.[/dim]"
+        )

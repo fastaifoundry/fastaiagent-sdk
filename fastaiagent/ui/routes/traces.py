@@ -1242,7 +1242,7 @@ def _trace_in_project(db: Any, ctx: Any, trace_id: str) -> bool:
 
 
 def _delete_traces(db: Any, trace_ids: list[str], ctx: Any | None = None) -> int:
-    """Delete spans, notes, favorites, and guardrail rows for the given traces.
+    """Delete spans, notes, favorites, attachments and guardrail rows for the given traces.
 
     Only traces belonging to ``ctx``'s project are deleted (N9). ``ctx=None``
     keeps the legacy unscoped behavior for any non-UI caller.
@@ -1252,7 +1252,7 @@ def _delete_traces(db: Any, trace_ids: list[str], ctx: Any | None = None) -> int
     if not trace_ids:
         return 0
     clause, extra = project_filter(ctx) if ctx is not None else ("", ())
-    deleted = 0
+    deleted: list[str] = []
     for tid in trace_ids:
         before = db.fetchone(
             f"SELECT COUNT(*) AS n FROM spans WHERE trace_id = ? {clause}",
@@ -1266,13 +1266,17 @@ def _delete_traces(db: Any, trace_ids: list[str], ctx: Any | None = None) -> int
         db.execute("DELETE FROM guardrail_events WHERE trace_id = ?", (tid,))
         # Detach eval cases but keep the run — evals aren't owned by traces.
         db.execute("UPDATE eval_cases SET trace_id = NULL WHERE trace_id = ?", (tid,))
-        deleted += 1
+        deleted.append(tid)
     if deleted:
+        # Until 1.115.0 a deleted trace's images stayed, and still opened.
+        from fastaiagent.trace.attachments import delete_attachments_of
+
+        delete_attachments_of(db, deleted)
         # Judged payloads no remaining event refers to (1.89.0).
         from fastaiagent.ui.events import gc_guardrail_payloads
 
         gc_guardrail_payloads(db)
-    return deleted
+    return len(deleted)
 
 
 @router.delete("/traces/{trace_id}")
