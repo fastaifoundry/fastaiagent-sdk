@@ -131,10 +131,11 @@ agent = Agent(guardrails=[cost_limit(max_usd=0.50)])
 ```
 
 A run it cannot price — a model with no rate, see
-[Cost tracking](../ui/cost-tracking.md#updating-prices) — is an error, not a pass,
-and `on_error` decides: `"block"` (the default) or `"allow"`. It works on `run`,
-`astream` and `stream`; before 1.91.0 a run driven by `astream` had no running
-total, so the rule blocked every streamed run.
+[Cost tracking](../ui/cost-tracking.md#updating-prices), or a server that sends no
+token counts — is an error, not a pass, and `on_error` decides: `"block"` (the
+default) or `"allow"`. It works on `run`, `astream` and `stream`; before 1.91.0 a run
+driven by `astream` had no running total, so the rule blocked every streamed run, and
+before 1.115.0 it passed a streamed run on a server that sends no token counts.
 
 ### allowed_domains()
 

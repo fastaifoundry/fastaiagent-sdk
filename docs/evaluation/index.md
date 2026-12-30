@@ -279,8 +279,8 @@ scorer.score(input="q", output="answer", cost=0.03)  # passed=True
 
 !!! warning "Unknown cost is not treated as free"
     When the model has no rate in the pricing table (a private fine-tune, a
-    bedrock or azure deployment id), the run cannot be priced and `cost_known`
-    is `False`. `CostUnder` then reports **errored** (could not run) and says
+    bedrock or azure deployment id), or its server sends no token counts, the run
+    cannot be priced and `cost_known` is `False`. `CostUnder` then reports **errored** (could not run) and says
     so, rather than certifying a run it never priced; a gate on it is invalid
     (exit 3). Before 1.89.0 it reported a fail. Give the model a rate with
     `set_rate_overrides()` or the `pricing` block of `models.json` to gate on it

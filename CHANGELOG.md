@@ -93,6 +93,14 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   mixed their traces the same way. `Agent`, `Swarm` and `Supervisor` streams are fixed; `run()`,
   `arun()` and `stream()` are unchanged, and a stream read to the end gives the same events and
   result. See [Stopping a stream early](docs/streaming/index.md#stopping-a-stream-early).
+- **A streamed run could slip past a cost limit.** Read this one if you stream through a gateway or
+  proxy that does not pass token counts on. Such a run said it cost exactly 0.0 (`cost_known=True`),
+  so `max_cost_usd` never stopped it and `cost_limit` passed it. Its cost is now "not known", as
+  `run()` always said: `max_cost_usd` raises `RunLimitError` before the second model call, and
+  `cost_limit` blocks unless you set `on_error="allow"`. Nothing changes for a server that sends the
+  counts, for a run without a cost limit, or for `ollama`, `lmstudio` and `vllm`, which are free.
+  - The messages of both limits, and of the `CostUnder` scorer, blamed a model with no rate. They now
+    name missing token counts too.
 - **`TraceData.publish()` sent content you had switched off.** It ignored
   `FASTAIAGENT_TRACE_PAYLOADS=0` and an installed redaction policy and sent the full stored trace,
   prompts and outputs included. It now sends what the automatic export sends. With neither setting

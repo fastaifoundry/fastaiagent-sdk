@@ -1572,6 +1572,7 @@ class LLMClient:
 
         try:
             for attempt in range(self.max_retries + 1):
+                counted = False
                 try:
                     async with self._slot():
                         async for event in fn(messages, tools, **kwargs):
@@ -1594,6 +1595,7 @@ class LLMClient:
                                     **tool_fees,
                                 }
                                 record_run_cost(self.model, usage_seen, provider=self.provider)
+                                counted = True
                             elif isinstance(event, ProviderTurn):
                                 if event.tool_requests:
                                     tool_fees["tool_requests"] = dict(event.tool_requests)
@@ -1614,6 +1616,11 @@ class LLMClient:
                             elif isinstance(event, StreamDone):
                                 finish_seen = event.finish_reason
                             yield event
+                    if not counted:
+                        # The server sent no token counts, so what the run spent is
+                        # not known, as ``acomplete`` says (1.115.0). Not counted, the
+                        # run read as free and every cost limit let it through.
+                        record_run_cost(self.model, None, provider=self.provider)
                     return
                 except Exception as e:
                     if attempt < self.max_retries and self._retryable(e):

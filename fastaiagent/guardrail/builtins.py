@@ -234,9 +234,9 @@ def cost_limit(
     guardrail sweep exists to hold, inside the guardrail library itself.
 
     **An unpriced model raises rather than passing.** When the model has no rate
-    (a local ollama model, a private fine-tune, a bedrock/azure deployment id)
-    the run cannot be priced, and certifying it as under budget would restore
-    the same defect in a quieter form. The raise goes through ``on_error``, so
+    (a private fine-tune, a bedrock/azure deployment id), or its server sends no
+    token counts, the run cannot be priced, and certifying it as under budget
+    would restore the same defect in a quieter form. The raise goes through ``on_error``, so
     the operator chooses: fail closed (the default) or ``on_error="allow"`` to
     accept unpriced runs. Give the model a rate with
     :func:`fastaiagent.ui.pricing.set_rate_overrides` or the ``pricing`` block
@@ -251,10 +251,11 @@ def cost_limit(
             raise GuardrailError(
                 f"cost_limit(max_usd={max_usd}) cannot check this run: its spend is "
                 "unknown. Either no run-scoped cost is being tracked (the rule was "
-                "executed outside an agent run), or the model has no rate in the "
-                "pricing table. An unpriced run is not a free one — set a rate via "
-                "set_rate_overrides() or the models.json 'pricing' block, or pass "
-                "on_error='allow' to accept unpriced runs."
+                "executed outside an agent run), the model has no rate in the pricing "
+                "table, or its server sends no token counts. An unpriced run is not a "
+                "free one — set a missing rate via set_rate_overrides() or the "
+                "models.json 'pricing' block, or pass on_error='allow' to accept "
+                "unpriced runs."
             )
         return GuardrailResult(
             passed=spent <= max_usd,
