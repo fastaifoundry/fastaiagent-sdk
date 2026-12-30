@@ -70,13 +70,19 @@ def _chain(exc: BaseException) -> list[BaseException]:
     return out
 
 
+def without_request_ids(text: str) -> str:
+    """``text`` with the provider's request and organisation ids as ``[id]``."""
+    for pattern in _ID_PATTERNS:
+        text = pattern.sub("[id]", text)
+    return text
+
+
 def _clean(text: str | None, secrets: list[str | None]) -> str | None:
     if not text:
         return None
     from fastaiagent._internal.scrub import known_credential_values, scrub_secrets
 
-    for pattern in _ID_PATTERNS:
-        text = pattern.sub("[id]", text)
+    text = without_request_ids(text)
     text = scrub_secrets(text, [*secrets, *known_credential_values()])
     text = " ".join(text.split())
     return text[:_MAX_MESSAGE] + ("…" if len(text) > _MAX_MESSAGE else "")
@@ -254,4 +260,5 @@ __all__ = [
     "describe_llm_failure",
     "describe_rerun_failure",
     "errors_redacted",
+    "without_request_ids",
 ]

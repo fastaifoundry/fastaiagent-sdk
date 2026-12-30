@@ -278,6 +278,8 @@ export interface CompareAlignmentRow {
   span_b: CompareSpanSummary | null;
   match: CompareMatchKind;
   delta_ms: number | null;
+  /** The output differs, also when ``match`` is slower or faster (1.115.0). */
+  output_changed?: boolean | null;
 }
 
 export interface CompareTraceHalf {

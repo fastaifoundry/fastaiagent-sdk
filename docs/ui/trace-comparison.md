@@ -40,8 +40,17 @@ of:
 |---|---|
 | `same` | Same name, similar duration, identical output. |
 | `slower` / `faster` | Same span, duration differs by >500ms or >20%. |
-| `different output` | Same name and timing, but the captured output text differs. |
+| `different output` | The captured output differs. Shown on its own when the timing is similar, and next to `slower` / `faster` when both changed (1.115.0). |
 | `new in A` / `new in B` | The span only exists on one side. |
+
+Output is the answer of an agent, chain, supervisor, swarm or model call, the
+tool calls a model asked for (name and arguments), a tool's result or error,
+and whether a guardrail passed. What changes in every run by itself does not
+count: tool-call ids, and the time, traceback and request id of an error.
+
+Before 1.115.0 the page looked for outputs under names the SDK's own spans do
+not have, so it said `same` for two different answers. Traces you already have
+compare correctly after upgrading: only the page changed.
 
 Click any row to expand it.
 
@@ -49,21 +58,26 @@ Click any row to expand it.
 
 The expanded view shows three side-by-side diff blocks:
 
-- **Input** — `gen_ai.prompt` (LLM spans), `tool.input` (tool calls),
-  or the generic `input` attribute.
-- **Output** — `gen_ai.response.text` / `gen_ai.completion`,
-  `tool.output`, or the generic `output` attribute.
+- **Input** — what the step was given: `agent.input`, `chain.input`,
+  `gen_ai.request.messages` (LLM spans), `tool.args` (tool calls), or the
+  generic `input` attribute. For a trace imported from another framework,
+  `gen_ai.prompt`.
+- **Output** — what it produced: `agent.output`, `chain.output`,
+  `gen_ai.response.content` and `gen_ai.response.tool_calls` (LLM spans),
+  `tool.result`, or the generic `output` attribute. For an imported trace,
+  `gen_ai.completion`.
 - **Attributes** — every other key, so metadata changes (model, status,
   custom tags) surface even when payloads match.
+
+A block whose text is equal on both sides shows it once, marked
+**same in both** (1.115.0).
 
 All diffs use [`react-diff-viewer-continued`](https://github.com/aeolun/react-diff-viewer-continued)
 in word-mode split view, with values JSON-stringified to a canonical form
 before diffing — so reordered keys don't trip a false positive.
 
-For multimodal cases (image inputs), the image attachments render
-side-by-side rather than text-diffed:
-
-![Multimodal compare side-by-side](screenshots/sprint3-4-trace-compare-multimodal.png)
+Images and PDFs are not shown on this page: an input that has one shows a short
+text summary of it. Open each trace to see its attachments.
 
 ## How alignment works
 
@@ -103,14 +117,16 @@ Response:
       "span_a": { "span_id": "s1", "name": "retrieval.support-kb", "duration_ms": 5 },
       "span_b": { "span_id": "s2", "name": "retrieval.support-kb", "duration_ms": 5 },
       "match": "same",
-      "delta_ms": 0
+      "delta_ms": 0,
+      "output_changed": false
     },
     {
       "index": 1,
       "span_a": { "span_id": "s3", "name": "llm.openai.gpt-4o", "duration_ms": 2400 },
       "span_b": { "span_id": "s4", "name": "llm.openai.gpt-4o", "duration_ms": 2900 },
       "match": "slower",
-      "delta_ms": 500
+      "delta_ms": 500,
+      "output_changed": true
     }
   ],
   "summary": {
@@ -122,6 +138,10 @@ Response:
   }
 }
 ```
+
+`match` is one value: `slower` or `faster` when the duration differs enough,
+else `different_output` or `same`. `output_changed` (1.115.0) says whether the
+output differs either way; it is `null` for a span on one side only.
 
 The alignment is computed server-side, so the frontend never has to
 implement matching logic — every client gets the same view.

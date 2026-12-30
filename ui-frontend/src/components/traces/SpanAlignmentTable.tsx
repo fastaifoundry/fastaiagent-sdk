@@ -90,7 +90,7 @@ export function SpanAlignmentTable({ rows, traceA, traceB }: Props) {
             <TableHead className="w-[100px] text-right">A duration</TableHead>
             <TableHead>Trace B span</TableHead>
             <TableHead className="w-[100px] text-right">B duration</TableHead>
-            <TableHead className="w-[140px]">Match</TableHead>
+            <TableHead className="w-[260px]">Match</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -140,6 +140,12 @@ export function SpanAlignmentTable({ rows, traceA, traceB }: Props) {
                   </TableCell>
                   <TableCell>
                     <MatchBadge kind={row.match} />
+                    {row.output_changed &&
+                      (row.match === "slower" || row.match === "faster") && (
+                        <span className="ml-1">
+                          <MatchBadge kind="different_output" />
+                        </span>
+                      )}
                     {row.delta_ms != null && row.delta_ms !== 0 && (
                       <span className="ml-2 font-mono text-[11px] text-muted-foreground">
                         {row.delta_ms > 0 ? "+" : ""}

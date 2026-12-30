@@ -184,7 +184,7 @@ class _ReplayBlockedTool:
 # question that was asked / the prompt / the tool args). Used by
 # ``ReplayStep`` to partition a span's attributes into the input panel
 # the UI's diff view reads from. Mirrors INPUT_KEYS in
-# ``ui-frontend/src/components/traces/SpanInspector.tsx`` — keep in sync
+# ``ui-frontend/src/lib/span-io.ts`` — keep in sync
 # when adding new attribute conventions.
 _INPUT_ATTR_KEYS: frozenset[str] = frozenset(
     {
@@ -203,7 +203,7 @@ _INPUT_ATTR_KEYS: frozenset[str] = frozenset(
 
 # Attribute keys whose values represent the *output* side of a span (the
 # response / the tool result / the agent's reply). Mirrors OUTPUT_KEYS in
-# SpanInspector.tsx.
+# span-io.ts.
 _OUTPUT_ATTR_KEYS: frozenset[str] = frozenset(
     {
         "gen_ai.response.content",

@@ -9,50 +9,13 @@ import { EventsPane } from "./EventsPane";
 import { TraceStatusBadge } from "./TraceStatusBadge";
 import { formatDurationMs } from "@/lib/format";
 import { guardrailSpanVerdict, TONE_CHIP } from "@/lib/guardrail";
+import { INPUT_KEYS, OUTPUT_KEYS, tryParseJson } from "@/lib/span-io";
 import { cn } from "@/lib/utils";
 import type { SpanRow } from "@/lib/types";
 
 interface Props {
   span: SpanRow | null;
 }
-
-const INPUT_KEYS = new Set([
-  "gen_ai.request.messages",
-  "gen_ai.request.prompt",
-  "agent.input",
-  "chain.input",
-  "swarm.input",
-  "supervisor.input",
-  "tool.input",
-  "tool.args",
-  "retrieval.query",
-  "memory.query",
-  // A Playground run's root: the resolved prompt it sent (1.89.0).
-  "fastaiagent.playground.input",
-  "input",
-]);
-
-const OUTPUT_KEYS = new Set([
-  "gen_ai.response.content",
-  "gen_ai.response.tool_calls",
-  "agent.output",
-  "chain.output",
-  "swarm.output",
-  "supervisor.output",
-  "tool.output",
-  "tool.result",
-  "retrieval.doc_ids",
-  "retrieval.result_count",
-  "memory.snippets",
-  "memory.scores",
-  "memory.rendered_count",
-  "memory.deduped_count",
-  "memory.message_count",
-  "memory.action",
-  "memory.detail",
-  "fastaiagent.playground.output",
-  "output",
-]);
 
 function pick(
   attrs: Record<string, unknown>,
@@ -63,17 +26,6 @@ function pick(
     if (match(k)) out[k] = v;
   }
   return out;
-}
-
-function tryParseJson(value: unknown): unknown {
-  if (typeof value !== "string") return value;
-  const trimmed = value.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return value;
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    return value;
-  }
 }
 
 function normalize(obj: Record<string, unknown>): Record<string, unknown> {

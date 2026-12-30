@@ -206,6 +206,13 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - `docs/ui/projects.md` now lists what a project limit does not cover, and
     `scripts/verify_project_scoping.py` works again: the UI had refused each of its requests, which it
     printed as a pass.
+- **Compare traces said "same" for two different answers.** The page looked for outputs under names the
+  SDK's own spans do not have, so "different output" never appeared, and an opened row said "Both spans
+  are empty here" for its input and output. It now reads the real ones, for agents, chains,
+  supervisors, swarms, model calls and tools; a model turn that asked for other tool calls counts as
+  different too. "Slower" and "faster" hid a changed answer; such a row now has both labels, and
+  `GET /api/traces/compare` rows gain `output_changed` (`match` is as before). Two equal failures no
+  longer count as different. Older traces compare correctly too. Replay's own comparison was right.
 - **A replay rerun that failed only said "Internal Server Error".** The Local UI explained replay's own
   errors and nothing else, so you could not see that a guardrail had blocked your new prompt, that the
   UI had no API key, or that the model refused a setting. It now shows the reason, and
@@ -263,6 +270,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
 - `tests/test_project_scope_sweep.py` (every address of the UI server with another project's ids, and a
   new address without a case fails) and `tests/e2e/test_project_scope_live.py` (two real projects on
   real models). `tests/e2e/test_project_scoping.py` now checks first that the owner sees the data.
+- `tests/test_compare_real_runs.py` (each kind of run compared, with another result and with the same
+  one) and `tests/e2e/test_compare_real_runs_live.py` (the same on real models).
 - `tests/test_replay_rerun_failure.py` (each way a rerun can fail, in the UI and the CLI, and whose
   guardrail function runs) and `tests/e2e/test_replay_rerun_failure_live.py` (the same on real models).
 - `tests/test_deleted_text_is_erased.py` (the raw file after each way to delete, files from older

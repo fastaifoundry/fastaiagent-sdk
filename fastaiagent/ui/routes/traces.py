@@ -590,28 +590,72 @@ def list_threads(request: Request, _user: str = Depends(require_session)) -> dic
         db.close()
 
 
+#: Outputs beside ``trace.replay._OUTPUT_ATTR_KEYS``: a failed tool, a Decisions
+#: API answer, a Playground run, recalled memory, and the two names of a trace
+#: imported from another framework.
+_MORE_OUTPUT_KEYS = (
+    "tool.error",
+    "decision.answers",
+    "playground.output",
+    "memory.snippets",
+    "gen_ai.response.text",
+    "gen_ai.completion",
+)
+
+
 def _span_duration_ms(span: SpanRow) -> int | None:
     return _ms(span.start_time, span.end_time)
 
 
+def _without_call_ids(value: Any) -> Any:
+    """``value`` without tool-call ids. A chain's output lists its tool calls."""
+    if isinstance(value, dict):
+        return {k: _without_call_ids(v) for k, v in value.items() if k != "tool_call_id"}
+    if isinstance(value, list):
+        return [_without_call_ids(v) for v in value]
+    return value
+
+
 def _span_output_signature(span: SpanRow) -> str:
-    """Stable hashable representation of a span's "output" for diffing.
+    """What a span produced, as text that is equal for equal results.
 
-    The SDK doesn't have a single canonical output column — different span
-    types stash their output under different attribute keys. Combine the
-    most common ones plus the span's events so we catch tool-call diffs
-    too.
+    The names are the ones the SDK writes (``trace.replay._OUTPUT_ATTR_KEYS``).
+    Until 1.115.0 this read only ``gen_ai.response.text``, ``gen_ai.completion``,
+    ``tool.output`` and ``output``, which our own spans do not have, so two
+    different answers compared as ``same``. What differs in every run is left
+    out: tool-call ids, and of an error its time, traceback and request id.
     """
+    from fastaiagent.trace.replay import (
+        _OUTPUT_ATTR_KEYS,
+        _called_tools,
+        _canonical,
+        _loads_if_json,
+    )
     from fastaiagent.ui.attrs import attr
+    from fastaiagent.ui.llm_errors import without_request_ids
 
-    pieces: list[str] = []
-    for key in ("gen_ai.response.text", "gen_ai.completion", "tool.output", "output"):
-        v = attr(span.attributes, key)
-        if v is not None:
-            pieces.append(f"{key}={json.dumps(v, sort_keys=True, default=str)}")
-    pieces.append(f"events={json.dumps(span.events, sort_keys=True, default=str)}")
-    pieces.append(f"status={span.status}")
-    return "|".join(pieces)
+    values = {key: attr(span.attributes, key) for key in {*_OUTPUT_ATTR_KEYS, *_MORE_OUTPUT_KEYS}}
+    calls = values.pop("gen_ai.response.tool_calls", None)
+    produced = {
+        key: _without_call_ids(_loads_if_json(v))
+        for key, v in values.items()
+        if v not in (None, "")
+    }
+    if calls:
+        produced["tool_calls"] = _called_tools({"gen_ai.response.tool_calls": calls})
+    events = [
+        (
+            event.get("name"),
+            {
+                key: without_request_ids(v) if isinstance(v, str) else v
+                for key, v in dict(event.get("attributes") or {}).items()
+                if key != "exception.stacktrace"
+            },
+        )
+        for event in span.events
+        if isinstance(event, dict)
+    ]
+    return _canonical({"produced": produced, "events": events, "status": span.status})
 
 
 def _classify_match(
@@ -619,23 +663,24 @@ def _classify_match(
     span_b: SpanRow,
     duration_a: int | None,
     duration_b: int | None,
-) -> tuple[str, int | None]:
-    """Return ``(match, delta_ms)`` for two same-named spans.
+) -> tuple[str, int | None, bool]:
+    """Return ``(match, delta_ms, output_changed)`` for two same-named spans.
 
     ``match`` is one of ``same``, ``slower``, ``faster``, ``different_output``.
     A duration delta beats an output diff when both apply because latency
-    regressions usually want eyeballs first.
+    regressions usually want eyeballs first. ``output_changed`` says whether the
+    output differs either way (1.115.0): real model calls often differ by more
+    than 20% in time, and that alone hid a different answer.
     """
+    output_changed = _span_output_signature(span_a) != _span_output_signature(span_b)
     delta: int | None = None
     if duration_a is not None and duration_b is not None:
         delta = duration_b - duration_a
         larger = max(abs(duration_a), abs(duration_b), 1)
         significant = abs(delta) > 500 or abs(delta) / larger > 0.20
         if significant:
-            return ("slower" if delta > 0 else "faster"), delta
-    if _span_output_signature(span_a) != _span_output_signature(span_b):
-        return "different_output", delta
-    return "same", delta
+            return ("slower" if delta > 0 else "faster"), delta, output_changed
+    return ("different_output" if output_changed else "same"), delta, output_changed
 
 
 def _span_summary_dict(span: SpanRow, duration_ms: int | None) -> dict[str, Any]:
@@ -693,11 +738,14 @@ def _align_spans(spans_a: list[SpanRow], spans_b: list[SpanRow]) -> list[dict[st
                     "span_b": None,
                     "match": "new_in_a",
                     "delta_ms": None,
+                    "output_changed": None,
                 }
             )
             continue
         duration_b = _span_duration_ms(match_b)
-        match_kind, delta_ms = _classify_match(span_a, match_b, duration_a, duration_b)
+        match_kind, delta_ms, output_changed = _classify_match(
+            span_a, match_b, duration_a, duration_b
+        )
         rows.append(
             {
                 "index": len(rows),
@@ -705,6 +753,7 @@ def _align_spans(spans_a: list[SpanRow], spans_b: list[SpanRow]) -> list[dict[st
                 "span_b": _span_summary_dict(match_b, duration_b),
                 "match": match_kind,
                 "delta_ms": delta_ms,
+                "output_changed": output_changed,
             }
         )
     # Trail B-only spans in original B order so a "new tool call appended at
@@ -720,6 +769,7 @@ def _align_spans(spans_a: list[SpanRow], spans_b: list[SpanRow]) -> list[dict[st
                 "span_b": _span_summary_dict(span_b, duration_b),
                 "match": "new_in_b",
                 "delta_ms": None,
+                "output_changed": None,
             }
         )
     return rows

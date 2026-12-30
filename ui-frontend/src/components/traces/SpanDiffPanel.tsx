@@ -1,4 +1,5 @@
 import ReactDiffViewer, { DiffMethod } from "react-diff-viewer-continued";
+import { INPUT_KEYS, OUTPUT_KEYS, tryParseJson } from "@/lib/span-io";
 import type { SpanRow } from "@/lib/types";
 
 interface Props {
@@ -16,54 +17,54 @@ function stringify(value: unknown): string {
   }
 }
 
+/** What a trace imported from another framework may use instead. */
+const IMPORTED_INPUT = ["gen_ai.prompt", "fastaiagent.gen_ai.prompt"];
+const IMPORTED_OUTPUT = [
+  "gen_ai.response.text",
+  "gen_ai.completion",
+  "fastaiagent.gen_ai.response.text",
+];
+const DECISION_INPUT = ["fastaiagent.decision.input"];
+const DECISION_OUTPUT = ["fastaiagent.decision.answers"];
+
 /**
- * Pull a span's "input" / "output" / "attributes" projections out of the
- * SDK's flat ``attributes`` JSON. The exact keys differ by span type
- * (LLM vs tool vs retrieval), so look at all the common ones.
+ * A span's input or output: the value itself when there is one, else each under
+ * its name (a model turn can have text and tool calls).
  */
-function projectInput(span: SpanRow | null): unknown {
-  if (!span) return null;
-  const a = span.attributes ?? {};
-  return (
-    a["gen_ai.prompt"] ??
-    a["fastaiagent.gen_ai.prompt"] ??
-    a["tool.input"] ??
-    a["input"] ??
-    null
-  );
+function project(
+  span: SpanRow | null,
+  keys: Iterable<string>,
+  imported: string[]
+): unknown {
+  const attrs = span?.attributes ?? {};
+  const filled = (names: Iterable<string>) =>
+    [...names]
+      .filter((k) => attrs[k] != null && attrs[k] !== "")
+      .map((k) => [k, tryParseJson(attrs[k])] as const);
+  const own = filled(keys);
+  const found = own.length > 0 ? own : filled(imported).slice(0, 1);
+  return found.length > 1 ? Object.fromEntries(found) : (found[0]?.[1] ?? null);
 }
 
-function projectOutput(span: SpanRow | null): unknown {
-  if (!span) return null;
-  const a = span.attributes ?? {};
-  return (
-    a["gen_ai.response.text"] ??
-    a["gen_ai.completion"] ??
-    a["fastaiagent.gen_ai.response.text"] ??
-    a["tool.output"] ??
-    a["output"] ??
-    null
-  );
-}
+const projectInput = (span: SpanRow | null) =>
+  project(span, [...INPUT_KEYS, ...DECISION_INPUT], IMPORTED_INPUT);
+const projectOutput = (span: SpanRow | null) =>
+  project(span, [...OUTPUT_KEYS, ...DECISION_OUTPUT], IMPORTED_OUTPUT);
+
+/** Shown in their own blocks, so the attributes diff keeps to metadata. */
+const PAYLOAD_KEYS = new Set([
+  ...INPUT_KEYS,
+  ...OUTPUT_KEYS,
+  ...DECISION_INPUT,
+  ...DECISION_OUTPUT,
+  ...IMPORTED_INPUT,
+  ...IMPORTED_OUTPUT,
+]);
 
 function projectAttributes(span: SpanRow | null): Record<string, unknown> {
-  if (!span) return {};
-  // Hide the bulky payload keys (already shown in their own diff blocks)
-  // so the attributes diff focuses on metadata.
-  const skip = new Set([
-    "gen_ai.prompt",
-    "fastaiagent.gen_ai.prompt",
-    "gen_ai.response.text",
-    "gen_ai.completion",
-    "fastaiagent.gen_ai.response.text",
-    "tool.input",
-    "tool.output",
-    "input",
-    "output",
-  ]);
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(span.attributes ?? {})) {
-    if (!skip.has(k)) out[k] = v;
+  for (const [k, v] of Object.entries(span?.attributes ?? {})) {
+    if (!PAYLOAD_KEYS.has(k)) out[k] = v;
   }
   return out;
 }
@@ -88,6 +89,19 @@ function DiffBlock({
         <p className="px-3 py-2 text-[11px] italic text-muted-foreground">
           {empty ?? "Both spans are empty here."}
         </p>
+      </div>
+    );
+  }
+  if (oldText === newText) {
+    // The diff viewer folds equal text away, so it could not be read (1.115.0).
+    return (
+      <div className="rounded-md border bg-background">
+        <div className="border-b px-3 py-1.5 text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
+          <span>{label}</span> <span className="normal-case">· same in both</span>
+        </div>
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words px-3 py-2 text-[11px]">
+          {newText}
+        </pre>
       </div>
     );
   }

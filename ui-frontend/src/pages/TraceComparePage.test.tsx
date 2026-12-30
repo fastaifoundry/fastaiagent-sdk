@@ -177,4 +177,102 @@ describe("TraceComparePage", () => {
       expect(screen.getByText("Attributes")).toBeInTheDocument();
     });
   });
+
+  /** One row whose two spans have these attributes, as the SDK writes them. */
+  function oneRow(
+    a: Record<string, unknown>,
+    b: Record<string, unknown>,
+    row: Partial<CompareTracesResponse["alignment"][number]> = {}
+  ): CompareTracesResponse {
+    const data = fixture();
+    data.trace_a.spans[0].attributes = a;
+    data.trace_b.spans[0].attributes = b;
+    data.alignment = [{ ...data.alignment[0], ...row }];
+    return data;
+  }
+
+  const openPage = () =>
+    renderWithProviders(<TraceComparePage />, {
+      route: "/traces/compare?a=trace-a&b=trace-b",
+    });
+
+  it.each(["slower", "faster"] as const)(
+    "labels a %s row whose output changed with both (1.115.0)",
+    async (match) => {
+      mockFetchOnce(oneRow({}, {}, { match, output_changed: true }));
+      openPage();
+      expect(await screen.findByText(match)).toBeInTheDocument();
+      expect(screen.getByText("different output")).toBeInTheDocument();
+    }
+  );
+
+  it("labels a row once when only one thing is true (1.115.0)", async () => {
+    mockFetchOnce(oneRow({}, {}, { match: "slower", output_changed: false }));
+    openPage();
+    expect(await screen.findByText("slower")).toBeInTheDocument();
+    expect(screen.queryByText("different output")).not.toBeInTheDocument();
+  });
+
+  it("says different output once when speed is about equal (1.115.0)", async () => {
+    mockFetchOnce(oneRow({}, {}, { match: "different_output", output_changed: true }));
+    openPage();
+    expect(await screen.findAllByText("different output")).toHaveLength(1);
+  });
+
+  it.each([
+    ["an agent", { "agent.input": "hi there" }, { "agent.output": "yes sir" }],
+    ["a model turn", { "gen_ai.request.messages": "hi there" }, { "gen_ai.response.content": "yes sir" }],
+    ["a tool", { "tool.args": "hi there" }, { "tool.result": "yes sir" }],
+    ["a chain", { "chain.input": "hi there" }, { "chain.output": "yes sir" }],
+    ["a decision", { "fastaiagent.decision.input": "hi there" }, { "fastaiagent.decision.answers": "yes sir" }],
+    ["an imported trace", { "gen_ai.prompt": "hi there" }, { "gen_ai.completion": "yes sir" }],
+  ])("opens %s with its input and output filled in (1.115.0)", async (_kind, input, output) => {
+    const [a, b] = ["A", "B"].map((side) =>
+      Object.fromEntries(
+        Object.entries({ ...input, ...output }).map(([k, v]) => [k, `${v} ${side}`])
+      )
+    );
+    mockFetchOnce(oneRow(a, b));
+    openPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /expand span diff/i }));
+    await screen.findByText("Input");
+
+    const block = (label: string) =>
+      screen.getByText(label).closest(".rounded-md")!.textContent;
+    for (const side of ["A", "B"]) {
+      expect(block("Input")).toContain(`hi there ${side}`);
+      expect(block("Output")).toContain(`yes sir ${side}`);
+    }
+    expect(block("Attributes")).not.toContain("yes sir");
+    expect(screen.queryByText("Both spans are empty here.")).not.toBeInTheDocument();
+  });
+
+  it("shows text that is equal on both sides once (1.115.0)", async () => {
+    const attrs = (answer: string) => ({ "agent.input": "hi there", "agent.output": answer });
+    mockFetchOnce(oneRow(attrs("yes"), attrs("no")));
+    openPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /expand span diff/i }));
+    const block = (label: string) => screen.getByText(label).closest(".rounded-md")!;
+    await screen.findByText("Input");
+    expect(block("Input").textContent).toBe("Input · same in bothhi there");
+    expect(block("Output").textContent).not.toContain("same in both");
+  });
+
+  it("shows a model turn's text and its tool calls (1.115.0)", async () => {
+    const turn = (order: string) => ({
+      "gen_ai.response.content": `Looking for ${order}.`,
+      "gen_ai.response.tool_calls": `[{"name": "order_status", "arguments": "${order}"}]`,
+    });
+    mockFetchOnce(oneRow(turn("1042"), turn("77")));
+    openPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /expand span diff/i }));
+    const output = (await screen.findByText("Output")).parentElement!.textContent;
+    for (const order of ["1042", "77"]) {
+      expect(output).toContain(`Looking for ${order}.`);
+      expect(output).toContain(`"arguments": "${order}"`);
+    }
+  });
 });
