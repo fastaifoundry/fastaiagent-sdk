@@ -125,6 +125,25 @@ class TraceData(BaseModel):
         )
 
 
+def latest_end(spans: list[SpanData]) -> str:
+    """When a trace ended: the end of whichever step finished last (1.115.0). It was the
+    end of the step that *started* last, which is early when your own span works on
+    after the agent."""
+    return max((s.end_time for s in spans if s.end_time), default="")
+
+
+def duration_ms(start: Any, end: Any) -> int | None:
+    """Milliseconds between two saved ISO times, or ``None`` when one is missing."""
+    if not start or not end:
+        return None
+    try:
+        a = datetime.fromisoformat(str(start))
+        b = datetime.fromisoformat(str(end))
+    except (TypeError, ValueError):
+        return None
+    return int((b - a).total_seconds() * 1000)
+
+
 def _parents_first(spans: list[SpanData]) -> list[SpanData]:
     """Order spans by start time, a parent before its children on a tie (1.89.0).
 
@@ -562,7 +581,7 @@ class TraceStore:
             trace_id=trace_id,
             name=root.name,
             start_time=root.start_time,
-            end_time=spans[-1].end_time if spans else "",
+            end_time=latest_end(spans),
             status=_tops.run_status(spans),
             spans=spans,
         )
@@ -654,19 +673,38 @@ class TraceStore:
             having.append(f"{self.TRACE_NAME_SQL} LIKE ? ESCAPE '\\'")
             escaped = name_filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             params.append(escaped + "%")
-        sql = f"""SELECT trace_id,
+        return self._summaries(
+            f"""{"WHERE " + " AND ".join(where) if where else ""}
+                GROUP BY trace_id
+                {"HAVING " + " AND ".join(having) if having else ""}""",
+            tuple(params),
+            limit,
+        )
+
+    def _summaries(
+        self, chosen: str, params: tuple[Any, ...], limit: int | None
+    ) -> list[TraceSummary]:
+        """The newest ``limit`` traces that ``chosen`` (from ``WHERE`` on) keeps.
+
+        They are picked first. A name and a status are worked out from every step of a
+        trace, so doing that for all of them to return 100 took over five times as long.
+        """
+        if limit is not None:
+            chosen = f"""WHERE trace_id IN (
+                             SELECT trace_id FROM spans {chosen}
+                             ORDER BY MIN(start_time) DESC LIMIT {int(limit)})
+                         GROUP BY trace_id"""
+        rows = self._db.fetchall(
+            f"""SELECT trace_id,
                       {self.TRACE_NAME_SQL} as name,
                       MIN(start_time) as start_time,
+                      MAX(end_time) as end_time,
                       {self.TRACE_STATUS_SQL} as status,
                       COUNT(*) as span_count
-               FROM spans
-               {"WHERE " + " AND ".join(where) if where else ""}
-               GROUP BY trace_id
-               {"HAVING " + " AND ".join(having) if having else ""}
-               ORDER BY start_time DESC"""
-        if limit is not None:
-            sql += f" LIMIT {int(limit)}"
-        rows = self._db.fetchall(sql, tuple(params))
+               FROM spans {chosen}
+               ORDER BY start_time DESC""",
+            params,
+        )
         return [
             TraceSummary(
                 trace_id=row["trace_id"],
@@ -674,6 +712,7 @@ class TraceStore:
                 start_time=row["start_time"],
                 status=row["status"],
                 span_count=row["span_count"],
+                duration_ms=duration_ms(row["start_time"], row["end_time"]) or 0,
             )
             for row in rows
         ]
@@ -683,37 +722,18 @@ class TraceStore:
 
         Finds part of a word, in any language. ``%`` and ``_`` are plain characters.
         """
-        if query:
-            patterns = saved_text_patterns(query)
-            in_attributes = " OR ".join(["attributes LIKE ? ESCAPE '\\'"] * len(patterns))
-            rows = self._db.fetchall(
-                f"""SELECT trace_id,
-                          {self.TRACE_NAME_SQL} as name,
-                          MIN(start_time) as start_time,
-                          {self.TRACE_STATUS_SQL} as status,
-                          COUNT(*) as span_count
-                   FROM spans
-                   WHERE trace_id IN (
-                       SELECT trace_id FROM spans
-                       WHERE name LIKE ? ESCAPE '\\' OR {in_attributes}
-                   )
-                   GROUP BY trace_id
-                   ORDER BY start_time DESC
-                   LIMIT 100""",
-                (patterns[0], *patterns),
-            )
-        else:
+        if not query:
             return self.list_traces(last_hours=None)
-        return [
-            TraceSummary(
-                trace_id=row["trace_id"],
-                name=row["name"],
-                start_time=row["start_time"],
-                status=row["status"],
-                span_count=row["span_count"],
-            )
-            for row in rows
-        ]
+        patterns = saved_text_patterns(query)
+        in_attributes = " OR ".join(["attributes LIKE ? ESCAPE '\\'"] * len(patterns))
+        return self._summaries(
+            f"""WHERE trace_id IN (
+                    SELECT trace_id FROM spans WHERE name LIKE ? ESCAPE '\\' OR {in_attributes}
+                )
+                GROUP BY trace_id""",
+            (patterns[0], *patterns),
+            limit=100,
+        )
 
     def export(self, trace_id: str, format: str = "json") -> str:
         """Export a trace as JSON."""

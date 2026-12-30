@@ -227,6 +227,13 @@ Your code in the loop is no longer part of the run (see the first item under Fix
     search index: under a second for most files, about 15 seconds per GB. A program on 1.115.0 waits
     for that; one still running an older version loses the steps it saves after 5 seconds.
   - The file grows by about 10%.
+- **A trace's duration was always 0 in Python.** `TraceStore.list_traces()` and `search()` returned
+  `duration_ms=0` for every trace, so a script looking for slow runs found none. It is now the number
+  the Local UI shows, for older traces too.
+  - `get_trace().end_time` was the end of the step that started last; it is now when the last step
+    finished. Usually that is a few milliseconds later, but your own `trace_context(...)` block that
+    works on after the agent ended seconds too early. `Replay.summary()`, `traces export` and
+    `Replay.from_platform()` show the same time.
 - **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
   the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
   span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the

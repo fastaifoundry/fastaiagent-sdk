@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from fastaiagent._internal.errors import ReplayError
 from fastaiagent.trace import _replay_roles as _roles
-from fastaiagent.trace.storage import SpanData, TraceData, TraceStore
+from fastaiagent.trace.storage import SpanData, TraceData, TraceStore, latest_end
 from fastaiagent.trace.top_steps import run_root
 
 _log = logging.getLogger(__name__)
@@ -1733,7 +1733,7 @@ class Replay:
             trace_id=resolved_trace_id,
             name=data.get("name") or (first_span.name if first_span else ""),
             start_time=data.get("start_time") or (first_span.start_time if first_span else ""),
-            end_time=data.get("end_time") or (spans[-1].end_time if spans else ""),
+            end_time=data.get("end_time") or latest_end(spans),
             status=data.get("status", "OK"),
             metadata=data.get("metadata", {}),
             spans=spans,

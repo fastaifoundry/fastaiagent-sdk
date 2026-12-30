@@ -219,7 +219,7 @@ Returned by `list_traces()` and `search()`:
 | `start_time` | `str` | ISO timestamp |
 | `status` | `str` | The root span's status: OK, ERROR, UNSET. When the root is not stored, ERROR if any span whose parent is not stored failed (1.115.0). The root is missing after a kill, while a run is going, and inside your app's own OpenTelemetry span: see [When the first step is not saved](../ui/index.md#when-the-first-step-is-not-saved). |
 | `span_count` | `int` | Number of spans |
-| `duration_ms` | `int` | Total duration |
+| `duration_ms` | `int` | From the start of the first step to the end of the last one, in milliseconds, as the Local UI shows it. It was always 0 before 1.115.0. For a run that was killed or is still going, it covers the steps saved so far. |
 
 !!! note "`status` became the root span's in 1.89.0"
     It was `MIN(status)` over every span. A run that completed after a `warn`
@@ -243,9 +243,9 @@ Returned by `get_trace()`:
 | `trace_id` | `str` | Unique trace identifier |
 | `name` | `str` | Root span name |
 | `start_time` | `str` | ISO timestamp |
-| `end_time` | `str` | ISO timestamp |
+| `end_time` | `str` | ISO timestamp: when the last step finished. Before 1.115.0 it was the end of the step that started last. |
 | `status` | `str` | OK, ERROR, UNSET |
-| `metadata` | `dict` | Trace-level metadata |
+| `metadata` | `dict` | Always empty for a trace from `local.db`. What you record is on the spans: read `span.attributes`. |
 | `spans` | `list[SpanData]` | All spans in the trace |
 
 ### SpanData

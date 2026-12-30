@@ -23,6 +23,7 @@ from typing import Any
 
 from fastaiagent._internal.storage import SQLiteHelper
 from fastaiagent._version import __version__
+from fastaiagent.trace.storage import duration_ms as _duration_ms
 from fastaiagent.trace.top_steps import run_status, run_steps
 from fastaiagent.ui.attrs import attr, trace_cost_usd
 from fastaiagent.ui.pricing import compute_cost_usd
@@ -288,17 +289,6 @@ def _maybe_load(value: Any) -> Any:
         return json.loads(stripped)
     except json.JSONDecodeError:
         return value
-
-
-def _duration_ms(start: Any, end: Any) -> int | None:
-    if not start or not end:
-        return None
-    try:
-        a = datetime.fromisoformat(str(start))
-        b = datetime.fromisoformat(str(end))
-    except (TypeError, ValueError):
-        return None
-    return int((b - a).total_seconds() * 1000)
 
 
 # ---------------------------------------------------------------------------
