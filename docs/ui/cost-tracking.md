@@ -69,11 +69,15 @@ For every LLM span the endpoint:
    `fastaiagent.cost.total_usd` on every `llm.*` span it emits, which is the
    same attribute the framework integrations (removed in 1.96.0) set — so
    this path hits for the SDK's own runs too, not only for
-   foreign frameworks.
+   foreign frameworks. Since 1.115.0 so do the calls your app makes with the
+   OpenAI or Anthropic SDK itself, traced by
+   [`fastaiagent.integrations`](../integrations/index.md).
 2. Falls back to `compute_cost_usd(model, input_tokens, output_tokens)`
    from [`fastaiagent/_internal/pricing.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/fastaiagent/_internal/pricing.py)
    (re-exported as `fastaiagent.ui.pricing`) when the explicit cost isn't set —
-   an older trace, or a model with no rate at the time of the run.
+   an older trace, or a model with no rate at the time of the run. Since 1.115.0
+   it also uses the span's cache counts, so a cached prompt is not estimated at
+   the full input rate.
 3. Drops to `0.0` only when both paths fail (unknown model + no
    reported cost).
 

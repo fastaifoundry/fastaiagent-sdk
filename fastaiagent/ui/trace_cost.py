@@ -62,12 +62,24 @@ def _num(value: Any) -> float | None:
         return None
 
 
+def estimated_cost(a: dict[str, Any]) -> float | None:
+    """A call without a saved cost, priced from its model and tokens. The part of
+    the prompt read from or written to the cache has its own rate (1.115.0)."""
+    from fastaiagent.ui.pricing import compute_cost_usd
+
+    return compute_cost_usd(
+        a.get("gen_ai.request.model"),
+        _num(a.get("gen_ai.usage.input_tokens")),
+        _num(a.get("gen_ai.usage.output_tokens")),
+        cached_tokens=_num(a.get("gen_ai.usage.cache_read.input_tokens")),
+        cache_write_tokens=_num(a.get("gen_ai.usage.cache_creation.input_tokens")),
+    )
+
+
 def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
     """Roll up one trace. ``spans`` are rows in start order with ``attributes``
     (JSON or dict), ``span_id``, ``parent_span_id``, ``name``, ``start_time`` and
     ``end_time``."""
-    from fastaiagent.ui.pricing import compute_cost_usd
-
     spans = list(spans)
 
     leaf_cost = 0.0
@@ -91,7 +103,7 @@ def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
             leaf_cost += span_cost
             leaf_priced += 1
         elif tin is not None or tout is not None:
-            estimated = compute_cost_usd(a.get("gen_ai.request.model"), tin or 0, tout or 0)
+            estimated = estimated_cost(a)
             if estimated is not None:
                 leaf_cost += estimated
                 leaf_priced += 1
@@ -134,17 +146,9 @@ def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
 
 def span_cost(attributes: Any) -> float | None:
     """One span's own cost: reported, else priced from its model and tokens."""
-    from fastaiagent.ui.pricing import compute_cost_usd
-
     a = _attrs(attributes)
     reported = _num(attr(a, "cost.total_usd"))
-    if reported is not None:
-        return reported
-    tin = _num(a.get("gen_ai.usage.input_tokens"))
-    tout = _num(a.get("gen_ai.usage.output_tokens"))
-    if tin is None and tout is None:
-        return None
-    return compute_cost_usd(a.get("gen_ai.request.model"), tin or 0, tout or 0)
+    return reported if reported is not None else estimated_cost(a)
 
 
 def costs_by_anchor(

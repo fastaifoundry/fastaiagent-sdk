@@ -44,7 +44,16 @@ response = client.chat.completions.create(
 
 - `gen_ai.system`: `"openai"`
 - `gen_ai.request.model`: model name
-- `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`
+- `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`: the whole prompt
+  and the reply
+- `gen_ai.usage.cache_read.input_tokens` / `gen_ai.usage.cache_creation.input_tokens`:
+  the part of the prompt read from or written to the provider's cache
+  (*since 1.115.0*)
+- `gen_ai.usage.reasoning_tokens` (*since 1.115.0*)
+- `fastaiagent.cost.total_usd`: what the call cost, worked out as for an
+  agent's own calls (*since 1.115.0*). Left out when the model has
+  [no price](../ui/cost-tracking.md#how-cost-is-computed) or the token counts
+  did not arrive
 - `gen_ai.request.messages` / `gen_ai.response.content`
 - Tool calls + finish reason
 - Latency
@@ -83,6 +92,16 @@ ends and records usage from `message_start`/`message_delta`, and a mid-stream
 failure ends it ERROR. `client.messages.stream(...)` (sync and async, as a
 context manager) is traced too; its span opens when the `with` block enters
 and follows the same contract.
+
+**Claude's instructions are recorded** (*since 1.115.0*): `system=` is the first
+entry of `gen_ai.request.messages`, with the role `system`. The request sent to
+Claude does not change. `FASTAIAGENT_TRACE_PAYLOADS=0` and a
+[redaction policy](../security.md#redactionpolicy--mask-matched-substrings) cover
+it like any other message.
+
+**A stream you leave early has no saved cost.** Claude sends the reply's token
+count at the end, so a cost saved before that would be too low. The Local UI
+shows an estimate from the counts that did arrive.
 
 ## Disabling
 

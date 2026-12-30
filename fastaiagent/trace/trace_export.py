@@ -26,8 +26,7 @@ from fastaiagent._version import __version__
 from fastaiagent.trace.storage import duration_ms as _duration_ms
 from fastaiagent.trace.top_steps import run_status, run_steps
 from fastaiagent.ui.attrs import attr, trace_cost_usd
-from fastaiagent.ui.pricing import compute_cost_usd
-from fastaiagent.ui.trace_cost import rollup_spans
+from fastaiagent.ui.trace_cost import estimated_cost, rollup_spans
 
 EXPORT_VERSION = "1.0"
 
@@ -75,17 +74,7 @@ def build_export_payload(
 
         # Per-span cost: reported wins, else compute from tokens.
         reported = trace_cost_usd(attrs)
-        if reported is not None:
-            cost = reported
-        else:
-            cost = (
-                compute_cost_usd(
-                    attrs.get("gen_ai.request.model"),
-                    attrs.get("gen_ai.usage.input_tokens"),
-                    attrs.get("gen_ai.usage.output_tokens"),
-                )
-                or 0.0
-            )
+        cost = reported if reported is not None else estimated_cost(attrs) or 0.0
 
         in_t = attrs.get("gen_ai.usage.input_tokens")
         out_t = attrs.get("gen_ai.usage.output_tokens")

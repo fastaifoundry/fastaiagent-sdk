@@ -31,7 +31,9 @@ traces that were never sent gave wrong advice. A `RedactionPolicy` left some pro
 texts readable, some of them on the plane. Last, deleting a trace left its images and notes on the
 machine, and its text could still be read in the database file: run `fastaiagent traces purge` or
 `traces scrub-secrets` once after upgrading if you relied on either. Cleanup by age also never
-deleted a killed run, or a run started inside your app's own request tracing; it now does.
+deleted a killed run, or a run started inside your app's own request tracing; it now does. If you
+trace calls made with the OpenAI or Anthropic SDK itself, their token and cost numbers will change:
+they left out cached prompts.
 
 **If your `local.db` is over 300 MB, stop your running agents before you upgrade.** The search index
 is rebuilt once, which takes about 15 seconds per GB; see the search fix under Fixed.
@@ -300,6 +302,19 @@ Your code in the loop is no longer part of the run (see the first item under Fix
     the Eval pages do; those now also mark a call without token counts. `GET /api/traces` and
     `GET /api/traces/{id}` gain the same `cost_known`.
   - The export keeps eight decimals of a cost, not six: a call of $0.0000045 was written as $0.000005.
+- **Calls made with the OpenAI or Anthropic SDK itself showed wrong tokens and cost.** Read this one if
+  you use `fastaiagent.integrations`. The cached part of a prompt was ignored: a Claude call of 13,557
+  tokens was traced as 10, and a cached gpt-5.4-mini call was shown at eight times its cost. No cost was
+  saved with the call either, so a control plane said "not known". The trace now has the whole prompt,
+  the cached and reasoning tokens, and the cost, worked out as for an agent's own calls. It is the same
+  for plain, streamed and async calls. Your calls and their answers do not change.
+  - **Your token and cost totals for these calls will change**, on a connected control plane too. The
+    cost there is the SDK's. Traces already recorded keep their old numbers.
+  - **Claude's instructions (`system=`) are now in the trace**, as OpenAI's always were, so they also go
+    to a connected control plane. `FASTAIAGENT_TRACE_PAYLOADS=0` and a `RedactionPolicy` cover them.
+  - A Claude stream that you leave early has no saved cost, because Claude sends the reply's token count
+    last. The Local UI estimates it from the counts that arrived, and now at the cache's rate.
+    See [Integrations](docs/integrations/index.md).
 - **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
   the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
   span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the

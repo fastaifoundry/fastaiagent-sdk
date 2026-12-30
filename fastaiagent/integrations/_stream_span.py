@@ -81,6 +81,51 @@ def mark_error_scrubbed(span: Any, exc: BaseException, secrets: Iterable[str] = 
         logger.debug("Could not mark auto-traced span as errored", exc_info=True)
 
 
+def record_usage(
+    span: Any, usage: Any, *, provider: str, model: Any, complete: bool = True
+) -> None:
+    """Record a call's token counts and its cost on its span (1.115.0).
+
+    Read and priced as the SDK's own calls are, so the cached part of a prompt
+    counts and has its own rate. ``usage`` is the provider's usage object, or a
+    dict of what a stream sent. The cost is left out when the model has no price,
+    or when the stream stopped before its final counts (``complete=False``).
+    Never raises.
+    """
+    if not usage:
+        return
+    try:
+        from fastaiagent._internal.pricing import usage_cost
+        from fastaiagent.llm.client import _anthropic_usage, _openai_usage, _usage_span_kwargs
+        from fastaiagent.trace.span import set_fastaiagent_attributes, set_genai_attributes
+
+        raw = usage_dict(usage)
+        if provider == "anthropic":
+            counts = _anthropic_usage(raw)
+            searches = (raw.get("server_tool_use") or {}).get("web_search_requests")
+            if searches:
+                counts["tool_requests"] = {"web_search": int(searches)}
+        else:
+            counts = _openai_usage(raw)
+        set_genai_attributes(
+            span,
+            input_tokens=counts.get("prompt_tokens"),
+            output_tokens=counts.get("completion_tokens"),
+            **_usage_span_kwargs(counts),
+        )
+        usd, known = usage_cost(model, counts, provider=provider)
+        if known and complete:
+            set_fastaiagent_attributes(span, **{"cost.total_usd": usd})
+    except Exception:  # pragma: no cover - an odd usage object never breaks the call
+        logger.debug("Could not record a provider call's usage for the trace", exc_info=True)
+
+
+def usage_dict(usage: Any) -> dict[str, Any]:
+    """The counts a provider sent, without the ones it left empty."""
+    raw = usage if isinstance(usage, dict) else usage.model_dump(warnings=False)
+    return {k: v for k, v in raw.items() if v is not None}
+
+
 class _SpanEnder:
     """Ends the span once, applying what the observer saw."""
 

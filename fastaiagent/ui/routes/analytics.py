@@ -19,7 +19,7 @@ from fastaiagent.trace.top_steps import run_status, run_step_sql, start_missing
 from fastaiagent.ui.attrs import attr, trace_cost_usd
 from fastaiagent.ui.deps import get_context, require_session
 from fastaiagent.ui.experiments import experiments_summary, split_experiments
-from fastaiagent.ui.pricing import compute_cost_usd
+from fastaiagent.ui.trace_cost import estimated_cost
 
 logger = logging.getLogger(__name__)
 
@@ -36,14 +36,7 @@ def _span_cost(attrs: dict[str, Any]) -> float:
     reported = trace_cost_usd(attrs)
     if reported is not None:
         return reported
-    return (
-        compute_cost_usd(
-            attrs.get("gen_ai.request.model"),
-            attrs.get("gen_ai.usage.input_tokens"),
-            attrs.get("gen_ai.usage.output_tokens"),
-        )
-        or 0.0
-    )
+    return estimated_cost(attrs) or 0.0
 
 
 def _bucket_key(ts: str, granularity: str) -> str | None:
@@ -279,14 +272,7 @@ def _row_span_cost(attrs: dict[str, Any]) -> float:
     reported = trace_cost_usd(attrs)
     if reported is not None:
         return reported
-    return (
-        compute_cost_usd(
-            attrs.get("gen_ai.request.model"),
-            attrs.get("gen_ai.usage.input_tokens"),
-            attrs.get("gen_ai.usage.output_tokens"),
-        )
-        or 0.0
-    )
+    return estimated_cost(attrs) or 0.0
 
 
 # ---------------------------------------------------------------------------
