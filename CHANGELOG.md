@@ -101,6 +101,13 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   counts, for a run without a cost limit, or for `ollama`, `lmstudio` and `vllm`, which are free.
   - The messages of both limits, and of the `CostUnder` scorer, blamed a model with no rate. They now
     name missing token counts too.
+- **A streamed Groq run reported twice its real tokens and cost.** Groq sends the token counts of a
+  streamed reply twice, and both were added up. So `result.tokens_used` and `result.cost` were
+  doubled, and `max_total_tokens`, `max_cost_usd` and `cost_limit` stopped a run at half of what they
+  allow. Each reply is now counted once, on any OpenAI-compatible server that repeats its counts or
+  sends a running total. If you raised a limit to make up for this, lower it again. `astream()` gives
+  one `Usage` event per reply. The tokens and cost of the model calls in a trace were always right;
+  the total on the run's own step (`agent.tokens_used`) was doubled too.
 - **`TraceData.publish()` sent content you had switched off.** It ignored
   `FASTAIAGENT_TRACE_PAYLOADS=0` and an installed redaction policy and sent the full stored trace,
   prompts and outputs included. It now sends what the automatic export sends. With neither setting

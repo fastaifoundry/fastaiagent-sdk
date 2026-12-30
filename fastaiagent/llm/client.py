@@ -13,6 +13,7 @@ import weakref
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import astuple
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -3124,6 +3125,7 @@ class LLMClient:
             chunk_source = self._aiter_openai_sse_chunks(body, headers)
 
         finish_reason = ""
+        counts: Usage | None = None
         async for chunk in chunk_source:
             choices = chunk.get("choices", [])
             delta = choices[0].get("delta", {}) if choices else {}
@@ -3158,9 +3160,15 @@ class LLMClient:
                     if arg_chunk:
                         tool_calls_acc[idx]["arguments_str"] += arg_chunk
 
-            # Usage (typically in the final chunk)
+            # Usage (typically in the final chunk). Groq sends it twice, and a server
+            # may send a running total in every chunk: keep the largest counts, as
+            # the Gemini stream does (1.115.0). Each one yielded was added up.
             if usage := chunk.get("usage"):
-                yield _usage_event(_openai_usage(usage))
+                sent = _usage_event(_openai_usage(usage))
+                counts = Usage(*map(max, astuple(counts or Usage()), astuple(sent)))
+
+        if counts is not None:
+            yield counts
 
         # Emit ToolCallEnd for each accumulated tool call
         for _idx, tc_acc in sorted(tool_calls_acc.items()):

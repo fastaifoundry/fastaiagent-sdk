@@ -1,15 +1,18 @@
-"""A streamed run whose server sends no token counts does not say it was free (1.115.0).
+"""A streamed run counts each reply once, however its server sends the token counts (1.115.0).
 
-``run()`` said its cost was not known. ``stream()`` never counted the call, so it said ``cost=0.0,
-cost_known=True``: ``max_cost_usd`` never stopped it and ``cost_limit`` passed it.
+* **Never.** ``run()`` said its cost was not known. ``stream()`` never counted the call, so it said
+  ``cost=0.0, cost_known=True``: ``max_cost_usd`` never stopped it and ``cost_limit`` passed it.
+* **More than once.** Groq sends the counts twice, and a server may send a running total in every
+  chunk. ``stream()`` added them all up, so its tokens and cost were double or worse.
 
 The real client and agent loop, against a real HTTP server that answers in OpenAI's and in
-Anthropic's format. On both real models and with the plane:
+Anthropic's format. On real models and with the plane:
 ``tests/e2e/test_stream_cost_known_live.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from collections.abc import Callable, Iterator
@@ -22,6 +25,8 @@ from fastaiagent import Agent, AgentConfig, FunctionTool, LLMClient, Supervisor,
 from fastaiagent._internal.errors import GuardrailBlockedError, RunLimitError
 from fastaiagent.agent.middleware import AgentMiddleware
 from fastaiagent.guardrail import cost_limit
+from fastaiagent.llm.message import UserMessage
+from fastaiagent.llm.stream import StreamDone, ToolCallEnd, Usage
 
 MODELS = {"openai": "gpt-5.4-mini", "anthropic": "claude-haiku-5-5"}
 IN, OUT = 1000, 100
@@ -32,6 +37,7 @@ class _Server:
 
     def __init__(self) -> None:
         self.counts: Callable[[int], bool] = lambda n: True
+        self.sends = "once"  # how a streamed OpenAI-style reply reports them, see _reported
         self.calls = 0
         self.fail: list[int] = []  # statuses to answer first
         server = self
@@ -47,8 +53,10 @@ class _Server:
                 else:
                     server.calls += 1
                     counted = server.counts(server.calls)
-                    answer = _anthropic if self.path.endswith("/messages") else _openai
-                    status, body = 200, answer(asked, counted)
+                    if self.path.endswith("/messages"):
+                        status, body = 200, _anthropic(asked, counted)
+                    else:
+                        status, body = 200, _openai(asked, counted, server.sends)
                 self.send_response(status)
                 kind = "text/event-stream" if asked.get("stream") else "application/json"
                 self.send_header("Content-Type", kind)
@@ -78,7 +86,26 @@ def _wants_tool(asked: dict[str, Any]) -> tuple[str, dict[str, str]] | None:
     return tool["name"], {name: "lamps" for name in schema["properties"]}
 
 
-def _openai(asked: dict[str, Any], counted: bool) -> bytes:
+def _reported(sends: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``chunks`` with the token counts where a server puts them."""
+
+    def usage(prompt: int, completion: int) -> dict[str, Any]:
+        total = prompt + completion
+        counts = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
+        return {"usage": counts}
+
+    whole = usage(IN, OUT)
+    if sends == "twice":  # Groq: on the last chunk, and once more after it
+        return [*chunks[:-1], {**chunks[-1], **whole}, {"choices": [], **whole}]
+    if sends == "running total":
+        sofar = [{**c, **usage(IN, OUT * (i + 1) // 10)} for i, c in enumerate(chunks)]
+        return [*sofar, {"choices": [], **whole}]
+    if sends == "in two parts":
+        return [{**chunks[0], **usage(IN, 0)}, *chunks[1:], {"choices": [], **usage(0, OUT)}]
+    return [*chunks, {"choices": [], **whole}]
+
+
+def _openai(asked: dict[str, Any], counted: bool, sends: str) -> bytes:
     wanted = _wants_tool(asked)
     name, arguments = wanted or ("", {})
     function = {"name": name, "arguments": json.dumps(arguments)}
@@ -97,7 +124,7 @@ def _openai(asked: dict[str, Any], counted: bool) -> bytes:
         {"choices": [{"delta": {}, "finish_reason": finish}]},
     ]
     if counted:
-        chunks.append({"choices": [], **usage})
+        chunks = _reported(sends, chunks)
     return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks).encode() + b"data: [DONE]\n\n"
 
 
@@ -275,3 +302,60 @@ def test_a_stream_through_wrap_model_is_counted(server: _Server) -> None:
     assert _agent(server, middleware=[_Pass()]).stream("How many?", trace=False).cost_known is False
     server.counts = lambda n: True
     assert _agent(server, middleware=[_Pass()]).stream("How many?", trace=False).cost_known is True
+
+
+# ── counts sent more than once ─────────────────────────────────────────────
+
+SENDS = ["once", "twice", "running total", "in two parts"]
+
+
+@pytest.mark.parametrize("kind", ["agent", "swarm", "supervisor"])
+@pytest.mark.parametrize("sends", SENDS)
+def test_a_streamed_reply_is_counted_once(sends: str, kind: str, server: _Server) -> None:
+    ran = _team(server, kind).run("How many?")
+    server.sends = sends
+    streamed = _team(server, kind).stream("How many?")
+    assert streamed.tokens_used == ran.tokens_used == server.calls // 2 * (IN + OUT)
+    assert streamed.cost == pytest.approx(ran.cost)
+    assert streamed.cost_known is True
+
+
+@pytest.mark.parametrize("sends", SENDS)
+def test_a_caller_gets_one_usage_event_for_each_reply(sends: str, server: _Server) -> None:
+    server.sends = sends
+
+    async def events() -> list[Any]:
+        return [e async for e in _agent(server).astream("How many?", trace=False)]
+
+    got = [e for e in asyncio.run(events()) if isinstance(e, Usage | ToolCallEnd | StreamDone)]
+    # The tool call's reply, then the answer's: the order is the one it had for "once".
+    assert [type(e) for e in got] == [Usage, ToolCallEnd, Usage, StreamDone]
+    assert [e for e in got if isinstance(e, Usage)] == [Usage(IN, OUT)] * 2
+
+
+@pytest.mark.parametrize("sends", SENDS)
+def test_a_limit_allows_what_it_says(sends: str, server: _Server) -> None:
+    server.sends = sends
+    one_reply = IN + OUT
+    enough = AgentConfig(max_total_tokens=int(one_reply * 1.5), max_cost_usd=0.0018)
+    result = _agent(server, config=enough).stream("How many?", trace=False)
+    assert (result.output, result.stop_reason) == ("seven", None)
+    server.calls = 0
+    tight = AgentConfig(max_total_tokens=one_reply)
+    result = _agent(server, config=tight).stream("How many?", trace=False)
+    assert (result.stop_reason, server.calls) == ("max_total_tokens", 1)
+
+
+@pytest.mark.parametrize("sends", SENDS)
+@pytest.mark.parametrize("own_client", [False, True], ids=["ours", "openai_client"])
+def test_the_client_alone_counts_once(own_client: bool, sends: str, server: _Server) -> None:
+    openai = pytest.importorskip("openai")
+    server.sends = sends
+    given = {"openai_client": openai.AsyncOpenAI(api_key="k", base_url=server.url)}
+    llm = LLMClient(
+        provider="openai",
+        model=MODELS["openai"],
+        **(given if own_client else {"api_key": "k", "base_url": server.url}),
+    )
+    usage = llm.stream([UserMessage("How many?")]).usage
+    assert (usage["prompt_tokens"], usage["completion_tokens"]) == (IN, OUT)

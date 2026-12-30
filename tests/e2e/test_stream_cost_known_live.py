@@ -1,12 +1,14 @@
-"""Live gate for the 1.115.0 fix: a streamed run whose server sends no token counts is not free.
+"""Live gate for the 1.115.0 fixes: a streamed run counts each reply once.
 
-Some gateways do not pass the counts on. Here a relay to the real provider drops them from its
-answer, streamed or not. A cost limit must then stop ``stream()`` as it stops ``run()``. Every
-combination: ``tests/test_stream_cost_known.py``.
+Some gateways do not pass the token counts on. Here a relay to the real provider drops them from
+its answer, streamed or not. A cost limit must then stop ``stream()`` as it stops ``run()``. Groq
+sends them twice, which doubled a streamed run's tokens and cost. Every combination:
+``tests/test_stream_cost_known.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -26,7 +28,17 @@ PROVIDERS = [
     pytest.param("openai", id="openai"),
     pytest.param("anthropic", id="anthropic"),
 ]
-MODELS = {"openai": "gpt-5.4-mini", "anthropic": "claude-haiku-5-5"}
+MODELS = {
+    "openai": "gpt-5.4-mini",
+    "anthropic": "claude-haiku-5-5",
+    "groq": "openai/gpt-oss-20b",
+}
+#: CI has no Groq key. Its free tier takes 10 requests a minute.
+GROQ = pytest.param(
+    "groq",
+    id="groq",
+    marks=pytest.mark.skipif(not os.environ.get("GROQ_API_KEY"), reason="GROQ_API_KEY not set"),
+)
 HOWS = ["run", "stream"]
 
 
@@ -86,9 +98,20 @@ def relay(project_local_db: Path) -> Iterator[Any]:
     fa.disconnect()
 
 
-def _agent(relay: Any, provider: str, **options: Any) -> Any:
+def _llm(relay: Any | None, provider: str) -> Any:
     if provider == "anthropic":
         require_anthropic()
+    import fastaiagent as fa
+
+    return fa.LLMClient(
+        provider=provider,
+        model=MODELS[provider],
+        base_url=f"http://127.0.0.1:{relay.server_port}/v1" if relay else None,
+        api_key=os.environ[f"{provider.upper()}_API_KEY"],
+    )
+
+
+def _agent(relay: Any | None, provider: str, **options: Any) -> Any:
     import fastaiagent as fa
 
     def stock(item: str) -> str:
@@ -99,12 +122,7 @@ def _agent(relay: Any, provider: str, **options: Any) -> Any:
         name="sdk-stream-cost",
         system_prompt="Use the stock tool, then answer in one short sentence.",
         tools=[fa.FunctionTool(name="stock", fn=stock)],
-        llm=fa.LLMClient(
-            provider=provider,
-            model=MODELS[provider],
-            base_url=f"http://127.0.0.1:{relay.server_port}/v1",
-            api_key=os.environ[f"{provider.upper()}_API_KEY"],
-        ),
+        llm=_llm(relay, provider),
         **options,
     )
 
@@ -172,3 +190,69 @@ def test_the_plane_stores_the_streamed_run(provider: str, relay: Any) -> None:
     calls = [s for s in there.spans if s.name.startswith("llm.")]
     assert len(calls) >= 2
     assert not any("fastaiagent.cost.total_usd" in s.attributes for s in calls)
+
+
+@pytest.fixture
+def db(project_local_db: Path) -> Iterator[Path]:
+    require_env()
+    import fastaiagent as fa
+
+    fa.disconnect()
+    yield project_local_db
+    fa.disconnect()
+
+
+def _spent(spans: list[Any]) -> tuple[int, float]:
+    """The tokens and the cost of a trace's model calls."""
+    calls = [s.attributes for s in spans if s.name.startswith("llm.")]
+    parts = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
+    tokens = sum(int(a[part]) for a in calls for part in parts)
+    return tokens, sum(a["fastaiagent.cost.total_usd"] for a in calls)
+
+
+@pytest.mark.parametrize("provider", [*PROVIDERS, GROQ])
+def test_a_streamed_run_counts_each_reply_once(provider: str, db: Path) -> None:
+    from fastaiagent.llm.message import UserMessage
+    from fastaiagent.llm.stream import Usage
+    from fastaiagent.trace import TraceStore
+
+    result = _agent(None, provider).stream("How many lamps are left?")
+    tokens, cost = _spent(TraceStore().get_trace(result.trace_id).spans)
+    assert result.tokens_used == tokens > 0
+    assert result.cost_known and result.cost == pytest.approx(cost)
+
+    async def replies() -> list[Any]:
+        events = _llm(None, provider).astream([UserMessage("Say hello")])
+        return [e async for e in events if isinstance(e, Usage)]
+
+    assert len(asyncio.run(replies())) == 1
+
+
+@pytest.mark.parametrize("provider", [GROQ])
+def test_the_plane_gets_the_tokens_once(provider: str, db: Path) -> None:
+    require_platform()
+    import fastaiagent as fa
+    from fastaiagent.trace import TraceStore
+    from fastaiagent.trace.replay import Replay
+
+    connect: dict[str, Any] = {
+        "api_key": os.environ["FASTAIAGENT_API_KEY"],
+        "target": os.environ["FASTAIAGENT_TARGET"],
+        "auto_register": False,
+    }
+    fa.connect(**connect)
+    result = _agent(None, provider).stream("How many lamps are left?")
+    fa.disconnect()
+
+    fa.connect(**connect)
+    here = TraceStore().get_trace(result.trace_id).spans
+    for _ in range(20):
+        try:
+            there = Replay.from_platform(result.trace_id)._trace.spans
+            if len(there) == len(here):
+                break
+        except Exception:  # noqa: BLE001 — not stored yet
+            pass
+        time.sleep(1)
+    (run,) = [s for s in there if s.name.startswith("agent.")]
+    assert run.attributes["agent.tokens_used"] == result.tokens_used == _spent(there)[0]
