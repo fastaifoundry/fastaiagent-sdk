@@ -26,7 +26,8 @@ system cut in the middle of an emoji crashed a run; it no longer does. Two messa
 traces that were never sent gave wrong advice. A `RedactionPolicy` left some prompts and error
 texts readable, some of them on the plane. Last, deleting a trace left its images and notes on the
 machine, and its text could still be read in the database file: run `fastaiagent traces purge` or
-`traces scrub-secrets` once after upgrading if you relied on either.
+`traces scrub-secrets` once after upgrading if you relied on either. Cleanup by age also never
+deleted a killed run, or a run started inside your app's own request tracing; it now does.
 
 ### Changed — a rerun may now refuse
 
@@ -213,6 +214,22 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   different too. "Slower" and "faster" hid a changed answer; such a row now has both labels, and
   `GET /api/traces/compare` rows gain `output_changed` (`match` is as before). Two equal failures no
   longer count as different. Older traces compare correctly too. Replay's own comparison was right.
+- **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
+  the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
+  span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the
+  failing count and Analytics, and `traces purge --older-than-days` never deleted it. No step was lost.
+  - The trace page shows every saved step. The run is an error if any of its top steps failed, in the
+    list, the filters, Home, Analytics, Workflows, `TraceStore`, the export and
+    `curate_from_traces(filter="failed")`.
+  - A run that was killed or is still going says "Start not saved" in place of a green OK.
+  - `traces purge --older-than-days` deletes these traces by their earliest saved step, so your next one
+    also removes the old ones it used to skip.
+  - If your app has its own request tracing, expect higher numbers in Analytics and the failing count:
+    those runs were not counted.
+  - Replay reads such a run as any other: the fork dialog lists its tools, and a run that had middleware
+    is refused unless you pass the middleware.
+  - `GET /api/traces` rows, `GET /api/traces/{id}` and Home's recent traces gain `start_missing`, and
+    `GET /api/traces/{id}/spans` gains `other_trees`; `tree` is as before.
 - **A replay rerun that failed only said "Internal Server Error".** The Local UI explained replay's own
   errors and nothing else, so you could not see that a guardrail had blocked your new prompt, that the
   UI had no API key, or that the model refused a setting. It now shows the reason, and

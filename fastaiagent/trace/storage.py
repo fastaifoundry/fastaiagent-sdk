@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from fastaiagent._internal.config import get_config
 from fastaiagent._internal.storage import SQLiteHelper
+from fastaiagent.trace import top_steps as _tops
 
 logger = logging.getLogger(__name__)
 
@@ -562,13 +563,15 @@ class TraceStore:
             name=root.name,
             start_time=root.start_time,
             end_time=spans[-1].end_time if spans else "",
-            status=root.status,
+            status=_tops.run_status(spans),
             spans=spans,
         )
 
     #: How a trace gets its label.
     #:
-    #: The root span names the run; ``MIN(name)`` is only the fallback. Until
+    #: The root span names the run; without one, its first top step does
+    #: (1.115.0, :mod:`fastaiagent.trace.top_steps`). ``MIN(name)`` was the
+    #: fallback until then. Until
     #: 1.68.0 the fallback *was* the rule, so the label was the lexicographic
     #: minimum of every span in the trace — measured: a trace whose spans are
     #: ``['swarm.pair', 'agent.alpha']`` listed as ``agent.alpha``. Since
@@ -581,20 +584,14 @@ class TraceStore:
     #: and its parent's), and an unnamed row in the list is worse than an
     #: approximate one. The empty-string arm covers direct ingests that write
     #: ``''`` where OTel capture writes NULL.
-    TRACE_NAME_SQL = (
-        "COALESCE(MIN(CASE WHEN parent_span_id IS NULL OR parent_span_id = '' "
-        "THEN name END), MIN(name))"
-    )
+    TRACE_NAME_SQL = _tops.TRACE_NAME_SQL
 
-    #: A trace's status is its **root** span's status (1.89.0), with the same
-    #: fallback as :attr:`TRACE_NAME_SQL`. ``MIN(status)`` over every span made a
+    #: A trace's status is its **root** span's status (1.89.0); without a root,
+    #: ERROR if any top step failed (1.115.0). ``MIN(status)`` over every span made a
     #: run that completed after a ``warn`` guardrail (an ERROR guardrail span
     #: under an UNSET root) report ERROR, and a run whose only spans were OK and
     #: UNSET report OK however its root ended. The plane reads the root too.
-    TRACE_STATUS_SQL = (
-        "COALESCE(MIN(CASE WHEN parent_span_id IS NULL OR parent_span_id = '' "
-        "THEN status END), MIN(status))"
-    )
+    TRACE_STATUS_SQL = _tops.TRACE_STATUS_SQL
 
     def list_traces(
         self,

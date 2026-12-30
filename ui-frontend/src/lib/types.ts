@@ -48,6 +48,9 @@ export interface TraceRow {
   favorited?: boolean;
   // Has a non-blank note: what curate_from_traces(filter="noted") reads (1.89.0).
   noted?: boolean;
+  // The step that started the run is not stored and what is stored is not a
+  // whole run (1.115.0), so `status` is not a sure OK.
+  start_missing?: boolean;
 }
 
 /** A trace's note (1.89.0). An empty note is no note: saving one deletes it. */
@@ -104,6 +107,8 @@ export interface TraceDetail {
   trace_id: string;
   name: string;
   status: string;
+  /** See `TraceRow.start_missing` (1.115.0). */
+  start_missing?: boolean;
   start_time: string;
   end_time: string;
   agent_name: string | null;

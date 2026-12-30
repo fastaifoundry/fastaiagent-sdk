@@ -51,7 +51,7 @@ export function TraceSummaryBar({ trace, duration_ms }: Props) {
             started <Timestamp iso={trace.start_time} />
           </span>
         </div>
-        <TraceStatusBadge status={trace.status} />
+        <TraceStatusBadge status={trace.status} startMissing={trace.start_missing} />
         <WorkflowBadge
           type={trace.runner_type}
           name={trace.runner_name ?? trace.agent_name}

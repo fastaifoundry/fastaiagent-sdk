@@ -220,6 +220,7 @@ def purge_traces(
         delete_attachments,
         delete_orphaned_attachments,
     )
+    from fastaiagent.trace.top_steps import run_step_sql
     from fastaiagent.ui.events import delete_guardrail_events
 
     db_path = get_config().resolved_trace_db_path
@@ -237,12 +238,13 @@ def purge_traces(
             scope_clause = ""
             scope_params: tuple = ()
         else:
-            # A trace is "old" if its root span started before the
-            # cutoff. Sub-spans inherit.
+            # A trace is "old" if its root span started before the cutoff, or
+            # its earliest stored span when the root is not here: a killed run
+            # was never deleted (1.115.0). Sub-spans inherit.
             scope_clause = (
                 " WHERE trace_id IN ("
-                "   SELECT trace_id FROM spans"
-                "   WHERE parent_span_id IS NULL AND start_time < ?"
+                "   SELECT s_.trace_id FROM spans AS s_"
+                f"   WHERE s_.start_time < ? AND {run_step_sql('s_')}"
                 " )"
             )
             scope_params = (cutoff,)

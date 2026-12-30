@@ -23,6 +23,7 @@ from typing import Any
 
 from fastaiagent._internal.storage import SQLiteHelper
 from fastaiagent._version import __version__
+from fastaiagent.trace.top_steps import run_status, run_steps
 from fastaiagent.ui.attrs import attr, trace_cost_usd
 from fastaiagent.ui.pricing import compute_cost_usd
 
@@ -51,7 +52,9 @@ def build_export_payload(
         raise KeyError(trace_id)
 
     spans: list[dict[str, Any]] = []
-    root: dict[str, Any] | None = None
+    # The root, or without one the first step whose parent is not stored (1.115.0).
+    root: dict[str, Any] = (run_steps(span_rows) or span_rows)[0]
+    has_root = not root.get("parent_span_id")
     total_tokens = 0
     total_cost = 0.0
     execution_id: str | None = None
@@ -109,8 +112,7 @@ def build_export_payload(
             }
         )
 
-        if not row.get("parent_span_id"):
-            root = row
+        if row is root:
             runner_type = str(attr(attrs, "runner.type") or "agent")
             runner_name = (
                 attr(attrs, "agent.name")
@@ -127,15 +129,17 @@ def build_export_payload(
         if tokens:
             total_tokens += tokens.get("input", 0) + tokens.get("output", 0)
 
-    if root is None:
-        root = span_rows[0]
-
     trace_payload = {
         "trace_id": trace_id,
         "name": root.get("name") or "",
-        "status": root.get("status") or "OK",
+        "status": run_status(span_rows),
         "started_at": root.get("start_time"),
-        "duration_ms": _duration_ms(root.get("start_time"), root.get("end_time")),
+        "duration_ms": _duration_ms(
+            root.get("start_time"),
+            root.get("end_time")
+            if has_root
+            else max((r.get("end_time") or "" for r in span_rows), default=None),
+        ),
         "total_tokens": total_tokens,
         "total_cost": round(total_cost, 6) if total_cost else 0.0,
         "workflow_type": runner_type,

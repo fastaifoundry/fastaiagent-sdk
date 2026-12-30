@@ -49,6 +49,7 @@ if register_tool:
     from fastaiagent import FunctionTool
 
     def lookup_order(order_id: str) -> str:
+        "Look up an order by ID."  # as recorded: another description is another tool (1.115.0)
         return f"Order {order_id}: shipped on 2026-04-01"
 
     FunctionTool(name="lookup_order", fn=lookup_order)  # auto-registers

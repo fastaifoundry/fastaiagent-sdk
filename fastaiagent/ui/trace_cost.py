@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from fastaiagent.trace.top_steps import run_root
 from fastaiagent.ui.attrs import attr
 
 _CHUNK = 500
@@ -58,9 +59,12 @@ def _num(value: Any) -> float | None:
 
 
 def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
-    """Roll up one trace. ``spans`` are rows with ``attributes`` (JSON or dict),
-    ``parent_span_id``, ``start_time`` and ``end_time``."""
+    """Roll up one trace. ``spans`` are rows in start order with ``attributes``
+    (JSON or dict), ``span_id``, ``parent_span_id``, ``name``, ``start_time`` and
+    ``end_time``."""
     from fastaiagent.ui.pricing import compute_cost_usd
+
+    spans = list(spans)
 
     leaf_cost = 0.0
     leaf_priced = 0
@@ -95,13 +99,14 @@ def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
         rc = _num(attr(a, "agent.cost_usd"))
         if rc is not None:
             rollup_cost = (rollup_cost or 0.0) + rc
-        if not sp.get("parent_span_id"):
-            try:
-                start = datetime.fromisoformat(sp["start_time"])
-                end = datetime.fromisoformat(sp["end_time"])
-                duration_ms = (end - start).total_seconds() * 1000
-            except (KeyError, TypeError, ValueError):
-                pass
+    root = run_root(spans)
+    if root is not None:
+        try:
+            start = datetime.fromisoformat(root["start_time"])
+            end = datetime.fromisoformat(root["end_time"])
+            duration_ms = (end - start).total_seconds() * 1000
+        except (KeyError, TypeError, ValueError):
+            pass
 
     if leaf_priced:
         cost: float | None = leaf_cost
@@ -181,8 +186,9 @@ def trace_rollups(
     for i in range(0, len(ids), _CHUNK):
         chunk = ids[i : i + _CHUNK]
         rows = db.fetchall(
-            f"""SELECT trace_id, parent_span_id, attributes, start_time, end_time
-                FROM spans WHERE trace_id IN ({",".join("?" * len(chunk))}) {pid_extra}""",
+            f"""SELECT trace_id, span_id, parent_span_id, name, attributes, start_time, end_time
+                FROM spans WHERE trace_id IN ({",".join("?" * len(chunk))}) {pid_extra}
+                ORDER BY start_time""",
             (*chunk, *pid_params),
         )
         by_trace: dict[str, list[dict[str, Any]]] = {}

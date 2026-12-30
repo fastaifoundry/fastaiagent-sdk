@@ -74,6 +74,10 @@ whose root ended OK or UNSET (1.89.0). It used to match any span, so a run that
 completed after a `warn` guardrail, whose guardrail span is ERROR, was listed
 as failing. Home's *failing traces* count reads the root the same way.
 
+A trace whose root is not saved is ERROR if any of its top steps failed. One
+marked **Start not saved** is in neither list, because how it ended is not known
+(1.115.0). See [When the first step is not saved](index.md#when-the-first-step-is-not-saved).
+
 ## Duration and cost range filters
 
 Folded under **More filters** so the main bar stays clean. The toggle

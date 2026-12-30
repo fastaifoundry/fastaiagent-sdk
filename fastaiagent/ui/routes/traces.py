@@ -12,6 +12,15 @@ from pydantic import BaseModel, Field
 
 from fastaiagent.trace.normalize import _SPAN_KIND_MAP
 from fastaiagent.trace.provenance import non_production_filter
+from fastaiagent.trace.top_steps import (
+    START_MISSING_SQL,
+    TRACE_STATUS_SQL,
+    run_status,
+    run_step_sql,
+    run_steps,
+    start_missing,
+    top_steps,
+)
 from fastaiagent.ui.deps import (
     get_context,
     project_filter,
@@ -56,6 +65,11 @@ class TraceRow(BaseModel):
     # Whether this trace has a (non-blank) note in ``trace_notes`` (1.89.0).
     # Noted traces are what ``curate_from_traces(filter="noted")`` reads.
     noted: bool = False
+    # The step that started the run is not stored and what is stored is not a
+    # whole run (1.115.0): it was killed or is still going, or a single step ran
+    # inside an app's own request span. ``status`` says nothing sure then, so the
+    # UI shows "Start not saved" in place of a green OK.
+    start_missing: bool = False
 
 
 class TracesPage(BaseModel):
@@ -114,8 +128,6 @@ def _summarize_trace(spans: list[dict[str, Any]]) -> dict[str, Any]:
     thread_id: str | None = None
     start_time = ""
     end_time = ""
-    root_name = ""
-    status = "OK"
     from fastaiagent.ui.attrs import attr
 
     runner_type: str | None = None
@@ -175,9 +187,6 @@ def _summarize_trace(spans: list[dict[str, Any]]) -> dict[str, Any]:
             start_time = sp.get("start_time", "")
         if sp.get("end_time", "") > end_time:
             end_time = sp["end_time"]
-        if not sp.get("parent_span_id") and not root_name:
-            root_name = sp.get("name") or ""
-            status = sp.get("status") or status
     # Per-call spans are the truth; the root's agent.tokens_used roll-up is
     # used only when no span carries per-call numbers. Both used to be added,
     # so every agent trace reported twice its tokens (1.89.0).
@@ -191,8 +200,9 @@ def _summarize_trace(spans: list[dict[str, Any]]) -> dict[str, Any]:
         "total_tokens": rollup.tokens,
         "start_time": start_time,
         "end_time": end_time,
-        "root_name": root_name,
-        "status": status,
+        "root_name": next((s["name"] for s in run_steps(spans) if s.get("name")), ""),
+        "status": run_status(spans),
+        "start_missing": start_missing(spans),
         "runner_type": runner_type or "agent",
         "runner_name": runner_name or agent_name,
         "framework": framework,
@@ -376,12 +386,15 @@ def list_traces(
             # The trace's status is its root span's (1.89.0). Matching any span
             # listed a run that completed after a ``warn`` guardrail (an ERROR
             # guardrail span) as failing. ``OK`` includes ``UNSET``, as the
-            # status badge renders it.
+            # status badge renders it, and leaves out what the badge calls
+            # "Start not saved" (1.115.0).
             wanted = ("OK", "UNSET") if trace_status == "OK" else (trace_status,)
+            is_wanted = f"{TRACE_STATUS_SQL} IN ({','.join('?' * len(wanted))})"
+            if trace_status == "OK":
+                is_wanted += f" AND NOT {START_MISSING_SQL}"
             clauses.append(
-                "EXISTS (SELECT 1 FROM spans AS root WHERE root.trace_id = spans.trace_id "
-                "AND (root.parent_span_id IS NULL OR root.parent_span_id = '') "
-                f"AND root.status IN ({','.join('?' * len(wanted))}))"
+                "spans.trace_id IN (SELECT spans.trace_id FROM spans "
+                f"GROUP BY spans.trace_id HAVING {is_wanted})"
             )
             params.extend(wanted)
         if framework:
@@ -390,13 +403,13 @@ def list_traces(
             # JSON1 (``json_extract``) is in every modern SQLite build;
             # fall back to LIKE on the raw JSON blob when it isn't
             # available (e.g. very old SQLite). The EXISTS sub-query
-            # only checks root spans (``parent_span_id IS NULL``) since
-            # that's where the integration handlers stamp the attribute.
+            # only checks the root span (or the top steps, without one)
+            # since that's where the integration handlers stamp the attribute.
             clauses.append(
-                """EXISTS (
+                f"""EXISTS (
                     SELECT 1 FROM spans root
                     WHERE root.trace_id = spans.trace_id
-                      AND root.parent_span_id IS NULL
+                      AND {run_step_sql("root")}
                       AND (
                           json_extract(root.attributes,
                                        '$."fastaiagent.framework"') = ?
@@ -558,6 +571,7 @@ def list_traces(
                         source=summary["source"],
                         favorited=bool(row["is_fav"]),
                         noted=bool(row["is_noted"]),
+                        start_missing=summary["start_missing"],
                     )
                 )
         total = matched if summary_filtered else len(trace_rows)
@@ -575,7 +589,7 @@ def list_threads(request: Request, _user: str = Depends(require_session)) -> dic
         from fastaiagent.ui.attrs import attr
 
         rows = db.fetchall(
-            f"SELECT trace_id, attributes FROM spans WHERE parent_span_id IS NULL {pid_clause}",
+            f"SELECT trace_id, attributes FROM spans WHERE {run_step_sql()} {pid_clause}",
             tuple(pid_params),
         )
         groups: dict[str, list[str]] = {}
@@ -584,7 +598,9 @@ def list_threads(request: Request, _user: str = Depends(require_session)) -> dic
             tid = attr(attrs, "thread.id") or attr(attrs, "agent.thread_id")
             if not tid:
                 continue
-            groups.setdefault(tid, []).append(row["trace_id"])
+            ids = groups.setdefault(tid, [])
+            if row["trace_id"] not in ids:
+                ids.append(row["trace_id"])
         return {"threads": [{"thread_id": k, "trace_ids": v} for k, v in groups.items()]}
     finally:
         db.close()
@@ -1009,6 +1025,7 @@ def get_thread(
                     "start_time": summary["start_time"],
                     "end_time": summary["end_time"] or None,
                     "status": summary["status"],
+                    "start_missing": summary["start_missing"],
                     "span_count": len(spans),
                     "duration_ms": duration,
                     "agent_name": summary["agent_name"],
@@ -1080,6 +1097,7 @@ def get_trace(
             "trace_id": trace_id,
             "name": summary["root_name"] or trace_id,
             "status": summary["status"],
+            "start_missing": summary["start_missing"],
             "start_time": summary["start_time"],
             "end_time": summary["end_time"],
             "agent_name": summary["agent_name"],
@@ -1123,7 +1141,10 @@ def get_spans(
         if not rows:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         verdicts = _guardrail_verdicts(db, trace_id)
-        return {"tree": _build_tree(rows, verdicts, redact=redact).model_dump()}
+        first, *others = _build_trees(rows, verdicts, redact=redact)
+        # ``other_trees`` (1.115.0): the steps whose parent is not stored, after
+        # the first. Empty for a trace with its root. They used to be left out.
+        return {"tree": first.model_dump(), "other_trees": [t.model_dump() for t in others]}
     finally:
         db.close()
 
@@ -1510,21 +1531,16 @@ def _enrich(spans: list[SpanRow], verdicts: dict[str, dict[str, Any]]) -> list[S
     return spans
 
 
-def _build_tree(
+def _build_trees(
     rows: list[dict[str, Any]],
     verdicts: dict[str, dict[str, Any]] | None = None,
     *,
     redact: bool = False,
-) -> SpanTreeNode:
+) -> list[SpanTreeNode]:
+    """One tree per top step, in start order; a trace with its root has one."""
     spans = _enrich([_maybe_redact_span(_row_to_span(r), redact) for r in rows], verdicts or {})
     by_id = {s.span_id: SpanTreeNode(span=s, children=[]) for s in spans}
-    root: SpanTreeNode | None = None
     for span in spans:
-        node = by_id[span.span_id]
         if span.parent_span_id and span.parent_span_id in by_id:
-            by_id[span.parent_span_id].children.append(node)
-        else:
-            root = root or node
-    if root is None:
-        root = next(iter(by_id.values()))
-    return root
+            by_id[span.parent_span_id].children.append(by_id[span.span_id])
+    return [by_id[s.span_id] for s in top_steps(spans)] or [next(iter(by_id.values()))]

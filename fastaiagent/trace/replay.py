@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from fastaiagent._internal.errors import ReplayError
 from fastaiagent.trace import _replay_roles as _roles
 from fastaiagent.trace.storage import SpanData, TraceData, TraceStore
+from fastaiagent.trace.top_steps import run_root
 
 _log = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ def recorded_middleware(trace: TraceData) -> list[str]:
     ``deferred_tools`` is left out: the agent adds it for itself when a tool is
     deferred, and a rerun's rebuilt agent does the same.
     """
-    root = next((s for s in trace.spans if not s.parent_span_id), None)
+    root = run_root(trace.spans)
     raw = (root.attributes or {}).get("fastaiagent.middleware") if root is not None else None
     names = _loads_if_json(raw)
     if not isinstance(names, (list, tuple)):
@@ -581,7 +582,7 @@ def _turn_indices(steps: list[ReplayStep]) -> list[int]:
     """The steps a comparison aligns: the root and its direct children that
     are not ``memory.*``. Memory subtrees (and the LLM calls under them), and
     anything nested under a tool, are left out."""
-    root = next((s for s in steps if not s.parent_span_id), None)
+    root = run_root(steps)
     if root is None:
         return list(range(len(steps)))
     out: list[int] = []

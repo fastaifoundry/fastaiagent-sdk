@@ -209,9 +209,9 @@ Returned by `list_traces()` and `search()`:
 | Field | Type | Description |
 |-------|------|-------------|
 | `trace_id` | `str` | Unique trace identifier |
-| `name` | `str` | Root span name. Falls back to the lexicographically smallest span name only when the trace has no root span. |
+| `name` | `str` | Root span name. When the root is not stored, the name of the first span whose parent is not stored (1.115.0). |
 | `start_time` | `str` | ISO timestamp |
-| `status` | `str` | The root span's status: OK, ERROR, UNSET. Falls back to the lowest span status only when the trace has no root span. |
+| `status` | `str` | The root span's status: OK, ERROR, UNSET. When the root is not stored, ERROR if any span whose parent is not stored failed (1.115.0). The root is missing after a kill, while a run is going, and inside your app's own OpenTelemetry span: see [When the first step is not saved](../ui/index.md#when-the-first-step-is-not-saved). |
 | `span_count` | `int` | Number of spans |
 | `duration_ms` | `int` | Total duration |
 

@@ -300,7 +300,7 @@ export function TracesTable({ rows, hideBulkSelect }: Props) {
                 )}
               </TableCell>
               <TableCell>
-                <TraceStatusBadge status={row.status} />
+                <TraceStatusBadge status={row.status} startMissing={row.start_missing} />
               </TableCell>
               <TableCell className="text-right font-mono tabular-nums">
                 {row.span_count}

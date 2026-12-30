@@ -156,6 +156,7 @@ export function TraceDetailPage() {
           {spans.data?.tree ? (
             <SpanTree
               tree={spans.data.tree}
+              others={spans.data.other_trees}
               selectedSpanId={selectedSpan?.span_id ?? null}
               onSelect={(s) => setSelectedSpanId(s.span_id)}
             />

@@ -202,10 +202,7 @@ the Workflow badge shows you which kind of runner it was.
 
     So a trace you knew by a child agent's name is now under its runner's name.
     Any saved filter, bookmark or screenshot that referred to a swarm or
-    supervisor run by a child agent is stale. The old rule survives only as a
-    fallback, for a trace that legitimately arrives with no root span (a sampled
-    export, a foreign ingest, a crash between a child's `on_end` and its
-    parent's) — an unnamed row is worse than an approximate one.
+    supervisor run by a child agent is stale.
 
 Everything the SDK does is traced as a span in that tree:
 
@@ -222,6 +219,33 @@ The Inspector's **Input** tab surfaces whichever of `*.input` / `tool.args` /
 `*.output` / `tool.result` / `retrieval.doc_ids` / `gen_ai.response.*`.
 Payload-bearing attributes (messages, queries, doc ids) respect
 `FASTAIAGENT_TRACE_PAYLOADS=0` if you want structural-only tracing.
+
+#### When the first step is not saved
+
+A step is saved when it ends, and the root ends last. So the root is missing when
+the program was stopped part-way (a crash, an out-of-memory kill, a stopped
+container), and while a run is still going. It is also missing when your app has
+its own OpenTelemetry request tracing: the run then starts inside your app's span,
+which `local.db` does not hold.
+
+Such a trace is read from its **top steps**, the ones whose parent is not saved
+(1.115.0):
+
+- The trace page shows all of them, one below the other.
+- The name is the first one's. The status is ERROR if any of them failed.
+- **Start not saved** (grey) stands in place of a green OK when the top steps are
+  not whole agent, chain, swarm or supervisor runs. It is what a killed run looks
+  like. A model call or a search your app made by itself inside its own request
+  looks the same, so the label only says what is certain.
+- `status=OK` and `status=ERROR` both leave a **Start not saved** trace out.
+  Analytics counts it, without a duration.
+
+A chain killed after one agent finished, and before the next one's first model
+call ended, still shows OK: the finished agent is all that was saved.
+
+Before 1.115.0 only the first of these steps was shown, a run that failed inside
+your app's own request showed OK and was missing from the failing count and from
+Analytics, and `traces purge --older-than-days` never deleted any of them.
 
 ### Trace detail
 

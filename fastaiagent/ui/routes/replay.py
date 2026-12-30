@@ -17,6 +17,7 @@ from fastaiagent._internal.errors import ReplayError
 from fastaiagent.multimodal.format import resolve_wire_markers as _resolve_modify_input
 from fastaiagent.trace.replay import Replay
 from fastaiagent.trace.storage import TraceStore
+from fastaiagent.trace.top_steps import run_root
 from fastaiagent.ui.deps import get_context, require_session, trace_in_project
 
 logger = logging.getLogger(__name__)
@@ -128,7 +129,7 @@ def _trace_agent(replay: Replay, ctx: Any) -> Any | None:
     """
     from fastaiagent.ui.routes.agents import _live_agent
 
-    root = next((s for s in replay._trace.spans if not s.parent_span_id), None)
+    root = run_root(replay._trace.spans)
     name = (root.attributes or {}).get("agent.name") if root is not None else None
     if not name:
         return None
@@ -157,7 +158,7 @@ def _tool_choices(replay: Replay, ctx: Any) -> list[dict[str, Any]]:
     from fastaiagent.tool.rest import RESTTool
     from fastaiagent.trace.replay import _live_function
 
-    root = next((s for s in replay._trace.spans if not s.parent_span_id), None)
+    root = run_root(replay._trace.spans)
     raw = (root.attributes or {}).get("agent.tools") if root is not None else None
     try:
         specs = json.loads(raw) if isinstance(raw, str) else (raw or [])

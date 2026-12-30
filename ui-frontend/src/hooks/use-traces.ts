@@ -58,7 +58,9 @@ export function useTraceSpans(traceId: string | undefined, redact: boolean = fal
   return useQuery({
     queryKey: ["trace-spans", traceId, redact],
     queryFn: () =>
-      api.get<{ tree: SpanTreeNode }>(`/traces/${traceId}/spans${suffix}`),
+      api.get<{ tree: SpanTreeNode; other_trees?: SpanTreeNode[] }>(
+        `/traces/${traceId}/spans${suffix}`
+      ),
     enabled: !!traceId,
   });
 }
