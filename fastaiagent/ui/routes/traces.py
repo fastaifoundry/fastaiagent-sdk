@@ -820,6 +820,7 @@ def compare_traces(
 def get_trace_scores(
     request: Request,
     trace_id: str,
+    redact: bool = Query(False, description="Apply read-mode redaction (see /traces/{id})."),
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
     """Return every score-ish artifact that points at this trace.
@@ -891,6 +892,15 @@ def get_trace_scores(
                 row["per_criterion"] = json.loads(row.get("per_criterion") or "[]")
             except json.JSONDecodeError:
                 row["per_criterion"] = []
+        if redact:
+            from fastaiagent.trace.redaction import _read_redact_fields
+
+            _read_redact_fields(guardrail_rows, ("message", "final_reason"))
+            _read_redact_fields(
+                (*eval_rows, *scoring_rows),
+                ("input", "expected_output", "actual_output", "per_scorer"),
+            )
+            _read_redact_fields(sim_rows, ("per_criterion", "error"))
         return {
             "trace_id": trace_id,
             "guardrail_events": guardrail_rows,
@@ -961,7 +971,7 @@ def get_thread(
 
 
 def _maybe_redact_span(span: SpanRow, redact: bool) -> SpanRow:
-    """Apply read-mode redaction to a span's attributes if requested.
+    """Apply read-mode redaction to a span's attributes and error text if requested.
 
     No-op when ``redact=False`` or no policy is installed. When the
     installed policy's ``mode`` is ``"capture"`` (only), this call still
@@ -970,9 +980,10 @@ def _maybe_redact_span(span: SpanRow, redact: bool) -> SpanRow:
     """
     if not redact:
         return span
-    from fastaiagent.trace.redaction import _read_redact
+    from fastaiagent.trace.redaction import _read_redact, _read_redact_events
 
     span.attributes = _read_redact(span.attributes)
+    span.events = _read_redact_events(span.events)
     return span
 
 
@@ -1056,22 +1067,8 @@ def get_spans(
         )
         if not rows:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
-        if redact:
-            # Apply read-mode redaction by walking the parsed rows once
-            # before the tree builder sees them.
-            from fastaiagent.trace.redaction import _read_redact
-
-            for r in rows:
-                raw = r.get("attributes")
-                if not raw:
-                    continue
-                try:
-                    parsed = json.loads(raw) if isinstance(raw, str) else dict(raw)
-                except (json.JSONDecodeError, TypeError):
-                    continue
-                redacted = _read_redact(parsed)
-                r["attributes"] = json.dumps(redacted, default=str)
-        return {"tree": _build_tree(rows, _guardrail_verdicts(db, trace_id)).model_dump()}
+        verdicts = _guardrail_verdicts(db, trace_id)
+        return {"tree": _build_tree(rows, verdicts, redact=redact).model_dump()}
     finally:
         db.close()
 
@@ -1470,9 +1467,12 @@ def _enrich(spans: list[SpanRow], verdicts: dict[str, dict[str, Any]]) -> list[S
 
 
 def _build_tree(
-    rows: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]] | None = None
+    rows: list[dict[str, Any]],
+    verdicts: dict[str, dict[str, Any]] | None = None,
+    *,
+    redact: bool = False,
 ) -> SpanTreeNode:
-    spans = _enrich([_row_to_span(r) for r in rows], verdicts or {})
+    spans = _enrich([_maybe_redact_span(_row_to_span(r), redact) for r in rows], verdicts or {})
     by_id = {s.span_id: SpanTreeNode(span=s, children=[]) for s in spans}
     root: SpanTreeNode | None = None
     for span in spans:

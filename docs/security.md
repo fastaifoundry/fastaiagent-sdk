@@ -252,7 +252,7 @@ on if you rely on any of those.
 For cases where you *want* to keep payloads (debugging, replay) but
 need to mask secrets that leaked through, install a regex-based
 redaction policy. The Local UI exposes a **"Mask secrets"** toggle on
-the trace detail page that sends `?redact=true` to the trace API.
+the trace, guardrail event and memory pages that sends `?redact=true` to their APIs.
 
 A `capture`- or `both`-mode policy reaches **guardrail event metadata** too, since
 1.62.0. That matters most for a `mask` or `override` rule: the Local UI's
@@ -302,7 +302,28 @@ Patterns are compiled once on `RedactionPolicy(...)` construction. The
 sensitive-attribute key set (`SENSITIVE_ATTR_KEYS`) covers GenAI
 request/response payloads, agent inputs/outputs, tool args/results,
 and chain state by default; pass a custom `apply_to_keys=` set to
-narrow or extend coverage.
+narrow or extend coverage. To extend it, add to the default set:
+`apply_to_keys=SENSITIVE_ATTR_KEYS | {"my.note"}` (the set is in
+`fastaiagent.trace.redaction`).
+
+**What the default covers, since 1.115.0.** Also the numbered message fields a
+third-party tracing library writes (`llm.input_messages.0.message.content`,
+`gen_ai.prompt.0.content`), a list under a covered field, and the text of an
+error. Before, the numbered fields were masked nowhere: with
+`enable_otel_capture()`, a card number in a prompt was readable in `local.db`,
+in an exporter you added and on the plane. Error text was masked on the way out
+but not in `local.db`, and **Mask secrets** left it readable. The toggle also had
+no effect on the guardrail event page, or on the *Scores* card of the trace page.
+What was already stored or sent stays as it is. A set narrower than the default
+covers only the keys in it (name `exception.message` and `exception.stacktrace`
+to include error text in `local.db`; on the way out it is always masked).
+
+!!! warning "A policy covers traces and guardrail events, not run state"
+    Checkpoints and approval events are sent to a connected plane as they were
+    recorded: a checkpoint has to resume the run it belongs to, and an approver
+    has to read what they approve. Keep checkpoints on your machine with
+    [`export_checkpoints=False`](#export_checkpointsfalse-keep-durability-state-off-the-plane),
+    and keep secrets out of an `interrupt()` reason and context.
 
 ### `RedactPII` middleware (orthogonal)
 

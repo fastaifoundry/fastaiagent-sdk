@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Route, Routes } from "react-router-dom";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "@/test/utils";
 import { TraceDetailPage } from "./TraceDetailPage";
 
@@ -105,6 +105,26 @@ describe("TraceDetailPage", () => {
     stub(detail({ runner_type: "agent", source: "kb_search" }));
     renderPage();
     expect(await screen.findByRole("button", { name: /open in replay/i })).toBeDisabled();
+  });
+
+  it("asks for masked data everywhere on the page when Mask secrets is on", async () => {
+    // Until 1.115.0 the Scores card asked without it and showed the raw text.
+    stub(detail({}));
+    renderPage();
+    await screen.findByText(/What is 2\+2\?/);
+    const urls = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.map(([input]) => (typeof input === "string" ? input : (input as Request).url))
+        .filter((url) => url.startsWith(`/api/traces/${TID}`));
+    const plain = urls();
+    expect(plain.some((url) => url.includes("redact"))).toBe(false);
+
+    fireEvent.click(screen.getByRole("switch", { name: /redaction/i }));
+
+    const paths = [...new Set(plain)].map((url) => `${url}?redact=true`);
+    expect(paths).toContain(`/api/traces/${TID}/scores?redact=true`);
+    await waitFor(() => expect(urls().slice(plain.length).sort()).toEqual(paths.sort()));
   });
 
   it("shows the trace's note", async () => {

@@ -22,8 +22,9 @@ skipped. It also found that `TraceData.publish()` sent prompts and outputs with
 control plane could not take stopped every later trace, often without a warning; checkpoints,
 approval events and eval results had the same fault. Read those two if a connected app went quiet.
 `disconnect()` left traces behind after a short outage; it now sends them. Text that another
-system cut in the middle of an emoji crashed a run; it no longer does. Last, two messages about
-traces that were never sent gave wrong advice.
+system cut in the middle of an emoji crashed a run; it no longer does. Two messages about
+traces that were never sent gave wrong advice. Last, a `RedactionPolicy` left some prompts and error
+texts readable, some of them on the plane.
 
 ### Changed — a rerun may now refuse
 
@@ -158,6 +159,17 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   confirmed by the plane, which never had them. It now marks them as kept; they are still not sent.
   Traces imported by 1.97.0 to 1.114.0 keep the old mark. If prune deleted yours,
   `fastaiagent migrate --force` imports them again from the old `traces.db`.
+- **A `RedactionPolicy` missed some places.** Read this one if you use a policy. Without one nothing
+  changes, and a policy with its own shorter `apply_to_keys` still covers only those fields of a trace.
+  - *Third-party tracing:* with `enable_otel_capture()`, prompts and replies that OpenInference or
+    OpenLLMetry store under numbered fields (`llm.input_messages.0.message.content`) were not masked
+    in `local.db`, in an added exporter **or on the plane**. A list under a covered field was not
+    masked in the first two. Traces already sent keep the text; waiting ones are masked when they go.
+  - *Error text* was masked on the way out but not in `local.db`.
+  - *"Mask secrets" in the Local UI* left error text readable, and had no effect on the guardrail event
+    page or on the *Scores* card of a trace.
+  - The docs now say what a policy does not cover: checkpoints and approval events. See
+    [`RedactionPolicy`](docs/security.md#redactionpolicy-mask-matched-substrings).
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -201,6 +213,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   behind a proxy that can be down).
 - `tests/test_connect_again.py` (every order of `connect()`, traces off and `disconnect()`) and
   `tests/e2e/test_connect_again_live.py` (real models, and a real plane read back).
+- `tests/test_redaction_coverage.py` (every message field, policy mode, way out and page, and what must
+  not change) and `tests/e2e/test_redaction_live.py` (real models, a real plane and the Local UI).
 - `tests/test_unsent_span_messages.py` (every mark, and files from older versions) and
   `tests/e2e/test_unsent_span_messages_live.py` (real models, the real CLI and a real plane read back).
 - `tests/test_half_emoji.py` (each provider, pause, store and page, and that other text is unchanged)

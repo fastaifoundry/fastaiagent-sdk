@@ -36,6 +36,7 @@ Example::
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any, Literal
@@ -271,7 +272,11 @@ class RedactionPolicy:
             ``"[REDACTED]"``.
         apply_to_keys: Iterable of attribute keys to scan. Defaults to
             :data:`SENSITIVE_ATTR_KEYS`. Override to redact additional
-            custom attributes, or to narrow the scope.
+            custom attributes, or to narrow the scope. A set that holds all of
+            the default keys also covers the indexed families
+            (:data:`SENSITIVE_ATTR_PREFIXES`) and error text
+            (:data:`SENSITIVE_EVENT_ATTR_KEYS`); a narrower set covers only
+            the keys in it (1.115.0).
         mode: One of ``"off"``, ``"capture"``, ``"read"``, ``"both"``.
             Defaults to ``"capture"`` since "off" already implies
             constructing no policy — passing ``mode="off"`` is mostly
@@ -286,12 +291,20 @@ class RedactionPolicy:
     _compiled: tuple[re.Pattern[str], ...] = field(
         default=(), init=False, repr=False, compare=False
     )
+    _narrowed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Pre-compile regexes once — ``frozen=True`` blocks normal
         # assignment, so use object.__setattr__ to populate the cache.
         compiled = tuple(re.compile(p) for p in self.patterns)
         object.__setattr__(self, "_compiled", compiled)
+        object.__setattr__(self, "_narrowed", not SENSITIVE_ATTR_KEYS <= set(self.apply_to_keys))
+
+    def _covers(self, key: str) -> bool:
+        """Whether the span attribute ``key`` is scanned."""
+        return key in self.apply_to_keys or (
+            not self._narrowed and key.startswith(SENSITIVE_ATTR_PREFIXES)
+        )
 
     def redact_string(self, value: str) -> str:
         """Apply every compiled pattern to ``value`` and return the result."""
@@ -334,15 +347,16 @@ def _walk_and_redact(value: Any, policy: RedactionPolicy) -> Any:
     may itself be re-parsed into a dict) get their contents redacted.
 
     Strings: regex substitution.
-    Dicts / lists: recurse.
+    Dicts / lists / tuples: recurse. OTel keeps a list value as a tuple.
     Everything else: pass through unchanged.
     """
     if isinstance(value, str):
         return policy.redact_string(value)
     if isinstance(value, dict):
         return {k: _walk_and_redact(v, policy) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_walk_and_redact(v, policy) for v in value]
+    if isinstance(value, (list, tuple)):
+        masked = [_walk_and_redact(v, policy) for v in value]
+        return masked if isinstance(value, list) else tuple(masked)
     return value
 
 
@@ -366,11 +380,74 @@ def redact_attributes(
 
     out: dict[str, Any] = {}
     for key, value in attrs.items():
-        if key in effective.apply_to_keys:
+        if effective._covers(key):
             out[key] = _walk_and_redact(value, effective)
         else:
             out[key] = value
     return out
+
+
+def redact_events(
+    events: list[Any],
+    policy: RedactionPolicy,
+    keys: frozenset[str] = SENSITIVE_EVENT_ATTR_KEYS,
+) -> list[Any]:
+    """Return ``events`` with the error text under ``keys`` masked.
+
+    Takes the **dict** event shape written by ``fastaiagent.trace.storage``.
+    ``events`` is never mutated, and an entry without attributes is passed
+    through untouched.
+    """
+    if not policy._compiled:
+        return events
+    out: list[Any] = []
+    for event in events:
+        attrs = event.get("attributes") if isinstance(event, dict) else None
+        if isinstance(attrs, dict):
+            masked = {k: _walk_and_redact(v, policy) if k in keys else v for k, v in attrs.items()}
+            event = {**event, "attributes": masked}
+        out.append(event)
+    return out
+
+
+def _redact_events_for(modes: tuple[str, ...], events: list[Any]) -> list[Any]:
+    """:func:`redact_events` when the installed policy's mode is one of ``modes``.
+
+    A policy with a narrowed ``apply_to_keys`` masks error text here only if it
+    names the key. Egress masks it regardless (:func:`apply_event_export_policy`).
+    """
+    policy = get_redaction_policy()
+    if policy is None or policy.mode not in modes:
+        return events
+    keys = SENSITIVE_EVENT_ATTR_KEYS
+    return redact_events(
+        events, policy, keys & set(policy.apply_to_keys) if policy._narrowed else keys
+    )
+
+
+def _capture_redact_events(events: list[Any]) -> list[Any]:
+    """The event side of :func:`_capture_redact` (1.115.0)."""
+    return _redact_events_for(("capture", "both"), events)
+
+
+def _read_redact_events(events: list[Any]) -> list[Any]:
+    """The event side of :func:`_read_redact` (1.115.0)."""
+    return _redact_events_for(("read", "both"), events)
+
+
+def _read_redact_fields(rows: Iterable[dict[str, Any]], keys: tuple[str, ...]) -> None:
+    """Read-mode masking, in place, of the text under ``keys`` in rows that are not spans.
+
+    By pattern alone: ``apply_to_keys`` names span attributes, and these are
+    fields of a guardrail event or an eval case (1.115.0).
+    """
+    policy = get_redaction_policy()
+    if policy is None or policy.mode not in ("read", "both"):
+        return
+    for row in rows:
+        for key in keys:
+            if row.get(key) is not None:
+                row[key] = _walk_and_redact(row[key], policy)
 
 
 def _capture_redact(attrs: dict[str, Any]) -> dict[str, Any]:
@@ -459,16 +536,13 @@ def apply_event_export_policy(events: list[Any]) -> list[Any]:
     # Credentials never egress, whatever the payload setting (1.89.0, P9). Rows
     # stored by 1.89.0+ are already clean; this covers older unsent rows.
     events = scrub_event_dicts(events)
-    payloads_ok = export_payloads_enabled()
-    policy = get_redaction_policy()
-    redacting = policy is not None and policy.mode in ("capture", "both")
-    if payloads_ok and not redacting:
-        return events
-
-    # ``redact_attributes`` keys off ``policy.apply_to_keys``, which is the *span
-    # attribute* registry — it would no-op on ``exception.message``. So the mask is
-    # applied directly to the event keys this module registers as sensitive.
-    masker = policy if (redacting and policy is not None and policy._compiled) else None
+    if export_payloads_enabled():
+        policy = get_redaction_policy()
+        if policy is None or policy.mode not in ("capture", "both"):
+            return events
+        # Every registered event key, whatever ``policy.apply_to_keys`` holds: that
+        # is a list of *span attributes*.
+        return redact_events(events, policy)
 
     out: list[Any] = []
     for event in events:
@@ -481,11 +555,6 @@ def apply_event_export_policy(events: list[Any]) -> list[Any]:
             continue
         new_attrs = dict(attrs)
         for key in SENSITIVE_EVENT_ATTR_KEYS:
-            if key not in new_attrs:
-                continue
-            if not payloads_ok:
-                new_attrs.pop(key, None)
-            elif masker is not None:
-                new_attrs[key] = _walk_and_redact(new_attrs[key], masker)
+            new_attrs.pop(key, None)
         out.append({**event, "attributes": new_attrs})
     return out

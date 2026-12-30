@@ -339,7 +339,7 @@ class LocalStorageProcessor:
             )
 
         # Apply capture-mode redaction (no-op when no policy is installed).
-        from fastaiagent.trace.redaction import _capture_redact
+        from fastaiagent.trace.redaction import _capture_redact, _capture_redact_events
 
         attrs = _capture_redact(attrs)
 
@@ -365,7 +365,7 @@ class LocalStorageProcessor:
             # drain ever reads it.
             from fastaiagent._internal.scrub import scrub_event_dicts
 
-            events = scrub_event_dicts(events)
+            events = _capture_redact_events(scrub_event_dicts(events))
 
         start_ns = span.start_time or 0
         end_ns = span.end_time or 0

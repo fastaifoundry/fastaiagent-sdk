@@ -418,22 +418,18 @@ def _judged(db: Any, judged_ref: str | None) -> dict[str, Any]:
 
 
 def _read_redact_event(detail: dict[str, Any]) -> dict[str, Any]:
-    """Apply read-mode redaction to the judged text and the before/after diff."""
-    from fastaiagent.trace.redaction import _read_redact
+    """Apply read-mode redaction to every text the page shows.
 
-    judged = detail.get("judged") or {}
-    if judged.get("text") is not None:
-        judged["text"] = _read_redact({"t": judged["text"]}).get("t")
-    trigger = detail.get("trigger") or {}
-    if trigger.get("text") is not None:
-        trigger["text"] = _read_redact({"t": trigger["text"]}).get("t")
-    for event in (detail.get("event"), *detail.get("context", {}).get("sibling_events", [])):
-        if not event:
-            continue
-        meta = event.get("metadata") or {}
-        for key in ("before", "after"):
-            if isinstance(meta.get(key), str):
-                meta[key] = _read_redact({"t": meta[key]}).get("t")
+    Until 1.115.0 the texts were looked up as span attributes, so nothing was masked.
+    """
+    from fastaiagent.trace.redaction import _read_redact_fields
+
+    context = detail["context"]
+    _read_redact_fields((detail["judged"], detail["trigger"]), ("text",))
+    _read_redact_fields(
+        (detail["event"], *context["sibling_events"]), ("message", "final_reason", "metadata")
+    )
+    _read_redact_fields(context["spans"], ("input", "output"))
     return detail
 
 

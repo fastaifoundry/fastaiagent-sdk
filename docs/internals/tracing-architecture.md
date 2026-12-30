@@ -407,6 +407,10 @@ back too (`SENSITIVE_EVENT_ATTR_KEYS`).
 
 Each also applies an installed `RedactionPolicy`. A new way out must use one of these.
 
+A policy masks in two more places: the write to `local.db` (`_capture_redact`, `_capture_redact_events`)
+and the Local UI's `?redact=true` (`_read_redact`, `_read_redact_events`, and `_read_redact_fields` for
+rows that are not spans). A page with the "Mask secrets" switch must pass it to every request it makes.
+
 ---
 
 ## How Replay Uses the Stored Spans

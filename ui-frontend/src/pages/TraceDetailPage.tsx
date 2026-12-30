@@ -168,7 +168,7 @@ export function TraceDetailPage() {
         </div>
       </div>
 
-      <TraceScoresCard traceId={trace.data.trace_id} />
+      <TraceScoresCard traceId={trace.data.trace_id} redact={redact} />
 
       <TraceNotesCard traceId={trace.data.trace_id} note={trace.data.note} />
     </div>
