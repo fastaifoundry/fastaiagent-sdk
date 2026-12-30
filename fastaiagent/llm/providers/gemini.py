@@ -543,6 +543,7 @@ async def astream_gemini(
                     chunk = _json.loads(payload)
                 except _json.JSONDecodeError:
                     continue
+                client._raise_stream_error(chunk, "Gemini")
 
                 candidates = chunk.get("candidates") or []
                 if candidates:

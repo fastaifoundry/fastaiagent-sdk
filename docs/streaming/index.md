@@ -333,6 +333,14 @@ except LLMProviderError as e:
 
 > **Note:** Input guardrails raise `GuardrailBlockedError` before any streaming begins. Output guardrails raise after streaming completes. In both cases, your `except` block handles it normally.
 
+A provider can also fail after the reply has started, when it is overloaded for example. The loop
+then raises `LLMProviderError` although you already received some text, so mark that text as
+unfinished or remove it. Nothing is saved to memory, and a tool call that was cut off does not run.
+(*Since 1.115.0*; before, the run ended normally with half an answer.)
+
+`max_retries` and `fallbacks` start another try only while nothing of the reply has arrived. After
+that the error is raised, so you never receive the same text twice.
+
 A failed stream is traced as a failure: its `llm.*` span ends with status ERROR
 and an `exception` event, the same as a failed `complete()` (*since 1.89.0*;
 before, it ended UNSET). Breaking out of the loop early, or cancelling the task,

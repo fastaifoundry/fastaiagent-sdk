@@ -206,8 +206,10 @@ llm = LLMClient(
   limit). A plain `400` is not retried elsewhere: every model would refuse the
   same bad request. Each attempt is its own `llm.*` span, and the run is priced
   at the model that answered.
-- **A stream falls back only before its first event.** After that the caller
-  already holds part of one model's answer, so the error is raised instead.
+- **A stream is retried, or falls back, only before its first event.** After that
+  the caller already holds part of one model's answer, so the error is raised
+  instead. Before 1.115.0 a retry sent the first part again. An error the provider
+  sends inside the stream counts like the same error as an HTTP status.
 - **`max_concurrency=N`** caps how many calls one client has in flight; the rest
   wait.
 

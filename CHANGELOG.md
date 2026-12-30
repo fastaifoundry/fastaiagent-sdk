@@ -16,7 +16,8 @@ That part is replay, the traces it reads, and where kept attachment bytes live.
 
 An audit of tracing found that stopping a stream early changed the run after it. Read this one if
 your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
-skipped. It also found that `TraceData.publish()` sent prompts and outputs with
+skipped. A streamed reply that the provider broke off with an error was returned as a complete
+answer; it now raises. The audit also found that `TraceData.publish()` sent prompts and outputs with
 `FASTAIAGENT_TRACE_PAYLOADS=0` set (read that one if you publish traces by hand), and that
 `connect(export_traces=False)` after a `connect()` kept sending them. And one span the
 control plane could not take stopped every later trace, often without a warning; checkpoints,
@@ -108,6 +109,17 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   sends a running total. If you raised a limit to make up for this, lower it again. `astream()` gives
   one `Usage` event per reply. The tokens and cost of the model calls in a trace were always right;
   the total on the run's own step (`agent.tokens_used`) was doubled too.
+- **A reply that failed halfway was returned as a complete answer.** Read this one if you stream. A
+  provider can start a reply and then send an error in the stream, an overloaded model for example.
+  The error was skipped: `stream()` and `astream()` ended as `completed` with the text so far, memory
+  saved it, and a tool call cut off halfway ran with its default values. They now raise the
+  `LLMProviderError` (or `LLMRateLimitError`) that `run()` raises, and the trace shows a failed run,
+  in the Local UI and on a control plane. This covers Anthropic, Gemini, Ollama and every
+  OpenAI-compatible provider. If nothing of the reply has arrived yet, `max_retries` and `fallbacks`
+  now start; they did not.
+  - `max_retries` no longer starts a reply over once part of it has arrived. A connection that
+    dropped halfway gave the first part twice ("Half anHalf an answer."); it now raises, as
+    `fallbacks` always did. See [Error handling](docs/streaming/index.md#error-handling).
 - **`TraceData.publish()` sent content you had switched off.** It ignored
   `FASTAIAGENT_TRACE_PAYLOADS=0` and an installed redaction policy and sent the full stored trace,
   prompts and outputs included. It now sends what the automatic export sends. With neither setting

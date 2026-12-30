@@ -367,6 +367,32 @@ _CONTEXT_OVERFLOW_PHRASES = (
 )
 
 
+#: The HTTP status of an error a provider sends inside a stream, by the name it gives it.
+_STREAM_ERROR_STATUS = {
+    "invalid_request_error": 400,
+    "authentication_error": 401,
+    "billing_error": 402,
+    "permission_error": 403,
+    "not_found_error": 404,
+    "rate_limit_error": 429,
+    "rate_limit_exceeded": 429,
+    "timeout_error": 504,
+    "overloaded_error": 529,
+}
+
+
+def _stream_error_status(error: Any) -> int:
+    """The status the error would have had as an HTTP answer; 500 if it does not say."""
+    details = error if isinstance(error, dict) else {}
+    for status in (details.get("status_code"), details.get("code")):
+        if isinstance(status, int) and 400 <= status < 600:
+            return status
+    for name in (details.get("type"), details.get("code")):
+        if str(name) in _STREAM_ERROR_STATUS:
+            return _STREAM_ERROR_STATUS[str(name)]
+    return 500
+
+
 def _is_context_overflow(error: LLMProviderError) -> bool:
     """The request was too long for the model (a 400 every provider words
     differently)."""
@@ -1571,6 +1597,7 @@ class LLMClient:
         # on ``ProviderTurn``, just before its ``Usage``.
         tool_fees: dict[str, Any] = {}
 
+        started = False
         try:
             for attempt in range(self.max_retries + 1):
                 counted = False
@@ -1616,6 +1643,7 @@ class LLMClient:
                                 )
                             elif isinstance(event, StreamDone):
                                 finish_seen = event.finish_reason
+                            started = True
                             yield event
                     if not counted:
                         # The server sent no token counts, so what the run spent is
@@ -1624,14 +1652,10 @@ class LLMClient:
                         record_run_cost(self.model, None, provider=self.provider)
                     return
                 except Exception as e:
-                    if attempt < self.max_retries and self._retryable(e):
-                        # A retried attempt re-streams from the top, so drop what
-                        # the failed one produced rather than concatenating two
-                        # partial answers into the span.
-                        text_parts.clear()
-                        reasoning_parts.clear()
-                        streamed_tool_calls.clear()
-                        tool_fees.clear()
+                    # A retry streams from the top. Once the caller holds part of the
+                    # reply it would get that part twice, so then the error is raised,
+                    # the rule ``fallbacks`` follow too (1.115.0).
+                    if not started and attempt < self.max_retries and self._retryable(e):
                         await asyncio.sleep(self._delay_for(attempt, e))
                         continue
                     raise
@@ -2318,13 +2342,27 @@ class LLMClient:
             ) from e
 
     def _json_chunk(self, payload: str, api: str) -> Any:
-        """One streamed chunk as JSON; the same error as :meth:`_json_body` if not."""
+        """One streamed chunk as JSON; the same error as :meth:`_json_body` if not,
+        and the provider's own error if the chunk reports one."""
         try:
-            return _json.loads(payload)
+            chunk = _json.loads(payload)
         except ValueError as e:
             raise self._provider_error(
                 f"{api} streamed a chunk that is not JSON (HTTP 200)", payload[:300], 200
             ) from e
+        self._raise_stream_error(chunk, api)
+        return chunk
+
+    def _raise_stream_error(self, chunk: Any, api: str) -> None:
+        """Raise the error a provider sent inside a stream that began with HTTP 200.
+
+        It was skipped, so the run ended as completed with half an answer, and a
+        tool call cut off halfway ran with its default values (1.115.0).
+        """
+        if error := isinstance(chunk, dict) and chunk.get("error"):
+            raise self._provider_error(
+                f"{api} stream error", _json.dumps(chunk), _stream_error_status(error)
+            )
 
     def _provider_error(
         self,
