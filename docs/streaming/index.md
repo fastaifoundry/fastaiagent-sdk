@@ -336,7 +336,8 @@ except LLMProviderError as e:
 A provider can also fail after the reply has started, when it is overloaded for example. The loop
 then raises `LLMProviderError` although you already received some text, so mark that text as
 unfinished or remove it. Nothing is saved to memory, and a tool call that was cut off does not run.
-(*Since 1.115.0*; before, the run ended normally with half an answer.)
+(*Since 1.115.0*; before, the run ended normally with half an answer.) The same error is raised when
+the server sends no stream at all, only an error or something else that is no answer.
 
 `max_retries` and `fallbacks` start another try only while nothing of the reply has arrived. After
 that the error is raised, so you never receive the same text twice.

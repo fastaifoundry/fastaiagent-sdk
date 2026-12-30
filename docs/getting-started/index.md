@@ -301,7 +301,8 @@ except LLMError as e:
 ```
 
 `LLMProviderError` also covers a `200` whose body is not JSON — a proxy or a wrong
-`base_url` serving an HTML page (since 1.95.0; before, a bare `JSONDecodeError`).
+`base_url` serving an HTML page (since 1.95.0; before, a bare `JSONDecodeError`) — and
+a `200` that holds an error or no answer at all (since 1.115.0; before, an empty answer).
 A transport failure — DNS, a refused connection, a timeout — is retried and then
 raised as the `httpx` error itself (`httpx.ConnectError`, `httpx.TimeoutException`),
 not as an `LLMError`; catch `httpx.HTTPError` too if you handle those.

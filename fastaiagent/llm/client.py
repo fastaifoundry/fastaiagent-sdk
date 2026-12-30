@@ -14,7 +14,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import astuple
-from typing import Any
+from typing import Any, NoReturn
 
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -372,8 +372,8 @@ _CONTEXT_OVERFLOW_PHRASES = (
 )
 
 
-#: The HTTP status of an error a provider sends inside a stream, by the name it gives it.
-_STREAM_ERROR_STATUS = {
+#: The HTTP status of an error a provider sends inside an HTTP 200, by the name it gives it.
+_REPLY_ERROR_STATUS = {
     "invalid_request_error": 400,
     "authentication_error": 401,
     "billing_error": 402,
@@ -386,15 +386,15 @@ _STREAM_ERROR_STATUS = {
 }
 
 
-def _stream_error_status(error: Any) -> int:
+def _reply_error_status(error: Any) -> int:
     """The status the error would have had as an HTTP answer; 500 if it does not say."""
     details = error if isinstance(error, dict) else {}
     for status in (details.get("status_code"), details.get("code")):
         if isinstance(status, int) and 400 <= status < 600:
             return status
     for name in (details.get("type"), details.get("code")):
-        if str(name) in _STREAM_ERROR_STATUS:
-            return _STREAM_ERROR_STATUS[str(name)]
+        if str(name) in _REPLY_ERROR_STATUS:
+            return _REPLY_ERROR_STATUS[str(name)]
     return 500
 
 
@@ -1047,13 +1047,10 @@ class LLMClient:
                         resp.status_code,
                         resp.headers,
                     )
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data: "):
-                        continue
-                    payload = line[6:]
-                    if payload.strip() == "[DONE]":
-                        break
-                    yield self._json_chunk(payload, f"{self._wire_name()} API")
+                api = f"{self._wire_name()} API"
+                async for line in self._sse_lines(resp, api):
+                    if line.startswith("data: "):
+                        yield self._json_chunk(line[6:], api)
 
     def _wire_name(self) -> str:
         """Who an OpenAI-compatible error came from (1.93.0): a Groq or other
@@ -2356,13 +2353,13 @@ class LLMClient:
         return values
 
     def _json_body(self, resp: Any, api: str) -> Any:
-        """``resp.json()``, or an :class:`LLMProviderError` when the body is not JSON.
+        """``resp.json()``, or an :class:`LLMProviderError` when it is not a JSON object.
 
         A 200 with an HTML page (a proxy, a wrong ``base_url``) raised a bare
         ``JSONDecodeError`` that escaped ``except LLMError`` (1.95.0).
         """
         try:
-            return resp.json()
+            body = resp.json()
         except ValueError as e:
             raise self._provider_error(
                 f"{api} returned a body that is not JSON (HTTP {resp.status_code})",
@@ -2370,6 +2367,9 @@ class LLMClient:
                 resp.status_code,
                 resp.headers,
             ) from e
+        if not isinstance(body, dict):
+            self._no_answer(body, api)
+        return body
 
     def _json_chunk(self, payload: str, api: str) -> Any:
         """One streamed chunk as JSON; the same error as :meth:`_json_body` if not,
@@ -2380,19 +2380,64 @@ class LLMClient:
             raise self._provider_error(
                 f"{api} streamed a chunk that is not JSON (HTTP 200)", payload[:300], 200
             ) from e
-        self._raise_stream_error(chunk, api)
+        if not isinstance(chunk, dict):
+            self._no_answer(chunk, f"{api} stream")
+        self._raise_reply_error(chunk, f"{api} stream")
         return chunk
 
-    def _raise_stream_error(self, chunk: Any, api: str) -> None:
-        """Raise the error a provider sent inside a stream that began with HTTP 200.
+    def _raise_reply_error(self, reply: Any, api: str) -> None:
+        """Raise the error a provider sent inside a reply that began with HTTP 200.
 
-        It was skipped, so the run ended as completed with half an answer, and a
-        tool call cut off halfway ran with its default values (1.115.0).
+        It was skipped, so the run ended as completed with half an answer or none, and
+        a tool call cut off halfway ran with its default values (1.115.0).
         """
-        if error := isinstance(chunk, dict) and chunk.get("error"):
+        if error := isinstance(reply, dict) and reply.get("error"):
+            said = {k: v for k, v in reply.items() if v is not None and k != "choices"}
             raise self._provider_error(
-                f"{api} stream error", _json.dumps(chunk), _stream_error_status(error)
+                f"{api} error", _json.dumps(said), _reply_error_status(error)
             )
+
+    def _no_answer(self, sent: Any, api: str) -> NoReturn:
+        """Raise for an HTTP 200 that holds no answer: the provider's own error if it
+        sent one, else what it did send (1.115.0)."""
+        if isinstance(sent, str):
+            try:
+                sent = _json.loads(sent)
+            except ValueError:
+                pass
+        self._raise_reply_error(sent, api)
+        text = sent if isinstance(sent, str) else _json.dumps(sent)
+        raise self._provider_error(
+            f"{api} sent no readable answer (HTTP 200)", text[:300] or "nothing", 200
+        )
+
+    def _check_reply(self, reply: dict[str, Any], api: str, *answer: str) -> None:
+        """Raise unless ``reply`` has one of the ``answer`` keys and reports no error."""
+        self._raise_reply_error(reply, api)
+        if all(reply.get(key) is None for key in answer):
+            self._no_answer(reply, api)
+
+    async def _sse_lines(self, resp: Any, api: str) -> AsyncGenerator[str, None]:
+        """The lines of a streamed reply up to ``[DONE]``; an error if it is no stream.
+
+        A server may answer a streamed call with HTTP 200 and one JSON body, its error
+        for example. No line of that is an event, so the run completed with '' (1.115.0).
+        """
+        body: list[str] | None = []
+        async for line in resp.aiter_lines():
+            if line.startswith("data:"):
+                body = None
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    return
+                if not payload:
+                    continue
+                line = f"data: {payload}"  # the space is optional in SSE
+            elif body is not None:
+                body.append(line)
+            yield line
+        if body is not None:
+            self._no_answer("\n".join(body).strip(), f"{api} stream")
 
     def _provider_error(
         self,
@@ -2482,8 +2527,14 @@ class LLMClient:
 
     def _parse_openai_response(self, data: dict[str, Any]) -> LLMResponse:
         """Parse OpenAI-compatible response into LLMResponse."""
-        choice = data.get("choices", [{}])[0]
-        msg = choice.get("message", {})
+        api = f"{self._wire_name()} API"
+        self._check_reply(data, api, "choices")
+        if not data["choices"]:
+            self._no_answer(data, api)
+        choice = data["choices"][0]
+        # OpenRouter puts an error that came after some text here, beside that text.
+        self._raise_reply_error({"id": data.get("id"), "error": choice.get("error")}, api)
+        msg = choice.get("message") or {}
 
         tool_calls = []
         unreadable: UnfinishedToolCallError | None = None
@@ -2597,7 +2648,7 @@ class LLMClient:
                         resp.status_code,
                         resp.headers,
                     )
-                async for line in resp.aiter_lines():
+                async for line in self._sse_lines(resp, "OpenAI Responses API"):
                     if line.startswith("data: "):
                         yield self._json_chunk(line[6:], "OpenAI Responses API")
 
@@ -2792,6 +2843,7 @@ class LLMClient:
                     resp.headers,
                 )
             data = self._json_body(resp, "Anthropic API")
+        self._check_reply(data, "Anthropic API", "content")
 
         # Parse Anthropic response
         content_text = ""
@@ -2912,6 +2964,7 @@ class LLMClient:
                     resp.headers,
                 )
             data = self._json_body(resp, "Ollama API")
+        self._check_reply(data, "Ollama API", "message")
 
         msg = data.get("message", {})
         tool_calls = [
@@ -3211,8 +3264,10 @@ class LLMClient:
 
         finish_reason = ""
         counts: Usage | None = None
+        answered = False
         async for chunk in chunk_source:
             choices = chunk.get("choices", [])
+            answered = answered or bool(choices)
             delta = choices[0].get("delta", {}) if choices else {}
             if choices and choices[0].get("finish_reason"):
                 finish_reason = str(choices[0]["finish_reason"])
@@ -3251,6 +3306,9 @@ class LLMClient:
             if usage := chunk.get("usage"):
                 sent = _usage_event(_openai_usage(usage))
                 counts = Usage(*map(max, astuple(counts or Usage()), astuple(sent)))
+
+        if not answered:
+            self._no_answer("", f"{self._wire_name()} API stream")
 
         if counts is not None:
             yield counts
@@ -3306,7 +3364,7 @@ class LLMClient:
                     )
 
                 event_type = ""
-                async for line in resp.aiter_lines():
+                async for line in self._sse_lines(resp, "Anthropic API"):
                     if line.startswith("event: "):
                         event_type = line[7:].strip()
                         continue
@@ -3465,10 +3523,13 @@ class LLMClient:
                         resp.headers,
                     )
 
+                answered = False
+                chunk: Any = ""
                 async for line in resp.aiter_lines():
                     if not line.strip():
                         continue
                     chunk = self._json_chunk(line, "Ollama API")
+                    answered = answered or "message" in chunk
 
                     # Text content
                     msg = chunk.get("message", {})
@@ -3489,6 +3550,8 @@ class LLMClient:
                         prompt_tokens = chunk.get("prompt_eval_count", 0)
                         completion_tokens = chunk.get("eval_count", 0)
                         finish_reason = str(chunk.get("done_reason") or "")
+                if not answered:
+                    self._no_answer(chunk, "Ollama API stream")
 
         if prompt_tokens or completion_tokens:
             yield Usage(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)

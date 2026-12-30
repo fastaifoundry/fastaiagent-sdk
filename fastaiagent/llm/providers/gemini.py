@@ -316,9 +316,10 @@ def _base_url(client: LLMClient) -> str:
 def _parse_response(client: LLMClient, data: dict[str, Any]) -> LLMResponse:
     from fastaiagent.llm.client import LLMResponse  # late import to avoid cycle
 
+    # A blocked prompt has no candidates, only the reason.
+    client._check_reply(data, "Gemini API", "candidates", "promptFeedback")
     candidates = data.get("candidates") or []
     if not candidates:
-        # Some Gemini error / safety responses have no candidates.
         prompt_feedback = data.get("promptFeedback") or {}
         block_reason = prompt_feedback.get("blockReason")
         return LLMResponse(
@@ -513,6 +514,8 @@ async def astream_gemini(
     # Every part and the grounding, for provider-run tools (1.91.0, 2D).
     all_parts: list[dict[str, Any]] = []
     grounding: dict[str, Any] | None = None
+    answered = False
+    other: list[str] = []  # lines that are no reply: the body, if this is no stream
 
     async with client._new_async_client() as h:
         async with h.stream("POST", url, json=body, headers=headers) as resp:
@@ -542,8 +545,15 @@ async def astream_gemini(
                 try:
                     chunk = _json.loads(payload)
                 except _json.JSONDecodeError:
+                    chunk = None
+                if not isinstance(chunk, dict):
+                    other.append(payload)
                     continue
-                client._raise_stream_error(chunk, "Gemini")
+                client._raise_reply_error(chunk, "Gemini stream")
+                if "candidates" in chunk or "promptFeedback" in chunk:
+                    answered = True
+                elif not answered:
+                    other.append(payload)
 
                 candidates = chunk.get("candidates") or []
                 if candidates:
@@ -586,6 +596,8 @@ async def astream_gemini(
                     # Each chunk reports the running totals; keep the largest.
                     for key, value in _usage(usage_meta).items():
                         usage[key] = max(int(usage.get(key, 0)), int(value))
+            if not answered:
+                client._no_answer("\n".join(other), "Gemini stream")
 
     from fastaiagent.llm.provider_tools import parse_gemini
 

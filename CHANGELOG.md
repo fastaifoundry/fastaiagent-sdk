@@ -17,8 +17,9 @@ That part is replay, the traces it reads, and where kept attachment bytes live.
 An audit of tracing found that stopping a stream early changed the run after it. Read this one if
 your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
 skipped. A streamed reply that the provider broke off with an error was returned as a complete
-answer; it now raises. So does a run whose reply `max_tokens` cut off in the middle of a tool call:
-the tool could run with its default values instead. The audit also found that
+answer; it now raises. So does an error that a server sends with HTTP 200, as OpenRouter does: it
+was returned as an empty answer. And so does a run whose reply `max_tokens` cut off in the middle of
+a tool call: the tool could run with its default values instead. The audit also found that
 `TraceData.publish()` sent prompts and outputs with `FASTAIAGENT_TRACE_PAYLOADS=0` set (read that
 one if you publish traces by hand), and that `connect(export_traces=False)` after a `connect()`
 kept sending them. And one span the
@@ -122,6 +123,19 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - `max_retries` no longer starts a reply over once part of it has arrived. A connection that
     dropped halfway gave the first part twice ("Half anHalf an answer."); it now raises, as
     `fallbacks` always did. See [Error handling](docs/streaming/index.md#error-handling).
+- **An error sent with HTTP 200 was returned as an empty answer.** Read this one if you use
+  OpenRouter, a gateway or a local model server. Some servers answer "200 OK" and put only an error
+  in the body: OpenRouter does it when the model's provider fails, and LM Studio has done it for a
+  `base_url` without `/v1`. The run ended as `completed` with no text (or half of it), memory saved
+  that, and `max_retries` and `fallbacks` never started. `run()` and `stream()` now raise the
+  server's own error as an `LLMProviderError` (or `LLMRateLimitError`), and the retries and fallbacks
+  you set start as for any other error. The Local UI and a control plane show a failed run.
+  - A 200 that holds neither an answer nor an error raises too. It gave an empty answer, or a bare
+    `IndexError`, `TypeError` or `AttributeError`. This includes a server that ignores `stream` and
+    sends its reply in one piece: `stream()` lost that reply, and now says so.
+  - An empty answer from the model itself is still returned, and so is a prompt that Gemini blocks.
+  - `stream()` also reads events written as `data:{...}`, without a space after the colon. The format
+    allows it; such a reply was read as empty.
 - **A tool could run with arguments that `max_tokens` had cut off.** Read this one if you set
   `max_tokens` and your tools take long text. When the limit fell in the middle of a tool call, the
   tool ran with what had arrived and its default values for the rest: asked for a long email, Claude

@@ -276,6 +276,7 @@ def parse(client: LLMClient, data: dict[str, Any]) -> LLMResponse:
     from fastaiagent.llm.client import LLMResponse, _call_arguments
 
     _raise_failed(client, data)
+    client._check_reply(data, "OpenAI Responses API", "output")
     text: list[str] = []
     reasoning: list[str] = []
     blocks: list[ReasoningBlock] = []
