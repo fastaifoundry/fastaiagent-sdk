@@ -256,6 +256,14 @@ model's sampling rules: a model that only accepts the default temperature (the
 OpenAI reasoning models, the newest Claude models) returns its own error, the
 same as when the value is set on the `LLMClient`.
 
+`max_tokens` also counts the text a model writes into a tool call, such as the body of an email. If
+the limit cuts a reply off in the middle of a tool call, no tool of that reply runs and the run
+raises `LLMError`: "The reply was cut off at the token limit in the middle of a call to the tool
+'send_email' … Raise max_tokens, or have the tool take less text per call." It is the same for
+`run()` and `stream()` on every provider. A plain text answer that reaches the limit is returned as
+far as it got. (*Since 1.115.0*; before, the tool could run with its default values in place of the
+missing arguments.)
+
 `tool_choice` is sent only when it is not `"auto"`, so an agent on the default
 sends exactly the request it always did. `"required"` forces a tool call on the
 **first** turn only — a model forced on every turn could never answer — and

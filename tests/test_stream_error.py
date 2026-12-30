@@ -372,9 +372,10 @@ def test_a_key_in_the_error_is_masked(server: Any) -> None:
 @pytest.mark.parametrize("empty", [None, "", {}])
 def test_an_empty_error_field_is_not_an_error(empty: Any, server: Any) -> None:
     """Some servers send ``"error": null`` in every chunk."""
+    call = {"index": 0, "id": "c1", "function": {"name": "refund", "arguments": "{}"}}
     chunks = [
         {**_delta(content="Yes."), "error": empty},
-        {**_tool_call("openai")[0], "error": empty},
+        {**_delta(tool_calls=[call]), "error": empty},
         {"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1}, "error": empty},
     ]
     server.set_response_sequence([_sent(_wire("openai", *chunks))])

@@ -39,7 +39,7 @@ Every streaming method yields `StreamEvent` objects. There are ten event types:
 | `HandoffEvent` | `from_agent: str`, `to_agent: str`, `reason: str = ""` | Control passes from one agent to another. Emitted by [`Swarm.astream()`](../agents/swarm.md#streaming) only, tagged in ahead of the target agent's first `TextDelta` |
 | `ProviderTurn` | `calls: list[ProviderToolCall]`, `content: ProviderContent \| None`, `tool_requests: dict`, `containers: list` | `LLMClient.astream()` only, once, before `Usage`: what the provider's own tools (`web_search()` …) did in the turn, and the turn verbatim for sending back. `Agent.astream()` consumes it and does not pass it on (1.91.0, see [Provider-run tools](../tools/provider-tools.md)) |
 | `Paused` | `reason: str`, `context: dict`, `execution_id: str`, `node_id: str`, `agent_path: str \| None` | The run paused — a [managed approval policy](../guardrails/managed-governance.md) or an `interrupt()` in a tool. Always the **last** event; resume with `agent.aresume(execution_id, resume_value=Resume(...))`. Since 1.77.0 |
-| `StreamDone` | `finish_reason: str = ""` | End-of-stream marker. `Agent.astream()` yields exactly one, after output guardrails and memory; a paused run ends with `Paused` instead. `finish_reason` is the provider's own value on an `LLMClient.astream()` (1.89.0), and `"cancelled"` when `agent.cancel()` ended the run (1.91.0) |
+| `StreamDone` | `finish_reason: str = ""`, `unfinished_calls: list[ToolCallStart]` | End-of-stream marker. `Agent.astream()` yields exactly one, after output guardrails and memory; a paused run ends with `Paused` instead. `finish_reason` is the provider's own value on an `LLMClient.astream()` (1.89.0), and `"cancelled"` when `agent.cancel()` ended the run (1.91.0). `unfinished_calls`, on an `LLMClient.astream()`, are the tool calls that started and got no `ToolCallEnd`, because their arguments did not arrive whole (1.115.0) |
 
 ```python
 from fastaiagent.llm.stream import (
@@ -340,6 +340,10 @@ unfinished or remove it. Nothing is saved to memory, and a tool call that was cu
 
 `max_retries` and `fallbacks` start another try only while nothing of the reply has arrived. After
 that the error is raised, so you never receive the same text twice.
+
+A reply that `max_tokens` cuts off in the middle of a tool call also raises, as in `run()`: an
+`LLMError` that says to [raise the limit](../agents/index.md#agent-configuration)
+(*since 1.115.0*). You receive its `ToolCallStart` and no `ToolCallEnd`.
 
 A failed stream is traced as a failure: its `llm.*` span ends with status ERROR
 and an `exception` event, the same as a failed `complete()` (*since 1.89.0*;

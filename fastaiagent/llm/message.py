@@ -5,7 +5,9 @@ from __future__ import annotations
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+
+from fastaiagent.llm.finish import UnfinishedToolCallError
 
 if TYPE_CHECKING:
     from fastaiagent.multimodal.types import ContentPart
@@ -87,6 +89,8 @@ class ToolCall(BaseModel):
     #: the model, never put on a span; checkpoints keep it so a resume can send
     #: it. ``None`` for providers that issue none.
     signature: str | None = None
+    #: Set when the arguments did not arrive whole: the call must not run (1.115.0).
+    _unfinished: UnfinishedToolCallError | None = PrivateAttr(default=None)
 
     def to_openai_format(self) -> dict[str, Any]:
         """Convert to OpenAI function-calling format."""

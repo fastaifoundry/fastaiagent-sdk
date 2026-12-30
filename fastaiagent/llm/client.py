@@ -16,7 +16,7 @@ from contextvars import ContextVar
 from dataclasses import astuple
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from fastaiagent._internal.async_utils import run_sync
 from fastaiagent._internal.config import get_config
@@ -24,6 +24,11 @@ from fastaiagent._internal.errors import LLMError, LLMProviderError, LLMRateLimi
 from fastaiagent._internal.scrub import CREDENTIAL_HEADERS, RedactedHeaders
 from fastaiagent._internal.serialization import whole_text
 from fastaiagent.llm.decisions import DecisionResult
+from fastaiagent.llm.finish import (
+    UnfinishedToolCallError,
+    is_truncated,
+    unfinished_call_error,
+)
 from fastaiagent.llm.message import (
     Message,
     MessageRole,
@@ -457,6 +462,23 @@ class LLMResponse(BaseModel):
     #: The turn verbatim, when a provider-run tool ran in it — the agent loop
     #: puts it on the assistant message so it goes back unchanged.
     provider_content: ProviderContent | None = None
+    #: A tool call whose JSON does not parse: ``acomplete`` raises this (1.115.0).
+    _unreadable: UnfinishedToolCallError | None = PrivateAttr(default=None)
+
+
+def _call_arguments(raw: Any, tool: str, finish_reason: str | None) -> dict[str, Any]:
+    """A tool call's arguments from the JSON text a provider sent. Raises if they did
+    not arrive whole (1.115.0): read as ``{}``, the tool ran with its default values.
+    No text is a call without arguments, unless the reply was cut off right there.
+    ``finish_reason`` is the reply's for its last call, the one a limit can cut off."""
+    if raw or not is_truncated(finish_reason):
+        try:
+            args = _json.loads(raw or "{}") if isinstance(raw or "", str) else raw
+        except ValueError:
+            args = None
+        if isinstance(args, dict):
+            return args
+    raise unfinished_call_error(tool, finish_reason)
 
 
 def _usage(
@@ -1441,6 +1463,9 @@ class LLMClient:
                 )
                 if cost_known:
                     set_fastaiagent_attributes(span, **{"cost.total_usd": cost})
+                if response._unreadable is not None:
+                    response._unreadable.response = response
+                    raise response._unreadable
                 return response
             except Exception as e:
                 # A 429 / 5xx, or a transport failure in either spelling (raw
@@ -1596,6 +1621,7 @@ class LLMClient:
         # The fees a provider-run tool adds (1.91.0, 2D) — a stream reports them
         # on ``ProviderTurn``, just before its ``Usage``.
         tool_fees: dict[str, Any] = {}
+        open_calls: dict[str, ToolCallStart] = {}
 
         started = False
         try:
@@ -1633,7 +1659,10 @@ class LLMClient:
                                 text_parts.append(event.text)
                             elif isinstance(event, ReasoningDelta):
                                 reasoning_parts.append(event.text)
+                            elif isinstance(event, ToolCallStart):
+                                open_calls[event.call_id] = event
                             elif isinstance(event, ToolCallEnd):
+                                open_calls.pop(event.call_id, None)
                                 streamed_tool_calls.append(
                                     {
                                         "id": event.call_id,
@@ -1643,6 +1672,7 @@ class LLMClient:
                                 )
                             elif isinstance(event, StreamDone):
                                 finish_seen = event.finish_reason
+                                event.unfinished_calls = list(open_calls.values())
                             started = True
                             yield event
                     if not counted:
@@ -2452,21 +2482,25 @@ class LLMClient:
 
     def _parse_openai_response(self, data: dict[str, Any]) -> LLMResponse:
         """Parse OpenAI-compatible response into LLMResponse."""
-        import json
-
         choice = data.get("choices", [{}])[0]
         msg = choice.get("message", {})
 
         tool_calls = []
+        unreadable: UnfinishedToolCallError | None = None
         if raw_tc := msg.get("tool_calls"):
             for tc in raw_tc:
                 func = tc.get("function", {})
-                args = func.get("arguments", "{}")
-                if isinstance(args, str):
-                    args = json.loads(args) if args else {}
-                tool_calls.append(ToolCall(id=tc["id"], name=func["name"], arguments=args))
+                call = ToolCall(id=tc["id"], name=func["name"])
+                finish = choice.get("finish_reason") if tc is raw_tc[-1] else None
+                try:
+                    call.arguments = _call_arguments(
+                        func.get("arguments", "{}"), call.name, finish
+                    )
+                except UnfinishedToolCallError as e:
+                    call._unfinished = unreadable = e
+                tool_calls.append(call)
 
-        return LLMResponse(
+        response = LLMResponse(
             content=msg.get("content"),
             tool_calls=tool_calls,
             usage=_openai_usage(data.get("usage")),
@@ -2474,6 +2508,8 @@ class LLMClient:
             finish_reason=choice.get("finish_reason", ""),
             reasoning=_openai_reasoning_text(msg),
         )
+        response._unreadable = unreadable
+        return response
 
     # ------------------------------------------------------------------
     # Responses API (POST /v1/responses) — api="responses" (1.91.0, 2C)
@@ -2799,6 +2835,12 @@ class LLMClient:
             "tool_use": "tool_calls",
         }.get(stop_reason, stop_reason)
 
+        # Cut off inside the last call: only the finished arguments are there (1.115.0).
+        if tool_calls and is_truncated(finish_reason):
+            if data["content"][-1].get("type") == "tool_use":
+                last = tool_calls[-1]
+                last._unfinished = unfinished_call_error(last.name, finish_reason)
+
         return LLMResponse(
             content=content_text or None,
             tool_calls=tool_calls,
@@ -3105,6 +3147,11 @@ class LLMClient:
             "content_filtered": "content_filter",
         }.get(stop_reason, stop_reason)
 
+        # Cut off inside the last call, as on Anthropic (1.115.0).
+        if tool_calls and is_truncated(finish_reason) and "toolUse" in msg_out["content"][-1]:
+            last = tool_calls[-1]
+            last._unfinished = unfinished_call_error(last.name, finish_reason)
+
         # A prompted JSON reply may come fenced (1.91.0, X21), as on Anthropic.
         rf = kwargs.get("response_format")
         if (
@@ -3210,11 +3257,13 @@ class LLMClient:
 
         # Emit ToolCallEnd for each accumulated tool call
         for _idx, tc_acc in sorted(tool_calls_acc.items()):
-            args_str = tc_acc["arguments_str"]
+            last = tc_acc is tool_calls_acc[max(tool_calls_acc)]
             try:
-                args = _json.loads(args_str) if args_str else {}
-            except _json.JSONDecodeError:
-                args = {}
+                args = _call_arguments(
+                    tc_acc["arguments_str"], tc_acc["name"], finish_reason if last else None
+                )
+            except UnfinishedToolCallError:
+                continue  # reported on ``StreamDone.unfinished_calls``
             yield ToolCallEnd(
                 call_id=tc_acc["id"],
                 tool_name=tc_acc["name"],
@@ -3306,18 +3355,17 @@ class LLMClient:
                             current_thinking = None
                         elif current_tool_id:
                             try:
-                                args = (
-                                    _json.loads(current_tool_input_str)
-                                    if current_tool_input_str
-                                    else {}
+                                args = _call_arguments(
+                                    current_tool_input_str, current_tool_name, None
                                 )
-                            except _json.JSONDecodeError:
-                                args = {}
-                            yield ToolCallEnd(
-                                call_id=current_tool_id,
-                                tool_name=current_tool_name,
-                                arguments=args,
-                            )
+                            except UnfinishedToolCallError:
+                                pass  # reported on ``StreamDone.unfinished_calls``
+                            else:
+                                yield ToolCallEnd(
+                                    call_id=current_tool_id,
+                                    tool_name=current_tool_name,
+                                    arguments=args,
+                                )
                             current_tool_id = ""
                             current_tool_name = ""
                             current_tool_input_str = ""

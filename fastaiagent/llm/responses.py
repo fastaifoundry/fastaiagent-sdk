@@ -31,6 +31,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from typing import TYPE_CHECKING, Any
 
 from fastaiagent._internal.errors import LLMProviderError
+from fastaiagent.llm.finish import UnfinishedToolCallError
 from fastaiagent.llm.message import Message, MessageRole, ReasoningBlock, ToolCall
 from fastaiagent.llm.provider_tools import (
     OPENAI_RESPONSES,
@@ -272,14 +273,16 @@ def _reasoning_text(item: dict[str, Any]) -> str:
 
 def parse(client: LLMClient, data: dict[str, Any]) -> LLMResponse:
     """A Responses response as an :class:`LLMResponse`."""
-    from fastaiagent.llm.client import LLMResponse
+    from fastaiagent.llm.client import LLMResponse, _call_arguments
 
     _raise_failed(client, data)
     text: list[str] = []
     reasoning: list[str] = []
     blocks: list[ReasoningBlock] = []
     calls: list[ToolCall] = []
-    for item in data.get("output") or []:
+    unreadable: UnfinishedToolCallError | None = None
+    output = data.get("output") or []
+    for item in output:
         kind = item.get("type")
         if kind == "message":
             for part in item.get("content") or []:
@@ -288,14 +291,16 @@ def parse(client: LLMClient, data: dict[str, Any]) -> LLMResponse:
                 elif part.get("type") == "refusal":
                     text.append(str(part.get("refusal") or ""))
         elif kind == "function_call":
-            raw_args = item.get("arguments") or "{}"
-            calls.append(
-                ToolCall(
-                    id=str(item.get("call_id") or item.get("id") or ""),
-                    name=str(item.get("name") or ""),
-                    arguments=json.loads(raw_args) if isinstance(raw_args, str) else raw_args,
-                )
+            call = ToolCall(
+                id=str(item.get("call_id") or item.get("id") or ""),
+                name=str(item.get("name") or ""),
             )
+            finish = _finish(data, True) if item is output[-1] else None
+            try:
+                call.arguments = _call_arguments(item.get("arguments"), call.name, finish)
+            except UnfinishedToolCallError as e:
+                call._unfinished = unreadable = e
+            calls.append(call)
         elif kind == "reasoning":
             if summary := _reasoning_text(item):
                 reasoning.append(summary)
@@ -304,7 +309,7 @@ def parse(client: LLMClient, data: dict[str, Any]) -> LLMResponse:
     report = parse_responses(data)
     usage = _usage(data.get("usage"))
     report.apply_to_usage(usage)
-    return LLMResponse(
+    response = LLMResponse(
         content="".join(text) or None,
         tool_calls=calls,
         usage=usage,
@@ -315,6 +320,8 @@ def parse(client: LLMClient, data: dict[str, Any]) -> LLMResponse:
         provider_tool_calls=report.calls,
         provider_content=report.content,
     )
+    response._unreadable = unreadable
+    return response
 
 
 def _turn_event(report: ProviderToolReport) -> ProviderTurn | None:
@@ -332,7 +339,7 @@ async def stream_events(
     client: LLMClient, events: AsyncIterator[dict[str, Any]]
 ) -> AsyncGenerator[StreamEvent, None]:
     """Turn Responses SSE events into the SDK's stream events."""
-    from fastaiagent.llm.client import _usage_event
+    from fastaiagent.llm.client import _call_arguments, _usage_event
 
     finished = False
     async for event in events:
@@ -352,15 +359,14 @@ async def stream_events(
         elif kind == "response.output_item.done":
             item = event.get("item") or {}
             if item.get("type") == "function_call":
-                raw_args = item.get("arguments") or "{}"
+                name = str(item.get("name") or "")
+                finish = "length" if item.get("status") == "incomplete" else None
                 try:
-                    args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                except json.JSONDecodeError:
-                    args = {}
+                    args = _call_arguments(item.get("arguments"), name, finish)
+                except UnfinishedToolCallError:
+                    continue  # reported on ``StreamDone.unfinished_calls``
                 yield ToolCallEnd(
-                    call_id=str(item.get("call_id") or ""),
-                    tool_name=str(item.get("name") or ""),
-                    arguments=args,
+                    call_id=str(item.get("call_id") or ""), tool_name=name, arguments=args
                 )
             elif item.get("type") == "reasoning":
                 # The encrypted content is final only here, not on ``.added``.

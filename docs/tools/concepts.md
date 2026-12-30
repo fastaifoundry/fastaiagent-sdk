@@ -66,7 +66,12 @@ The critical resilience property: a bad tool call is **reported to the model,
 not raised to you**. When the model sends arguments that fail validation, the
 tool returns `ToolResult(error="Invalid arguments for tool '...': ...")` — the
 error text goes back to the model as the tool result so it can correct itself
-and try again, rather than blowing up your program.
+and try again, rather than blowing up your program. The same happens when the
+arguments are not a valid JSON object (*since 1.115.0*).
+
+The exception is a call that `max_tokens` cut off. The model would only be cut off
+again, so [the run raises](../agents/index.md#agent-configuration) and says to raise
+the limit.
 
 !!! info "Verified against a live run"
     Calling `add` with `{"a": "not-a-number"}` returned

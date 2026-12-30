@@ -17,9 +17,11 @@ That part is replay, the traces it reads, and where kept attachment bytes live.
 An audit of tracing found that stopping a stream early changed the run after it. Read this one if
 your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
 skipped. A streamed reply that the provider broke off with an error was returned as a complete
-answer; it now raises. The audit also found that `TraceData.publish()` sent prompts and outputs with
-`FASTAIAGENT_TRACE_PAYLOADS=0` set (read that one if you publish traces by hand), and that
-`connect(export_traces=False)` after a `connect()` kept sending them. And one span the
+answer; it now raises. So does a run whose reply `max_tokens` cut off in the middle of a tool call:
+the tool could run with its default values instead. The audit also found that
+`TraceData.publish()` sent prompts and outputs with `FASTAIAGENT_TRACE_PAYLOADS=0` set (read that
+one if you publish traces by hand), and that `connect(export_traces=False)` after a `connect()`
+kept sending them. And one span the
 control plane could not take stopped every later trace, often without a warning; checkpoints,
 approval events and eval results had the same fault. Read those two if a connected app went quiet.
 `disconnect()` left traces behind after a short outage; it now sends them. Text that another
@@ -120,6 +122,21 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - `max_retries` no longer starts a reply over once part of it has arrived. A connection that
     dropped halfway gave the first part twice ("Half anHalf an answer."); it now raises, as
     `fallbacks` always did. See [Error handling](docs/streaming/index.md#error-handling).
+- **A tool could run with arguments that `max_tokens` had cut off.** Read this one if you set
+  `max_tokens` and your tools take long text. When the limit fell in the middle of a tool call, the
+  tool ran with what had arrived and its default values for the rest: asked for a long email, Claude
+  "sent" it four times with an empty body. With only required arguments the model tried again until
+  `max_iterations`, or the run ended as `completed` with no answer, or in a bare `JSONDecodeError`.
+  The run now raises an `LLMError` that names the tool and says to raise `max_tokens`, and no tool of
+  that reply runs. It is the same for `run()` and `stream()`, on every provider. A run that got
+  through after such a reply now stops there. A plain text answer that reaches the limit is still
+  returned. See [Agent configuration](docs/agents/index.md#agent-configuration).
+  - A tool also no longer runs when the model writes arguments that are not a valid JSON object. The
+    model is told, and can send the call again. `run()` ended in a `JSONDecodeError`; `stream()` ran
+    the tool with no arguments.
+  - If you call `LLMClient` yourself: `complete()` on OpenAI and compatible providers raises the same
+    `LLMError` instead of `JSONDecodeError`. A stream gives no `ToolCallEnd` for such a call (it gave
+    one with empty arguments); the call is listed on `StreamDone.unfinished_calls`.
 - **`TraceData.publish()` sent content you had switched off.** It ignored
   `FASTAIAGENT_TRACE_PAYLOADS=0` and an installed redaction policy and sent the full stored trace,
   prompts and outputs included. It now sends what the automatic export sends. With neither setting
