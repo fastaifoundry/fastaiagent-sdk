@@ -17,7 +17,7 @@ from pathlib import Path
 from fastaiagent._internal.config import get_config
 from fastaiagent._internal.storage import SQLiteHelper
 
-CURRENT_SCHEMA_VERSION = 32
+CURRENT_SCHEMA_VERSION = 33
 
 # A migration step is either a SQL string or a callable that takes the
 # ``SQLiteHelper`` and runs whatever logic it needs (e.g., gated
@@ -337,6 +337,118 @@ def _v27_scope_span_fts_update_trigger(db: SQLiteHelper) -> None:
                DELETE FROM span_fts WHERE span_id = old.span_id;
                INSERT INTO span_fts(trace_id, span_id, name, input_text, output_text)
                VALUES (new.trace_id, new.span_id, new.name, {in_new}, {out_new});
+           END"""
+    )
+
+
+# Every attribute that holds the text a step was given, or that it produced: what
+# the trace page shows as Input and Output (``ui-frontend/src/lib/span-io.ts``),
+# plus the failing tool's error and a decision's questions and answers. The index
+# is built when a span is written, so a name added here needs a new migration that
+# calls ``_index_span_text`` again.
+_SEARCH_INPUT_KEYS = _FTS_INPUT_KEYS + (
+    "gen_ai.request.prompt",
+    "chain.input",
+    "swarm.input",
+    "supervisor.input",
+    "tool.input",
+    "retrieval.query",
+    "memory.query",
+    "fastaiagent.playground.input",
+    "fastaiagent.decision.input",
+    "fastaiagent.decision.questions",
+    "input",
+)
+_SEARCH_OUTPUT_KEYS = _FTS_OUTPUT_KEYS + (
+    "gen_ai.response.content",
+    "chain.output",
+    "swarm.output",
+    "supervisor.output",
+    "tool.output",
+    "tool.error",
+    "retrieval.doc_ids",
+    "memory.snippets",
+    "memory.detail",
+    "fastaiagent.playground.output",
+    "fastaiagent.decision.answers",
+    "output",
+)
+
+
+def _readable(value: str, layers: int = 2) -> str:
+    """SQL for ``value``, followed by its text as a person reads it when it is JSON.
+
+    Most payloads are saved as JSON text, where ``é`` is written ``\\u00e9`` and a
+    line break ``\\n``, so the index held neither "théière" nor the first word of a
+    line. The value itself stays, so what was found before still is. Two layers: a
+    tool's JSON reply is itself a string inside the saved messages.
+    """
+    if not layers:
+        return value
+    node = f"node{layers}"
+    return (
+        f"({value} || CASE WHEN instr({value}, '\\') > 0 AND json_valid({value}) THEN ' ' ||"
+        f" COALESCE((SELECT group_concat({_readable(f'{node}.atom', layers - 1)}, ' ')"
+        f" FROM json_tree({value}) {node} WHERE {node}.type = 'text'), '') ELSE '' END)"
+    )
+
+
+def _search_text(attrs_col: str, keys: tuple[str, ...]) -> str:
+    """SQL joining the readable text of every attribute in ``keys`` that is present.
+    ``DISTINCT``: a normalized span holds the same text under two names."""
+    names = ", ".join(f"'{key}'" for key in keys)
+    return (
+        f"COALESCE((SELECT group_concat(DISTINCT {_readable('attr.value')})"
+        f" FROM json_each(CASE WHEN json_valid({attrs_col}) THEN {attrs_col} ELSE '{{}}' END) attr"
+        f" WHERE attr.key IN ({names})), '')"
+    )
+
+
+def _index_span_text(db: SQLiteHelper) -> None:
+    """Search every place a step's text is saved, in any language (1.115.0).
+
+    The index took the *first* attribute of a short list, as stored. A direct
+    model call's reply, a knowledge base query, the input of a chain with no agent
+    and a tool's error were never in it. Nor, in a value saved as JSON, was a word
+    after a line break or with a letter outside English. Rebuilds the insert and
+    update triggers (the update one still fires on the searched columns only, see
+    v27) and the index itself, so traces saved before the upgrade are found too.
+
+    The old index is dropped rather than emptied, which leaves none of its text in
+    the file for a later delete to miss. No-op without FTS5, where ``list_traces``
+    searches the stored text instead.
+    """
+    if not db.fetchall("SELECT name FROM sqlite_master WHERE type='table' AND name='span_fts'"):
+        return
+    columns = "{0}.trace_id, {0}.span_id, {0}.name, {1}, {2}"
+    saved, new = (
+        columns.format(
+            row,
+            _search_text(f"{row}.attributes", _SEARCH_INPUT_KEYS),
+            _search_text(f"{row}.attributes", _SEARCH_OUTPUT_KEYS),
+        )
+        for row in ("spans", "new")
+    )
+    insert = "INSERT INTO span_fts(trace_id, span_id, name, input_text, output_text)"
+    db.execute("DROP TRIGGER IF EXISTS spans_fts_ai")
+    db.execute("DROP TRIGGER IF EXISTS spans_fts_au")
+    db.execute("DROP TABLE span_fts")
+    db.execute(
+        """CREATE VIRTUAL TABLE span_fts USING fts5(
+            trace_id, span_id UNINDEXED, name, input_text, output_text, tokenize = 'unicode61'
+        )"""
+    )
+    db.execute(f"{insert} SELECT {saved} FROM spans")
+    db.execute(
+        f"""CREATE TRIGGER spans_fts_ai AFTER INSERT ON spans BEGIN
+               {insert} VALUES ({new});
+           END"""
+    )
+    db.execute(
+        f"""CREATE TRIGGER spans_fts_au
+           AFTER UPDATE OF trace_id, name, attributes ON spans BEGIN
+               DELETE FROM span_fts WHERE span_id = old.span_id;
+               {insert} VALUES ({new});
            END"""
     )
 
@@ -1461,6 +1573,10 @@ _MIGRATIONS: dict[int, list[_Step]] = {
         # 1.114.0: an eval case's row and repeat, and a person's verdict on it.
         _v32_add_eval_case_rows_and_labels,
     ],
+    33: [
+        # 1.115.0: search every saved input, output and tool error, in any language.
+        _index_span_text,
+    ],
 }
 
 
@@ -1494,6 +1610,11 @@ def _run_migrations(db: SQLiteHelper) -> None:
     they make each step survive being applied twice, which keeps a database
     written by an older SDK recoverable.
     """
+    # Rebuilding the search index (v33) takes about 15 seconds per GB. A process that
+    # finds the file being upgraded waits for that, not the usual 5 seconds.
+    outdated = _get_user_version(db) < CURRENT_SCHEMA_VERSION
+    if outdated:
+        db.execute("PRAGMA busy_timeout=120000")
     with db.exclusive():
         current = _get_user_version(db)
         for version in sorted(_MIGRATIONS):
@@ -1505,6 +1626,8 @@ def _run_migrations(db: SQLiteHelper) -> None:
                 else:
                     step(db)
             _set_user_version(db, version)
+    if outdated:
+        db.execute("PRAGMA busy_timeout=5000")
 
 
 def _get_user_version(db: SQLiteHelper) -> int:

@@ -132,7 +132,7 @@ for span in trace.spans:
     print(f"  {span.name}  {span.start_time} → {span.end_time}")
     print(f"    Attributes: {span.attributes}")
 
-# Search traces by name or attributes
+# Find text in the step names or attributes (the 100 most recent traces with it)
 results = store.search("support-bot")
 
 # Export as JSON
@@ -144,6 +144,12 @@ json_str = store.export("abc123def456...", format="json")
 `agent_name` matches an agent anywhere in the trace — the root, or a child span
 inside a swarm, chain or supervisor. Until 1.81.0 every argument was ignored and
 the call returned the newest 100 traces of all time.
+
+`search()` finds your text as one piece, also inside a longer word, in any
+language; it ignores case for the letters A to Z only. Since 1.115.0 it finds
+letters outside English, and `_` and `%` match only themselves: `TX_7781` used to
+find `TX-7781` too. The Local UI's search box
+[works by whole words](../ui/trace-filters.md#full-text-search).
 
 ### Tailing spans as they land
 

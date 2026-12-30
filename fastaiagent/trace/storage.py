@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from pydantic import BaseModel, Field
 
 from fastaiagent._internal.config import get_config
-from fastaiagent._internal.storage import SQLiteHelper
+from fastaiagent._internal.storage import SQLiteHelper, saved_text_patterns
 from fastaiagent.trace import top_steps as _tops
 
 logger = logging.getLogger(__name__)
@@ -679,8 +679,13 @@ class TraceStore:
         ]
 
     def search(self, query: str | None = None, **filters: Any) -> list[TraceSummary]:
-        """Search traces by name or attributes."""
+        """The 100 most recent traces with ``query`` in a step's name or attributes.
+
+        Finds part of a word, in any language. ``%`` and ``_`` are plain characters.
+        """
         if query:
+            patterns = saved_text_patterns(query)
+            in_attributes = " OR ".join(["attributes LIKE ? ESCAPE '\\'"] * len(patterns))
             rows = self._db.fetchall(
                 f"""SELECT trace_id,
                           {self.TRACE_NAME_SQL} as name,
@@ -689,12 +694,13 @@ class TraceStore:
                           COUNT(*) as span_count
                    FROM spans
                    WHERE trace_id IN (
-                       SELECT trace_id FROM spans WHERE name LIKE ? OR attributes LIKE ?
+                       SELECT trace_id FROM spans
+                       WHERE name LIKE ? ESCAPE '\\' OR {in_attributes}
                    )
                    GROUP BY trace_id
                    ORDER BY start_time DESC
                    LIMIT 100""",
-                (f"%{query}%", f"%{query}%"),
+                (patterns[0], *patterns),
             )
         else:
             return self.list_traces(last_hours=None)

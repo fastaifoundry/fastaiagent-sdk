@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -56,6 +57,21 @@ def _enable_wal(conn: sqlite3.Connection, db_path: Path) -> None:
                 raise
             time.sleep(0.05 * (attempt + 1))
     logger.debug("Could not switch %s to WAL — another process holds it", db_path)
+
+
+def saved_text_patterns(text: str) -> list[str]:
+    """``LIKE`` patterns (with ``ESCAPE '\\'``) that find ``text`` in a JSON column.
+
+    JSON writes ``é`` as ``\\u00e9``, and once more when the value is itself JSON, as
+    saved messages and tool arguments are. ``%`` and ``_`` stand for themselves.
+    """
+    forms = [text]
+    for _ in range(3):
+        forms.append(json.dumps(forms[-1])[1:-1])
+    return [
+        "%" + form.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        for form in dict.fromkeys(forms)
+    ]
 
 
 def _run(

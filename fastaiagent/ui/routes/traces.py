@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
+from fastaiagent._internal.storage import saved_text_patterns
 from fastaiagent.trace.normalize import _SPAN_KIND_MAP
 from fastaiagent.trace.provenance import non_production_filter
 from fastaiagent.trace.top_steps import (
@@ -461,11 +462,14 @@ def list_traces(
                 clauses.append("span_fts MATCH ?")
                 params.append(fts_query)
             else:
-                clauses.append(
-                    "(spans.name LIKE ? OR spans.attributes LIKE ? OR spans.events LIKE ?)"
+                patterns = saved_text_patterns(q)
+                one_of = " OR ".join(
+                    f"spans.{column} LIKE ? ESCAPE '\\'"
+                    for column in ("name", "attributes", "events")
+                    for _ in patterns
                 )
-                like = f"%{q}%"
-                params.extend([like, like, like])
+                clauses.append(f"({one_of})")
+                params.extend(patterns * 3)
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         # ``is_fav`` (0/1) lets favorited traces float to the top across all

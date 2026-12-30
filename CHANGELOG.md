@@ -29,6 +29,9 @@ machine, and its text could still be read in the database file: run `fastaiagent
 `traces scrub-secrets` once after upgrading if you relied on either. Cleanup by age also never
 deleted a killed run, or a run started inside your app's own request tracing; it now does.
 
+**If your `local.db` is over 300 MB, stop your running agents before you upgrade.** The search index
+is rebuilt once, which takes about 15 seconds per GB; see the search fix under Fixed.
+
 ### Changed — a rerun may now refuse
 
 - **A run that had middleware is refused unless you pass the middleware.** A trace records
@@ -214,6 +217,16 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   different too. "Slower" and "faster" hid a changed answer; such a row now has both labels, and
   `GET /api/traces/compare` rows gain `output_changed` (`match` is as before). Two equal failures no
   longer count as different. Older traces compare correctly too. Replay's own comparison was right.
+- **Search missed text that was in the trace.** The Traces page's search box now finds every saved
+  input and output. It used to miss a direct model call's reply, a knowledge base query, the input of
+  a chain with no agent and a tool's error; and, in model messages and tool arguments, a word after a
+  line break or with a letter outside English.
+  - `TraceStore.search()` finds letters outside English too, and `_` and `%` match only themselves:
+    `TX_7781` also found `TX-7781`.
+  - Traces you already have are found as well. The first time 1.115.0 opens `local.db` it rebuilds the
+    search index: under a second for most files, about 15 seconds per GB. A program on 1.115.0 waits
+    for that; one still running an older version loses the steps it saves after 5 seconds.
+  - The file grows by about 10%.
 - **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
   the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
   span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the
