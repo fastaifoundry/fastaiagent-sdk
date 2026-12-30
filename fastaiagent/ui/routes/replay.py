@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -17,6 +18,8 @@ from fastaiagent.multimodal.format import resolve_wire_markers as _resolve_modif
 from fastaiagent.trace.replay import Replay
 from fastaiagent.trace.storage import TraceStore
 from fastaiagent.ui.deps import get_context, require_session, trace_in_project
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/replay", tags=["replay"])
 
@@ -204,12 +207,14 @@ def fork(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
     forked._surface = "ui"
     # Allowed tools run as the registered agent's own, and the rerun has its
-    # middleware (1.115.0), see _trace_agent. Without a registered agent a run
-    # that had middleware is refused unless the user ticks "without middleware".
+    # middleware and guardrail functions (1.115.0), see _trace_agent. Without a
+    # registered agent a run that had middleware is refused unless the user ticks
+    # "without middleware".
     agent = _trace_agent(replay, ctx)
     forked._agent_tools = _agent_tools(agent)
     if agent is not None:
         forked.with_middleware(getattr(agent, "middleware", None) or [])
+        forked._agent_guardrails = list(getattr(agent, "guardrails", None) or [])
     # The rerun's trace goes to the store this UI reads (1.89.0). Under
     # ``fastaiagent ui --db X`` it used to go to the tracer's configured store,
     # so compare found nothing and reported the rerun as failed.
@@ -264,10 +269,6 @@ def modify_fork(
     body: ModifyRequest,
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
-    import logging
-
-    log = logging.getLogger(__name__)
-
     forked = _get_fork(fork_id)
     deprecation_warnings: list[str] = []
 
@@ -294,7 +295,7 @@ def modify_fork(
             "ModifyRequest.tool_response is deprecated and was a no-op for agent "
             "reruns. Use tool_overrides={'<tool_name>': <canned_response>} instead."
         )
-        log.warning(msg)
+        logger.warning(msg)
         deprecation_warnings.append(msg)
     if body.config is not None:
         try:
@@ -314,6 +315,28 @@ def modify_fork(
     return response
 
 
+def _rerun_failed(exc: Exception, forked: Any) -> HTTPException:
+    """The answer for a rerun that failed: why, in one message (1.115.0).
+
+    A reason from the model provider is hidden under
+    ``FASTAIAGENT_UI_PROVIDER_ERRORS=redacted``, as in the Playground. What is not
+    shown is logged, with an id to find it by.
+    """
+    from fastaiagent.ui.llm_errors import describe_rerun_failure, errors_redacted
+    from fastaiagent.ui.routes.playground import _scrubbed_traceback
+
+    known = describe_rerun_failure(exc, forked)
+    if known is not None and not (known[0] == 502 and errors_redacted()):
+        return HTTPException(*known)
+    log_id = uuid.uuid4().hex
+    logger.warning("Replay rerun failed (id=%s)\n%s", log_id, _scrubbed_traceback(exc, None))
+    what = "The rerun failed" if known is None else "The model call failed"
+    return HTTPException(
+        500 if known is None else known[0],
+        f"{what}. The reason is in the log of the program that runs this UI (id {log_id}).",
+    )
+
+
 @router.post("/forks/{fork_id}/rerun")
 async def rerun_fork(
     fork_id: str,
@@ -322,8 +345,8 @@ async def rerun_fork(
     forked = _get_fork(fork_id)
     try:
         result = await forked.arerun()
-    except ReplayError as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
+    except Exception as e:
+        raise _rerun_failed(e, forked) from e
     forked._ui_reruns = {*getattr(forked, "_ui_reruns", ()), result.trace_id}
     return {
         "fork_id": fork_id,

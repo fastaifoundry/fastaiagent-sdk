@@ -343,6 +343,16 @@ registered agent of the same name supplies its own. With no such agent the
 dialog says so and offers **Rerun without middleware**; unticked, the rerun is
 refused (1.115.0). A trace records middleware names, not middleware.
 
+A guardrail written as a Python function (`fn=`) works the same way (1.115.0):
+the function comes from the registered agent's guardrail of the same name and
+position, and everything else about the guardrail stays as recorded. With no
+such agent the check cannot run, so it blocks the rerun and the message says so.
+
+A rerun that fails says why (1.115.0; before, it said "Internal Server
+Error"): which guardrail blocked it, or what the model provider answered.
+`FASTAIAGENT_UI_PROVIDER_ERRORS=redacted` hides the provider's answer here too
+and writes it to the UI's log.
+
 ![Fork dialog](screenshots/05-replay-fork-dialog.png)
 
 After rerun completes, a side-by-side comparison panel appears below with

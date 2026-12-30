@@ -93,6 +93,7 @@ def fork_and_rerun(
     from fastaiagent._internal.errors import ReplayError
     from fastaiagent.trace.replay import Replay
     from fastaiagent.trace.storage import TraceStore
+    from fastaiagent.ui.llm_errors import describe_rerun_failure
 
     stubs: dict[str, object] = {}
     for item in stub:
@@ -126,9 +127,17 @@ def fork_and_rerun(
             forked.with_export(True)
         if without_middleware:
             forked.with_middleware([])
-        result = forked.rerun()
     except ReplayError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from exc
+    try:
+        result = forked.rerun()
+    except Exception as exc:
+        # A blocked rerun or a failed model call was a page of traceback (1.115.0).
+        known = describe_rerun_failure(exc, forked)
+        if known is None:
+            raise
+        console.print(f"[red]{escape(known[1])}[/red]")
         raise typer.Exit(1) from exc
 
     payload = {

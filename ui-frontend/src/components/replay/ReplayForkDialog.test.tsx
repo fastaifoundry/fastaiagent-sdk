@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { renderWithProviders } from "@/test/utils";
 import { ReplayForkDialog } from "./ReplayForkDialog";
 import type { ReplayStep, ReplayToolChoice } from "@/lib/types";
@@ -250,5 +251,25 @@ describe("ReplayForkDialog middleware (1.115.0)", () => {
     stubApi();
     renderWith({ recorded: ["redact_pii"], supplied: true });
     expect(screen.queryByTestId("fork-middleware")).not.toBeInTheDocument();
+  });
+});
+
+describe("ReplayForkDialog when the rerun fails (1.115.0)", () => {
+  it("shows the server's reason, long enough to read, and stays open", async () => {
+    const why = "The rerun was blocked by guardrail 'no_discount': Pattern matched: discount";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : (input as Request).url;
+      if (url.endsWith("/rerun")) return json({ detail: why }, 400);
+      return json({ fork_id: "f1" });
+    });
+    const shown = vi.spyOn(toast, "error");
+    const user = userEvent.setup();
+    const done = renderDialog();
+
+    await user.click(screen.getByRole("button", { name: /Rerun with modifications/ }));
+    await waitFor(() => expect(shown).toHaveBeenCalled());
+    expect(shown).toHaveBeenCalledWith(why, { duration: 15_000 });
+    expect(done).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Rerun with modifications/ })).toBeEnabled();
   });
 });

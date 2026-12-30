@@ -197,6 +197,7 @@ print(f"Spans the rerun wrote: {result.steps_executed}")
 - The trace was recorded by a version that stamps the agent's blueprint on the root span: `0.1.7+` for `run()`, **1.115.0+ for `stream()` / `astream()`**. Older traces can still be loaded and stepped through, but `rerun()` refuses them — re-run the agent once on the new SDK to capture a rerun-capable trace.
 - For a tool to really run, you supply it (`with_tool_override` / `with_tool_stub`) or allow it (`with_tool_policy("live", allow=[...])`). An allowed function tool must be registered in the [`ToolRegistry`](../tools/index.md#toolregistry) of the replay process, with the description and parameters it had in the run; importing the module that defines it is usually enough. Without either, the tool is blocked and the rerun still completes.
 - A run that had [middleware](../agents/middleware.md) needs it back: `with_middleware([...])`, or `with_middleware([])` to rerun without (1.115.0).
+- A [guardrail](../guardrails/index.md) written as a Python function (`fn=`) runs again only in the Local UI, started with the agent that has it: `fastaiagent ui --agent app.py:my_agent` (1.115.0). A trace stores a guardrail's settings, not its function. Without the function the check cannot run, so it blocks the rerun, unless it has `on_error="allow"` or `blocking=False`. The built-in checks without settings (`no_pii()`, `no_secrets()`, …) and every other type come back by themselves.
 - A multimodal input's bytes can be found again: its file path, your [attachment resolver](#multimodal-inputs), or the copy the SDK kept with `trace_full_images` on (1.115.0).
 - A trace loaded from the control plane (`Replay.from_platform()`) was sent with its content. With `FASTAIAGENT_TRACE_PAYLOADS=0` the plane has no prompt or input, so pass both: `modify_prompt()` and `modify_input()`. A trace in your own `local.db` always has them; that setting only controls what is sent.
 
@@ -420,6 +421,12 @@ credentials were redacted from the trace.
 When the original run had middleware, the UI's registered agent supplies its
 own. Without one, the dialog says the rerun cannot have it and offers
 **Rerun without middleware**; unticked, the rerun is refused (1.115.0).
+It supplies the functions of its own guardrails in the same way.
+
+When a rerun fails, the message says why (1.115.0): the guardrail that
+blocked it and its reason, or what the model provider answered, such as a
+missing API key or a setting the model refuses. The dialog stays open, so
+you can change something and try again.
 
 After the rerun, chips show what happened to each tool, a warning lists
 blocked calls, and a note says the rerun is local-only: not counted in

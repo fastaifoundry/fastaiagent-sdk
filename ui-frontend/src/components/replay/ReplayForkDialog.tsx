@@ -265,8 +265,9 @@ export function ReplayForkDialog({
       reset();
       onOpenChange(false);
     } catch (e) {
-      if (e instanceof ApiError) toast.error(e.message);
-      else toast.error("Fork-and-rerun failed");
+      // Up longer than the default 4 s: the reason can be a few lines (1.115.0).
+      const message = e instanceof ApiError ? e.message : "Fork-and-rerun failed";
+      toast.error(message, { duration: 15_000 });
     }
   };
 

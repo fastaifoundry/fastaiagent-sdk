@@ -14,6 +14,7 @@ restores the opaque message (decision D1).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -190,4 +191,67 @@ def describe_llm_failure(
     return LLMFailure("internal", None, None, None)
 
 
-__all__ = ["FailureKind", "LLMFailure", "describe_llm_failure", "errors_redacted"]
+def describe_rerun_failure(exc: BaseException, forked: Any) -> tuple[int, str] | None:
+    """Why a replay rerun failed, as ``(HTTP status, one message)`` (1.115.0).
+
+    ``None`` for an error the SDK does not raise on purpose: the caller logs that
+    one. The Local UI and ``fastaiagent replay fork`` share it. Until 1.115.0 both
+    explained only a ``ReplayError``, so a rerun a guardrail blocked, or one with
+    no API key, was "Internal Server Error" and a page of traceback.
+    """
+    import httpx
+
+    from fastaiagent._internal.errors import (
+        FastAIAgentError,
+        GuardrailBlockedError,
+        LLMError,
+        LLMProviderError,
+        ReplayError,
+    )
+
+    if isinstance(exc, ReplayError):
+        return 400, str(exc)
+    if isinstance(exc, GuardrailBlockedError):
+        name = exc.guardrail_name
+        could_not_run = any(getattr(r, "errored", False) for r in exc.results[-1:])
+        if could_not_run and name in forked._guardrails_without_function:
+            return 400, (
+                f"The rerun was blocked: guardrail '{name}' could not run. Its check is a "
+                "Python function, which a trace does not store. Rerun it in the Local UI, started "
+                "with the agent that has this guardrail: fastaiagent ui --agent app.py:my_agent"
+            )
+        why = _clean(str(exc), [])
+        if not why or why == f"Blocked by guardrail: {name}":
+            return 400, f"The rerun was blocked by guardrail '{name}'."
+        return 400, f"The rerun was blocked by guardrail '{name}': {why}"
+    if isinstance(exc, (LLMError, httpx.HTTPError)):
+        provider, model = _recorded_model(forked)
+        failure = describe_llm_failure(exc, provider=provider, model=model)
+        why = failure.provider_message or failure.hint
+        if why is None and isinstance(exc, LLMProviderError):
+            # Raised before any call was made, such as a missing API key.
+            why = _clean(str(exc).split("\nExample:")[0], [])
+        return 502, f"The model call to {provider} failed: {why or 'no reason was given'}"
+    if isinstance(exc, FastAIAgentError):
+        return 400, f"The rerun failed: {_clean(str(exc), []) or 'no reason was given'}"
+    return None
+
+
+def _recorded_model(forked: Any) -> tuple[str, str]:
+    """The provider and model of the run being replayed."""
+    root = forked._find_root_span()
+    raw = (root.attributes or {}).get("agent.llm.config") if root is not None else None
+    try:
+        config = json.loads(raw) if isinstance(raw, str) else (raw or {})
+    except json.JSONDecodeError:
+        config = {}
+    return str(config.get("provider") or "the provider"), str(config.get("model") or "")
+
+
+__all__ = [
+    "FailureKind",
+    "LLMFailure",
+    "describe_llm_failure",
+    "describe_rerun_failure",
+    "errors_redacted",
+]

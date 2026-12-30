@@ -661,6 +661,10 @@ class ForkedReplay:
         # 1.115.0: the tools of the agent that ran, by name, when the caller has
         # it (the Local UI's registered agent of the same name). See _live_function.
         self._agent_tools: dict[str, Any] | None = None
+        # 1.115.0: and its guardrails, for the functions a trace does not record.
+        # See _supply_guardrail_functions.
+        self._agent_guardrails: list[Any] | None = None
+        self._guardrails_without_function: set[str] = set()
         # 1.115.0: None = not given (refused when the original had middleware).
         self._middleware: list[Any] | None = None
 
@@ -1075,6 +1079,7 @@ class ForkedReplay:
                 f"Failed to reconstruct agent from trace {self._trace.trace_id}: {e}"
             ) from e
         agent.tools = tools
+        self._supply_guardrail_functions(agent.guardrails)
         if self._middleware is not None:
             agent.middleware = list(self._middleware)
         # Rebuilt now the tools and middleware are in: from_dict built it with
@@ -1162,6 +1167,28 @@ class ForkedReplay:
                 _replay_recorded_decisions.reset(decisions_token)
                 _replay_recorded_response.reset(token)
         return await self._arun_unpaused(agent, new_input)
+
+    def _supply_guardrail_functions(self, guardrails: list[Any]) -> None:
+        """Give each rebuilt ``code`` guardrail the function of the agent's own (1.115.0).
+
+        A trace records a guardrail's settings, not its function, so one written
+        with ``fn=`` came back unable to run and blocked the rerun, also when the
+        Local UI had the agent itself. The agent's own is matched by name and
+        position. The recorded settings stay: only the function is taken.
+        """
+        from fastaiagent.guardrail.guardrail import GuardrailType
+
+        own = [g for g in self._agent_guardrails or [] if getattr(g, "fn", None) is not None]
+        self._guardrails_without_function = set()
+        for rebuilt in guardrails:
+            if rebuilt.guardrail_type is not GuardrailType.code:
+                continue
+            for i, live in enumerate(own):
+                if (live.name, live.position) == (rebuilt.name, rebuilt.position):
+                    rebuilt.fn = own.pop(i).fn
+                    break
+            if rebuilt.fn is None and not rebuilt.config.get("code"):
+                self._guardrails_without_function.add(rebuilt.name)
 
     # ── The tool plan (1.89.0) ─────────────────────────────────────────────
 

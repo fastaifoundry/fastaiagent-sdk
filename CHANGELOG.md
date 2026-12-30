@@ -206,6 +206,15 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - `docs/ui/projects.md` now lists what a project limit does not cover, and
     `scripts/verify_project_scoping.py` works again: the UI had refused each of its requests, which it
     printed as a pass.
+- **A replay rerun that failed only said "Internal Server Error".** The Local UI explained replay's own
+  errors and nothing else, so you could not see that a guardrail had blocked your new prompt, that the
+  UI had no API key, or that the model refused a setting. It now shows the reason, and
+  `fastaiagent replay fork` prints it as one message instead of a traceback of some 200 lines (still
+  exit code 1). The request answers 400 or 502 instead of 500. In Python the exceptions are unchanged.
+- **A guardrail written as a function blocked every rerun, also under `fastaiagent ui --agent`.** A
+  trace does not store the function, so the check could not run. The Local UI now takes it from the
+  agent it was started with, as it does for tools and middleware. Without that agent the rerun is still
+  blocked, and the message says how to run it.
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -254,6 +263,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
 - `tests/test_project_scope_sweep.py` (every address of the UI server with another project's ids, and a
   new address without a case fails) and `tests/e2e/test_project_scope_live.py` (two real projects on
   real models). `tests/e2e/test_project_scoping.py` now checks first that the owner sees the data.
+- `tests/test_replay_rerun_failure.py` (each way a rerun can fail, in the UI and the CLI, and whose
+  guardrail function runs) and `tests/e2e/test_replay_rerun_failure_live.py` (the same on real models).
 - `tests/test_deleted_text_is_erased.py` (the raw file after each way to delete, files from older
   versions, and a file in use) and `tests/e2e/test_deleted_text_is_erased_live.py` (real models, the
   Local UI and the CLI as their own processes, and a purge while an agent runs).

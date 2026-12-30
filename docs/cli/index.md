@@ -219,6 +219,11 @@ and the result reports `tool_dispositions` and `blocked_tool_calls`. See
 
 `steps_executed` in the result is the number of spans the rerun wrote (1.115.0).
 
+A rerun that a guardrail blocks, or whose model call fails, exits `1` with one
+message that says why (1.115.0; before, a traceback). A guardrail written as a
+Python function blocks a rerun from this command, because a trace does not store
+the function: rerun it with `fastaiagent ui --agent app.py:my_agent`.
+
 ## `fastaiagent eval`
 
 ```bash

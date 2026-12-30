@@ -75,7 +75,7 @@ The rules:
 - **The root span carries the blueprint**: `agent.system_prompt` as resolved for that run, `agent.llm.config`, `agent.tools` with each tool's schema and replay class, `agent.guardrails`, `agent.config`, plus `agent.input` and `agent.output`. They are captured on every run.
 - **The api key is never in the trace and never read from it.** `LLMClient.to_dict` doesn't emit it; `from_dict` ignores one if present and warns, and resolves credentials from the environment. A `base_url` must be `http(s)`.
 - **`Agent.from_dict` finds a tool's function in this process; a rerun does not rely on that.** `FunctionTool` registers itself by name on creation, and `from_dict` prefers the registered tool; in a process that never defined it, the tool is rebuilt as a schema with no function, with a warning. Since 1.89.0 a rerun rebuilds the agent *without* its tools and gives it only the ones you supply or allow; see section 3.
-- **Guardrails are rebuilt** from their serialized form and run again on the rerun.
+- **Guardrails are rebuilt** from their serialized form and run again on the rerun. One written as a Python function (`fn=`) comes back without it and blocks the rerun, unless the Local UI was started with the agent that has it (`fastaiagent ui --agent`, 1.115.0).
 - **Not rebuilt**: memory, the checkpointer, the plane `agent_id`, and `output_type`. Each is a boundary of its own, in section 5.
 
 Proof 1 runs an agent with a tool, a guardrail and memory, then reads the root span back and rebuilds from it:
