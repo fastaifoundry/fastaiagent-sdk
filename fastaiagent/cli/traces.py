@@ -115,7 +115,9 @@ def scrub_secrets_cmd(
     exception event. This rewrites them in place.
 
     It cannot recall what was already sent to the plane. When the report
-    counts already-sent spans, rotate the keys involved.
+    counts already-sent spans, rotate the keys involved. It also counts the
+    spans that may have been sent: rotate those keys too if this project was
+    ever connected to a control plane.
     """
     from fastaiagent._internal.config import get_config
     from fastaiagent.trace.secret_scrub import scrub_stored_spans
@@ -134,6 +136,12 @@ def scrub_secrets_cmd(
         console.print(
             f"[yellow]{preview.already_sent} of them were already sent to the control plane. "
             f"Scrubbing local.db cannot recall those copies: rotate the keys involved.[/yellow]"
+        )
+    if preview.maybe_sent:
+        console.print(
+            f"[yellow]{preview.maybe_sent} of them may have been sent: local.db does not show "
+            f"whether they were. If this project was ever connected to a control plane, "
+            f"rotate the keys involved.[/yellow]"
         )
     if dry_run:
         console.print("[dim]Dry run: nothing written.[/dim]")

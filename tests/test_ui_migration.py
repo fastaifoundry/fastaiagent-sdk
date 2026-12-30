@@ -194,7 +194,7 @@ class TestMigrator:
         assert rows[0]["n"] == 1
 
     def test_imported_history_is_never_back_pushed(self, temp_dir):
-        """Imported spans and checkpoints are stored as already sent.
+        """Imported spans and checkpoints are never queued.
 
         The same rule the v11/v13 upgrades follow: connecting must not push a
         user's historical data to the plane. Before 1.79.0 imported rows took the
@@ -214,7 +214,8 @@ class TestMigrator:
         with SQLiteHelper(target) as db:
             spans = db.fetchall("SELECT synced FROM spans")
             ckpts = db.fetchall("SELECT synced FROM checkpoints")
-        assert [r["synced"] for r in spans] == [1, 1]
+        # 2 = kept (1.115.0): the plane never confirmed them. 1 let prune delete them.
+        assert [r["synced"] for r in spans] == [2, 2]
         assert [r["synced"] for r in ckpts] == [1]
 
     def test_a_source_is_imported_once_so_deleted_rows_stay_deleted(self, temp_dir):
@@ -234,7 +235,23 @@ class TestMigrator:
         assert again.nothing_to_do()
         assert ids == ["s2"]
 
-    def test_force_reimports_still_as_already_sent(self, temp_dir):
+    def test_prune_keeps_imported_spans(self, temp_dir):
+        """Until 1.115.0 they were stored as confirmed by the plane, so
+        ``traces prune`` deleted them, and a source is imported only once."""
+        from fastaiagent.trace.storage import TraceStore
+
+        legacy = temp_dir / "traces.db"
+        _seed_legacy_traces(legacy, [("s1", "t1", "one"), ("s2", "t1", "two")])
+        target = temp_dir / "local.db"
+        migrate_to_local_db(target_db=target, legacy_trace_db=legacy)
+
+        store = TraceStore(str(target))
+        assert store.prune_acked() == 0
+        assert store.count_unsynced() == 0
+        assert len(store.get_trace("t1").spans) == 2
+        store.close()
+
+    def test_force_reimports_without_queueing(self, temp_dir):
         legacy = temp_dir / "traces.db"
         _seed_legacy_traces(legacy, [("s1", "t1", "one")])
         target = temp_dir / "local.db"
@@ -246,7 +263,7 @@ class TestMigrator:
         with SQLiteHelper(target) as db:
             rows = db.fetchall("SELECT span_id, synced FROM spans")
         assert forced.spans_migrated == 1
-        assert [(r["span_id"], r["synced"]) for r in rows] == [("s1", 1)]
+        assert [(r["span_id"], r["synced"]) for r in rows] == [("s1", 2)]
 
     def test_prompts_are_imported_once(self, temp_dir):
         prompt_dir = temp_dir / ".prompts"

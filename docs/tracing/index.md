@@ -711,9 +711,11 @@ fastaiagent traces prune --older-than-days 7
 
 A span that never reached a plane is kept, since `local.db` holds its only copy:
 local-only runs, traces recorded while not connected, spans dropped from the
-re-send queue, and everything recorded before 1.97.0. Before 1.97.0 prune also
-deleted those, so in a project that never connected it deleted every trace. To
-delete them anyway, use `fastaiagent traces purge`, which deletes by scope.
+re-send queue, traces imported from a version before 0.8 (since 1.115.0), and
+everything recorded before 1.97.0. Before 1.97.0 prune also deleted those, so in
+a project that never connected it deleted every trace. To delete them anyway, use
+`fastaiagent traces purge`, which deletes by scope: with `--older-than-days N`,
+every trace that old, sent or not.
 
 Since 1.115.0 prune also deletes the attachments of the traces it removed
 (thumbnails, and the originals kept with `FASTAIAGENT_TRACE_FULL_IMAGES=1`),

@@ -202,7 +202,7 @@ print(result.trace_id, len(store.list_traces(last_hours=1)))
 - `add_exporter(exporter)` adds any OTel `SpanExporter` (Jaeger, Datadog, ...); it is wrapped so payloads are filtered per the settings above.
 - `enable_otel_capture()` is the one opt-in call to capture and render spans from third-party OTel/OpenInference instrumentors (including other agent frameworks) in the local store and UI. Call it once at startup; idempotent. It does nothing if `FASTAIAGENT_TRACE_ENABLED` is off. `disable_otel_capture()` only stops normalisation; an attached processor stays attached.
 - Other egress switches (all default on, all fail closed when unparseable): `FASTAIAGENT_EXPORT_EVALS`, `FASTAIAGENT_EXPORT_CHECKPOINTS`. `FASTAIAGENT_EXPORT_EXPERIMENTS` defaults off (replay reruns and Playground calls stay local). `connect()` logs the resolved posture once at INFO.
-- Unsent spans buffer in `local.db` while the plane is unreachable and drain later. `fastaiagent traces prune` deletes only spans the plane already has.
+- Unsent spans buffer in `local.db` while the plane is unreachable and drain later. `fastaiagent traces prune` deletes only spans the plane already has. Spans dropped from the re-send queue (over 10,000 waiting, or 7 days) stay; `fastaiagent traces purge --older-than-days N` deletes every trace that old, sent or not.
 
 ## Registering agents (`push`)
 
@@ -258,7 +258,7 @@ Run `fastaiagent <command> --help` for flags. Entry point: `fastaiagent` (also `
 | `export-trace --trace-id ID [-o FILE]` | Export one trace as a self-contained JSON file from local SQLite (default `trace.json`). |
 | `traces list` / `export` | List recent traces / export a trace. |
 | `traces prune` | Delete spans the plane already has, to reclaim space. |
-| `traces scrub-secrets` | Remove credentials from spans stored by an older SDK. |
+| `traces scrub-secrets` | Remove credentials from spans stored by an older SDK. Reports how many were already sent and how many may have been: rotate the key in both cases, unless the project never connected. |
 | `traces purge` | Delete trace data from `local.db`. |
 | `replay show` / `inspect` / `fork` | Show replay steps / inspect one step / fork a trace at a step, modify, rerun. |
 | `eval run` | Run an evaluation and gate on it (non-zero exit for CI; 3 = invalid run). |

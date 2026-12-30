@@ -211,7 +211,9 @@ class PlatformSpanExporter(SpanExporter):
                 logger.warning(
                     "Trace platform buffer bound hit: abandoned %d oldest un-acked "
                     "span(s) from the re-send queue (%d this process). They remain in "
-                    "local.db — run `fastaiagent traces prune` to reclaim space.",
+                    "local.db, and `fastaiagent traces prune` keeps them: the plane never "
+                    "confirmed them. To reclaim space, `fastaiagent traces purge "
+                    "--older-than-days N` deletes every trace that old, for good.",
                     dropped,
                     _abandoned_total,
                 )

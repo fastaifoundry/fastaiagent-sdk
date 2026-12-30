@@ -21,8 +21,9 @@ skipped. It also found that `TraceData.publish()` sent prompts and outputs with
 `connect(export_traces=False)` after a `connect()` kept sending them. And one span the
 control plane could not take stopped every later trace, often without a warning; checkpoints,
 approval events and eval results had the same fault. Read those two if a connected app went quiet.
-`disconnect()` left traces behind after a short outage; it now sends them. Last, text that another
-system cut in the middle of an emoji crashed a run; it no longer does.
+`disconnect()` left traces behind after a short outage; it now sends them. Text that another
+system cut in the middle of an emoji crashed a run; it no longer does. Last, two messages about
+traces that were never sent gave wrong advice.
 
 ### Changed — a rerun may now refuse
 
@@ -145,6 +146,18 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - *Local UI:* the page of a trace, a run's state or an eval run answered 500, and the trace page
     said the trace did not exist. `fastaiagent traces export` and a paused run on
     `fastaiagent agent serve` failed the same way.
+- **Two messages about unsent traces were wrong.**
+  - *`traces scrub-secrets`* told a project that never connected that its spans "were already sent to
+    the control plane". It now counts the spans the plane confirmed, and separately those that may
+    have been sent. `local.db` did not record this before 1.97.0, so it does not call those safe: if
+    the project was ever connected, rotate the key. `StoredScrubReport.already_sent` counts only the
+    confirmed ones; `maybe_sent` is new.
+  - *The "buffer bound hit" warning* advised `traces prune`, which keeps exactly those spans. It now
+    names `traces purge --older-than-days N`, which deletes them.
+- **`traces prune` deleted traces imported from a version before 0.8.** The import marked them as
+  confirmed by the plane, which never had them. It now marks them as kept; they are still not sent.
+  Traces imported by 1.97.0 to 1.114.0 keep the old mark. If prune deleted yours,
+  `fastaiagent migrate --force` imports them again from the old `traces.db`.
 - **The backfill example published replays, Playground calls and eval runs too.** It now passes
   `exclude_sources=True`. `publish()` still sends any trace you call it on.
 - **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
@@ -188,6 +201,8 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   behind a proxy that can be down).
 - `tests/test_connect_again.py` (every order of `connect()`, traces off and `disconnect()`) and
   `tests/e2e/test_connect_again_live.py` (real models, and a real plane read back).
+- `tests/test_unsent_span_messages.py` (every mark, and files from older versions) and
+  `tests/e2e/test_unsent_span_messages_live.py` (real models, the real CLI and a real plane read back).
 - `tests/test_half_emoji.py` (each provider, pause, store and page, and that other text is unchanged)
   and `tests/e2e/test_half_emoji_live.py` (real models, the real Local UI and a real plane).
 - `tests/test_refused_spans.py` (what is set aside, and what must never be) and

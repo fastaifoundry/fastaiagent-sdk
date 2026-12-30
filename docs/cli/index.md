@@ -121,8 +121,16 @@ fastaiagent traces scrub-secrets -y          # no prompt
 The command scrubs exception text, keeps only the shareable fields of each
 guardrail `llm` config, and replaces any credential currently in your
 environment wherever it appears verbatim. It cannot recall spans that were
-already sent to the control plane, so it counts them separately: **rotate any
-key it reports there.**
+already sent to the control plane, so it also reports, of the spans that hold a
+credential:
+
+- **How many were already sent.** The plane confirmed them: rotate the key.
+- **How many may have been sent.** `local.db` does not show whether they were:
+  before 1.97.0 it did not record it. If the project was ever connected to a
+  control plane, rotate the key. If it never was, no plane has a copy.
+
+Until 1.115.0 both were reported as already sent, also in a project that never
+connected.
 
 ## `fastaiagent replay`
 

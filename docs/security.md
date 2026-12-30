@@ -476,7 +476,9 @@ other argument; the environment variable keeps it out of your frames.
 Find local ones with `fastaiagent traces scrub-secrets --dry-run` and clean them
 with `fastaiagent traces scrub-secrets`. A span that was already sent to the
 plane cannot be recalled, so **rotate any key that was passed in a guardrail's
-`llm` dict, or rejected by OpenAI, on an older version.**
+`llm` dict, or rejected by OpenAI, on an older version.** The command counts the
+spans the plane confirmed and, separately, those that
+[may have been sent](cli/index.md#traces-scrub-secrets).
 
 ## Secret handling guidance
 

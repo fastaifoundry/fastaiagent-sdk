@@ -13,7 +13,8 @@ any other string attribute has the credentials currently in the environment
 replaced verbatim. Backs ``fastaiagent traces scrub-secrets``.
 
 It cannot recall a span that was already sent to the plane. The report counts
-those rows separately, because any key in them has to be rotated.
+the rows the plane confirmed, because any key in them has to be rotated, and
+separately the rows that may have been sent: ``local.db`` cannot tell (1.115.0).
 """
 
 from __future__ import annotations
@@ -31,6 +32,11 @@ from fastaiagent._internal.scrub import (
     scrub_secrets,
 )
 
+# From this schema on (1.97.0), ``synced=1`` means the plane confirmed the span.
+# Before it, ``1`` also meant "not queued", and the upgrade moved every such row
+# to ``2``, sent or not.
+_CONFIRMED_SINCE_SCHEMA = 30
+
 
 @dataclass
 class StoredScrubReport:
@@ -40,8 +46,10 @@ class StoredScrubReport:
     spans_changed: int = 0
     traces_changed: int = 0
     already_sent: int = 0
-    """Changed spans marked ``synced=1``: already sent to the plane (or given up
-    on), so a copy may exist outside this machine."""
+    """Changed spans the plane confirmed: a copy exists outside this machine."""
+    maybe_sent: int = 0
+    """Changed spans that may have been sent: ``local.db`` does not show whether
+    they were. Never read this as "not sent" (1.115.0)."""
     dry_run: bool = False
 
 
@@ -93,6 +101,8 @@ def scrub_stored_spans(db_path: str | Path, *, dry_run: bool = False) -> StoredS
         if not columns:
             return report
         synced_col = ", synced" if "synced" in columns else ""
+        version = db.fetchone("PRAGMA user_version")
+        marks_are_exact = bool(version and version["user_version"] >= _CONFIRMED_SINCE_SCHEMA)
         rows = db.fetchall(f"SELECT span_id, trace_id, attributes, events{synced_col} FROM spans")
         for row in rows:
             report.spans_scanned += 1
@@ -107,8 +117,11 @@ def scrub_stored_spans(db_path: str | Path, *, dry_run: bool = False) -> StoredS
                 continue
             report.spans_changed += 1
             changed_traces.add(row["trace_id"])
-            if synced_col and row["synced"]:
+            synced = row["synced"] if synced_col else None
+            if synced == 1 and marks_are_exact:
                 report.already_sent += 1
+            elif synced != 0:  # 0 = still waiting to be sent, and cleaned before it is
+                report.maybe_sent += 1
             if not dry_run:
                 db.execute(
                     "UPDATE spans SET attributes = ?, events = ? WHERE span_id = ?",

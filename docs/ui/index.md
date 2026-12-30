@@ -879,9 +879,13 @@ confirmed the report.
 - **Each source is imported once.** `local.db` records what it imported, and
   later runs skip it, so spans you delete or prune in `local.db` stay deleted.
   `fastaiagent migrate --force` imports a source again.
-- **Imported traces and checkpoints are stored as already sent.** Connecting
-  to a plane never pushes this history; publish it deliberately with
+- **Imported traces and checkpoints are not queued for a plane.** Connecting
+  never pushes this history; publish it deliberately with
   `TraceData.publish()` if you want it there.
+- **`fastaiagent traces prune` keeps imported traces**, since no plane confirmed
+  them. Before 1.115.0 it deleted them; if it did, `fastaiagent migrate --force`
+  imports them again while the old `traces.db` is still there. Traces imported
+  by 1.97.0 to 1.114.0 keep their old mark, so prune still deletes those.
 
 `fastaiagent ui` invokes the same import automatically when it finds legacy
 files, and is silent once they have been imported.
@@ -890,8 +894,8 @@ files, and is silent once they have been imported.
     Before 1.79.0 the import re-ran on every `fastaiagent ui` start and copied
     back any span you had deleted, and imported rows were marked *unsent*, so
     the next connected run pushed that history to the plane. On the first start
-    after upgrading, the import runs one last time (stored as already sent) and
-    is then recorded.
+    after upgrading, the import runs one last time (not queued) and is then
+    recorded.
 
 ## Architecture
 
