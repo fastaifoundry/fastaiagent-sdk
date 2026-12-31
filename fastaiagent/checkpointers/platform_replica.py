@@ -21,6 +21,9 @@ Design — like the trace outbox (:mod:`fastaiagent.trace.platform_export`) but
   durability must not be dropped just because it is old or the backlog is deep.
   A transient failure, a 5xx, an expired entitlement — all just leave the row
   buffered for the next kick / ``connect()`` flush.
+* **What is written during a drain goes out with it** (1.115.0): the drain goes
+  round again. ``disconnect()`` waits for a running one and then sends the rest, and
+  so does a program that ends without it, within :data:`_EXIT_SECONDS`.
 * **One deliberate exception — the poison row** (durability audit D2). A
   checkpoint the door refuses on *payload* grounds is refused identically every
   time, so "leave it buffered" meant the next kick re-sent the same oldest batch,
@@ -41,6 +44,7 @@ replicate; others are silently skipped (non-breaking).
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import math
@@ -62,6 +66,8 @@ logger = logging.getLogger(__name__)
 _MAX_ATTEMPTS = 3
 _BACKOFF_BASE = 0.5
 _TIMEOUT = 10
+#: How long a program that ends waits for the plane, all its checkpointers together.
+_EXIT_SECONDS = 10.0
 _DRAIN_LIMIT = 200  # checkpoints per ingest batch; a backlog drains across loops
 
 _VALID_STATUS = {"completed", "interrupted", "failed"}
@@ -110,10 +116,14 @@ class _PostOutcome(NamedTuple):
 # Live checkpointers that expose the replication surface. Weak so finished
 # chains/agents are collected; the drain iterates whatever is still alive.
 _REGISTRY: weakref.WeakSet[Any] = weakref.WeakSet()
-# One drain at a time per checkpointer (coalesces write bursts — the in-flight
-# drain re-queries fetch_unsynced and picks up rows written while it ran).
+# One drain at a time per checkpointer (coalesces write bursts).
 _LOCKS: weakref.WeakKeyDictionary[Any, threading.Lock] = weakref.WeakKeyDictionary()
 _LOCKS_GUARD = threading.Lock()
+# Checkpointers a drain was asked for since their last one began. Set before the lock
+# is tried and read by its holder after letting go, so no request falls between them.
+_ASKED: weakref.WeakSet[Any] = weakref.WeakSet()
+# Checkpointers whose last drain the plane did not take.
+_NOT_TAKEN: weakref.WeakSet[Any] = weakref.WeakSet()
 
 
 def register_checkpointer(cp: Any) -> None:
@@ -402,7 +412,9 @@ def _parse_rejections(resp: Any) -> dict[str, str]:
     return out
 
 
-def _post_checkpoints(conn: _Connection, wire: list[dict[str, Any]]) -> _PostOutcome:
+def _post_checkpoints(
+    conn: _Connection, wire: list[dict[str, Any]], deadline: float | None = None
+) -> _PostOutcome:
     """POST ``wire`` to ``/public/v1/checkpoints/ingest`` and classify the answer.
 
     Retries connection errors, timeouts and 5xx with exponential backoff. A 4xx
@@ -410,6 +422,8 @@ def _post_checkpoints(conn: _Connection, wire: list[dict[str, Any]]) -> _PostOut
     may do about it: a payload-shaped code (see :data:`_PAYLOAD_REFUSAL_CODES`)
     makes the rows quarantine candidates, while an auth / routing / throttle code
     leaves them buffered for a later attempt, unchanged from before.
+
+    With a ``deadline`` (of ``time.monotonic()``) it tries once, and only until then.
     """
     import httpx
 
@@ -418,10 +432,15 @@ def _post_checkpoints(conn: _Connection, wire: list[dict[str, Any]]) -> _PostOut
     url = f"{conn.target}/public/v1/checkpoints/ingest"
     payload = {"checkpoints": wire}
     reason = "no response from the plane"
+    attempts, timeout = _MAX_ATTEMPTS, float(_TIMEOUT)
+    if deadline is not None:
+        attempts, timeout = 1, min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            return _PostOutcome(_RETRY_LATER, {}, "no time left before the program ends", None)
 
-    for attempt in range(_MAX_ATTEMPTS):
+    for attempt in range(attempts):
         try:
-            with httpx.Client(timeout=_TIMEOUT, verify=True) as client:
+            with httpx.Client(timeout=timeout, verify=True) as client:
                 resp = client.post(url, json=payload, headers=conn.headers)
             code = resp.status_code
             if 200 <= code < 300:
@@ -441,9 +460,7 @@ def _post_checkpoints(conn: _Connection, wire: list[dict[str, Any]]) -> _PostOut
                 )
                 return _PostOutcome(_RETRY_LATER, {}, reason, code)
             reason = f"HTTP {code} from /checkpoints/ingest"
-            logger.debug(
-                "Checkpoint ingest HTTP %d (attempt %d/%d)", code, attempt + 1, _MAX_ATTEMPTS
-            )
+            logger.debug("Checkpoint ingest HTTP %d (attempt %d/%d)", code, attempt + 1, attempts)
         except Exception as exc:
             if not is_transport_error(exc):  # raw httpcore too (1.91.0)
                 raise
@@ -451,16 +468,19 @@ def _post_checkpoints(conn: _Connection, wire: list[dict[str, Any]]) -> _PostOut
             logger.debug(
                 "Checkpoint ingest transient error (attempt %d/%d)",
                 attempt + 1,
-                _MAX_ATTEMPTS,
+                attempts,
                 exc_info=True,
             )
-        if attempt < _MAX_ATTEMPTS - 1:
+        if attempt < attempts - 1:
             time.sleep(_BACKOFF_BASE * (2**attempt))
     return _PostOutcome(_RETRY_LATER, {}, reason, None)
 
 
 def _isolate_refused_batch(
-    conn: _Connection, wire: list[dict[str, Any]], refusal: _PostOutcome
+    conn: _Connection,
+    wire: list[dict[str, Any]],
+    refusal: _PostOutcome,
+    deadline: float | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Bisect a payload-refused batch until each offender stands alone.
 
@@ -484,22 +504,25 @@ def _isolate_refused_batch(
     synced: list[str] = []
     quarantined: dict[str, str] = {}
     for half in (wire[:mid], wire[mid:]):
-        result = _post_checkpoints(conn, half)
+        result = _post_checkpoints(conn, half, deadline)
         if result.outcome == _OK:
             quarantined.update(result.rejections)
             synced.extend(
                 w["checkpoint_id"] for w in half if w["checkpoint_id"] not in result.rejections
             )
         elif result.outcome == _REFUSED:
-            half_synced, half_bad = _isolate_refused_batch(conn, half, result)
+            half_synced, half_bad = _isolate_refused_batch(conn, half, result, deadline)
             synced.extend(half_synced)
             quarantined.update(half_bad)
         # _RETRY_LATER: leave this half buffered for the next kick.
     return synced, quarantined
 
 
-def _drain_checkpointer(cp: Any, conn: _Connection) -> None:
+def _drain_checkpointer(cp: Any, conn: _Connection, deadline: float | None = None) -> bool:
     """Drain one checkpointer's un-acked checkpoints to the plane until empty.
+
+    Returns ``False`` when the plane did not take a batch for a reason that is not about
+    the batch (it is down, or refuses the connection), so asking again now is no use.
 
     Rows are marked ``synced`` only after a confirmed 2xx, and a transient
     failure just leaves them buffered for the next kick — the outbox has no age
@@ -524,14 +547,14 @@ def _drain_checkpointer(cp: Any, conn: _Connection) -> None:
             rows = cp.fetch_unsynced(_DRAIN_LIMIT, pid)
         except Exception:
             logger.debug("checkpoint fetch_unsynced failed", exc_info=True)
-            return
+            return True
         if not rows:
-            return
+            return True
         wire = [_to_wire(r) for r in rows]
-        result = _post_checkpoints(conn, wire)
+        result = _post_checkpoints(conn, wire, deadline)
 
         if result.outcome == _RETRY_LATER:
-            return  # keep buffered — the condition is not this batch's fault
+            return False  # keep buffered — the condition is not this batch's fault
         if result.outcome == _REFUSED:
             if not can_quarantine:
                 logger.warning(
@@ -541,8 +564,8 @@ def _drain_checkpointer(cp: Any, conn: _Connection) -> None:
                     len(wire),
                     result.reason,
                 )
-                return
-            synced, quarantined = _isolate_refused_batch(conn, wire, result)
+                return True
+            synced, quarantined = _isolate_refused_batch(conn, wire, result, deadline)
         else:
             quarantined = dict(result.rejections)
             if quarantined and not can_quarantine:
@@ -566,11 +589,11 @@ def _drain_checkpointer(cp: Any, conn: _Connection) -> None:
                 cp.mark_quarantined(quarantined)
         except Exception:
             logger.debug("checkpoint mark_synced/mark_quarantined failed", exc_info=True)
-            return
+            return True
         if not synced and not quarantined:
-            return  # nothing advanced (every half transient) — do not spin
+            return False  # nothing advanced (every half transient) — do not spin
         if len(rows) < _DRAIN_LIMIT:
-            return
+            return True
 
 
 def _lock_for(cp: Any) -> threading.Lock:
@@ -582,28 +605,58 @@ def _lock_for(cp: Any) -> threading.Lock:
         return lk
 
 
-def _drain_guarded(cp: Any) -> None:
-    """Drain ``cp`` if connected and it has the replication surface; at most one
-    drain runs per checkpointer at a time (bursts coalesce)."""
+def _may_drain(cp: Any) -> bool:
+    """Whether checkpoints of ``cp`` may go to the plane now."""
     from fastaiagent.client import _connection
 
     if not _connection.is_connected:
-        return
+        return False
     # security_audit_2 N7: honor the checkpoint-egress opt-out. Local durability
     # (SQLite/Postgres) is untouched — only replication of state to the plane is
-    # suppressed. Single choke point for the write-kick, connect-drain, and
-    # disconnect-drain paths.
+    # suppressed. Single choke point for the write-kick, connect-drain,
+    # disconnect-drain and exit-drain paths.
     if not getattr(_connection, "export_checkpoints", True):
-        return
-    if not (hasattr(cp, "fetch_unsynced") and hasattr(cp, "mark_synced")):
+        return False
+    return hasattr(cp, "fetch_unsynced") and hasattr(cp, "mark_synced")
+
+
+def _drain_guarded(cp: Any, *, wait: bool = False, deadline: float | None = None) -> None:
+    """Drain ``cp`` if connected and it has the replication surface; at most one
+    drain runs per checkpointer at a time (bursts coalesce).
+
+    When one is running, it is asked to go round again. Until 1.115.0 the request was
+    dropped, although that drain had read its rows already: a checkpoint written while an
+    earlier one was being sent stayed here until the next run. For a run that paused for
+    an approval, that was the pause.
+
+    ``wait`` waits for the running drain and then sends what is left, unless the plane
+    has just not taken it. ``deadline`` bounds both (see :func:`_post_checkpoints`).
+    """
+    from fastaiagent.client import _connection
+
+    if not _may_drain(cp):
         return
     lock = _lock_for(cp)
-    if not lock.acquire(blocking=False):
-        return  # a drain is already running; it will see the freshly-written rows
-    try:
-        _drain_checkpointer(cp, _connection)
-    finally:
-        lock.release()
+    _ASKED.add(cp)
+    while cp in _ASKED:
+        waited = False
+        if not lock.acquire(blocking=False):
+            if not wait:
+                return
+            timeout = -1.0 if deadline is None else max(0.0, deadline - time.monotonic())
+            if not lock.acquire(timeout=timeout):
+                return
+            waited = True
+        try:
+            if not _may_drain(cp) or (waited and cp in _NOT_TAKEN):
+                return
+            _ASKED.discard(cp)
+            if not _drain_checkpointer(cp, _connection, deadline):
+                _NOT_TAKEN.add(cp)
+                return
+            _NOT_TAKEN.discard(cp)
+        finally:
+            lock.release()
 
 
 def kick(cp: Any) -> None:
@@ -636,14 +689,24 @@ def drain_all_async() -> None:
         logger.debug("checkpoint drain_all_async failed", exc_info=True)
 
 
-def drain_all_sync() -> None:
+def drain_all_sync(deadline: float | None = None) -> None:
     """Best-effort synchronous drain of every registered checkpointer (called by
     ``disconnect()`` to flush before tearing the connection down)."""
     for cp in list(_REGISTRY):
         try:
-            _drain_guarded(cp)
+            _drain_guarded(cp, wait=True, deadline=deadline)
         except Exception:
             logger.debug("checkpoint drain_all_sync failed", exc_info=True)
+
+
+def _drain_at_exit() -> None:
+    """Send what still waits when the program ends without ``disconnect()``, as the trace
+    and approval senders do. The background drain dies with the program, so a script that
+    paused for an approval and ended left the pause behind."""
+    drain_all_sync(deadline=time.monotonic() + _EXIT_SECONDS)
+
+
+atexit.register(_drain_at_exit)
 
 
 # --- restore --------------------------------------------------------------

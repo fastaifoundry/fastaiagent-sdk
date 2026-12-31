@@ -28,6 +28,18 @@ Replication reuses the same durable outbox as
    un-acked checkpoints to `/public/v1/checkpoints/ingest` (idempotent by
    `checkpoint_id`) and marks them `synced=1` **only after a 2xx**.
 3. The agent hot path never blocks — the POST + retry run on a daemon thread.
+4. A checkpoint written while another is being sent goes out right after it.
+5. `disconnect()` waits for a send that is running, then sends the rest. A program that
+   ends without `disconnect()` also sends what still waits: it tries once, for 10 seconds
+   at most. A process that is killed sends nothing; its checkpoints wait for the next
+   program that uses the same database.
+
+So the plane has a pause for approval moments after `run()` returns, and another machine
+can approve it (see [Restore-anywhere](#restore-anywhere)).
+
+> Before 1.115.0 step 4 did not happen, and neither did step 5 for a send in progress or a
+> program that just ended. The plane often missed the last checkpoints of a run, the pause
+> among them. Approving such a run on another machine raised `AlreadyResumed`.
 
 Unlike traces (which abandon an old or oversized backlog), the checkpoint outbox
 has **no age or count bound**: an un-acked checkpoint for an active or paused run

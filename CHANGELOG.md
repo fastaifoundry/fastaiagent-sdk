@@ -176,6 +176,18 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   seconds, or about 30 when the plane does not answer) and all of it stays queued. A backlog sent this
   way counts toward a monthly trace limit, as it would have later. See
   [Disconnecting](docs/platform/index.md#disconnecting).
+- **The plane often missed the last checkpoints of a run.** Read this one if you pause runs for an
+  approval. A checkpoint written while an earlier one was being sent stayed on the machine until its
+  next run. For a paused run that was the pause itself: another machine could not approve it and
+  raised `AlreadyResumed`, although nobody had. A chain that ended in plain code showed as unfinished
+  on the plane, or not at all. Such a checkpoint now goes out right after the one being sent.
+  - `disconnect()` waits for a send that is running and then sends the rest; it left them behind.
+  - A program that ends without `disconnect()` now sends what still waits. It tries once, for 10
+    seconds at most, and what the plane did not take stays queued. A program that ended at once with a
+    checkpoint still waiting can end a little later: about 0.3 seconds when each request takes 0.1.
+  - Checkpoints that an older version left behind go out with the next connected program that uses the
+    same checkpoint database. `export_checkpoints=False` still sends none. See
+    [Connected checkpoints](docs/durability/connected-checkpoints.md#local-first-non-blocking-one-deliberate-loss).
 - **One bad span stopped every later trace from reaching the plane.** The exporter sends the oldest
   waiting spans as one batch, and a batch that failed stayed at the front of the queue for up to 7
   days, across restarts. Three things caused it: a backlog over the plane's request size limit after
