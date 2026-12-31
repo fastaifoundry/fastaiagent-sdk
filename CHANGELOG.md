@@ -7,36 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.115.0] - 2026-12-29 — Agent Replay reruns the agent that ran
+## [1.115.0] - 2026-12-31 — Agent Replay and tracing do what they say
 
-An audit of Agent Replay on real models (gpt-5.4-mini and claude-haiku-5-5) found nine places
-where a rerun did not run the agent the trace recorded, or a comparison missed a change. Some
-reruns that used to return a misleading result now stop with a `ReplayError` that names the fix.
-That part is replay, the traces it reads, and where kept attachment bytes live.
+Two audits on real models, one of Agent Replay and one of tracing, found places where a rerun, a
+stream, a trace or a cost was not what it claimed to be. This release fixes them. No function was
+removed or renamed, but some runs that used to end with a wrong result now stop with an error.
 
-An audit of tracing found that stopping a stream early changed the run after it. Read this one if
-your code leaves an `astream()` loop with `break`: a time limit could be ignored and a charge
-skipped. A streamed reply that the provider broke off with an error was returned as a complete
-answer; it now raises. So does an error that a server sends with HTTP 200, as OpenRouter does: it
-was returned as an empty answer. And so does a run whose reply `max_tokens` cut off in the middle of
-a tool call: the tool could run with its default values instead. The audit also found that
-`TraceData.publish()` sent prompts and outputs with `FASTAIAGENT_TRACE_PAYLOADS=0` set (read that
-one if you publish traces by hand), and that `connect(export_traces=False)` after a `connect()`
-kept sending them. And one span the
-control plane could not take stopped every later trace, often without a warning; checkpoints,
-approval events and eval results had the same fault. Read those two if a connected app went quiet.
-`disconnect()` left traces behind after a short outage; it now sends them. Text that another
-system cut in the middle of an emoji crashed a run; it no longer does. Two messages about
-traces that were never sent gave wrong advice. A `RedactionPolicy` left some prompts and error
-texts readable, some of them on the plane. Last, deleting a trace left its images and notes on the
-machine, and its text could still be read in the database file: run `fastaiagent traces purge` or
-`traces scrub-secrets` once after upgrading if you relied on either. Cleanup by age also never
-deleted a killed run, or a run started inside your app's own request tracing; it now does. If you
-trace calls made with the OpenAI or Anthropic SDK itself, their token and cost numbers will change:
-they left out cached prompts.
+**Before you upgrade:** if your `local.db` is over 300 MB, stop your running agents first. The search
+index is rebuilt once, which takes about 15 seconds per GB.
 
-**If your `local.db` is over 300 MB, stop your running agents before you upgrade.** The search index
-is rebuilt once, which takes about 15 seconds per GB; see the search fix under Fixed.
+**Your program may behave differently if you:**
+
+- **replay runs:** a rerun that would mislead now stops with a `ReplayError` that names the fix.
+- **leave an `astream()` loop with `break`, or run your own code inside it:** stopping early no longer
+  changes the next run, whose time limit could be ignored and whose charge could be skipped. Your code
+  in the loop is no longer part of the run.
+- **stream, use a gateway, or set `max_tokens`:** three kinds of broken reply now raise. A reply that
+  failed halfway was returned as complete, an error sent with HTTP 200 as an empty answer, and a tool
+  call that `max_tokens` cut off could run with default values.
+- **set `max_cost_usd` or `cost_limit`:** a streamed run without token counts was taken as free. Its cost is
+  now "not known", so the limit stops it. The newest models have their right price.
+- **trace calls made with the OpenAI or Anthropic SDK itself:** their token and cost numbers change,
+  because cached prompts were left out.
+
+**Check your data if you:**
+
+- **keep prompts from the control plane:** `TraceData.publish()` ignored `FASTAIAGENT_TRACE_PAYLOADS=0`,
+  `connect(export_traces=False)` after a `connect()` went on sending, and a `RedactionPolicy` left some
+  prompts and error texts readable. What was already sent stays on the control plane.
+- **delete traces or scrub keys:** images, notes and readable text stayed on the machine. Run
+  `fastaiagent traces purge` or `traces scrub-secrets` once after upgrading.
+- **have a connected app that went quiet:** one item the plane could not take held back every later one.
+  What waits is sent after the upgrade, and those traces count toward a monthly trace limit.
+
+The details of each are below.
 
 ### Changed — a rerun may now refuse
 
@@ -436,6 +440,9 @@ Your code in the loop is no longer part of the run (see the first item under Fix
 - **Pruning left attachments behind.** `TraceStore.prune_acked` deleted spans but not their
   attachment rows; it now deletes those (an hour's grace for runs in progress) and kept copies no
   row uses. `fastaiagent traces purge --attachments` deletes the purged rows' kept copies at once.
+- **The docs did not say that the two export commands write different files.** `traces export` gives the
+  steps as they were recorded; `export-trace` gives each step's input, output, tokens and cost. See
+  [what differs](docs/ui/export-trace.md#export-trace-or-traces-export).
 - **`docs/ui/projects.md` said `fastaiagent ui` filters a shared database by project** and shows the
   project name in the header. It did neither. The page now says what happens: the UI shows
   everything in the database it opens, and `build_app(project_id=...)` is what filters.
@@ -449,41 +456,11 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   `AttachmentRef`; `Image.source_path`; `fastaiagent replay fork --without-middleware`.
 - The `agent.input.parts` span attribute, gated like other payloads (not exported with
   `FASTAIAGENT_TRACE_PAYLOADS=0`). No wire change.
-- `tests/test_stream_scope.py` (every stream type, stopped after every event, tracing on and off)
-  and `tests/e2e/test_stream_scope_live.py` (the same promises on gpt-5.4-mini and
-  claude-haiku-5-5).
-- `tests/test_publish_export_policy.py` (`publish()` against the automatic export, as both arrive at
-  a server) and `tests/e2e/test_publish_privacy_live.py` (real models, and a real plane read back).
-- `tests/test_disconnect_sends_all.py` (traces, approvals and evals after an outage, and a plane that
-  stays down, hangs or refuses) and `tests/e2e/test_disconnect_live.py` (real models, and a real plane
-  behind a proxy that can be down).
-- `tests/test_connect_again.py` (every order of `connect()`, traces off and `disconnect()`) and
-  `tests/e2e/test_connect_again_live.py` (real models, and a real plane read back).
-- `tests/test_redaction_coverage.py` (every message field, policy mode, way out and page, and what must
-  not change) and `tests/e2e/test_redaction_live.py` (real models, a real plane and the Local UI).
-- `tests/test_project_scope_sweep.py` (every address of the UI server with another project's ids, and a
-  new address without a case fails) and `tests/e2e/test_project_scope_live.py` (two real projects on
-  real models). `tests/e2e/test_project_scoping.py` now checks first that the owner sees the data.
-- `tests/test_compare_real_runs.py` (each kind of run compared, with another result and with the same
-  one) and `tests/e2e/test_compare_real_runs_live.py` (the same on real models).
-- `tests/test_replay_rerun_failure.py` (each way a rerun can fail, in the UI and the CLI, and whose
-  guardrail function runs) and `tests/e2e/test_replay_rerun_failure_live.py` (the same on real models).
-- `tests/test_deleted_text_is_erased.py` (the raw file after each way to delete, files from older
-  versions, and a file in use) and `tests/e2e/test_deleted_text_is_erased_live.py` (real models, the
-  Local UI and the CLI as their own processes, and a purge while an agent runs).
-- `tests/test_delete_leaves_nothing.py` (each way to delete, shared images, runs in progress and older
-  files) and `tests/e2e/test_delete_leaves_nothing_live.py` (real models reading a real image, the
-  Local UI and the real CLI).
-- `tests/test_unsent_span_messages.py` (every mark, and files from older versions) and
-  `tests/e2e/test_unsent_span_messages_live.py` (real models, the real CLI and a real plane read back).
-- `tests/test_half_emoji.py` (each provider, pause, store and page, and that other text is unchanged)
-  and `tests/e2e/test_half_emoji_live.py` (real models, the real Local UI and a real plane).
-- `tests/test_refused_spans.py` (what is set aside, and what must never be) and
-  `tests/e2e/test_refused_spans_live.py` (each cause on real models and a real plane).
-  `tests/test_refused_queues.py` and `tests/e2e/test_refused_queues_live.py` do the same for
-  checkpoints, approval events and eval results.
-- `tests/e2e/test_replay_audit_live.py`: each fix driven on gpt-5.4-mini and, where the provider
-  matters, claude-haiku-5-5, including a real `fastaiagent ui start --agent` server.
+- Tests for these fixes: offline ones in `tests/`, and live ones in `tests/e2e/` on gpt-5.4-mini and
+  claude-haiku-5-5, with a real plane where something is sent. Gemini had no live check for this
+  release; its fixes are tested against a local server.
+- `tests/e2e/test_replay_audit_live.py`: each replay fix driven on gpt-5.4-mini and, where the
+  provider matters, claude-haiku-5-5, including a real `fastaiagent ui start --agent` server.
 
 ## [1.114.0] - 2026-12-21 — Repeated runs compared fairly, and a person's labels to check the judge
 
