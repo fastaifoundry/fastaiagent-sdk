@@ -30,7 +30,7 @@ export function useTraceScores(traceId: string | undefined, redact: boolean = fa
 export function useThread(threadId: string | undefined) {
   return useQuery({
     queryKey: ["thread", threadId],
-    queryFn: () => api.get<ThreadDetail>(`/threads/${threadId}`),
+    queryFn: () => api.get<ThreadDetail>(`/threads/${encodeURIComponent(threadId!)}`),
     enabled: !!threadId,
   });
 }

@@ -819,10 +819,23 @@ per-node cost breakdown.
 
 ### Thread view
 
-Agent runs that share the same `thread_id` span attribute group into a
-thread (equivalent to a "session" in Langfuse). Open one from the **Thread**
-column on the Traces list, from the pill on a Trace Detail summary bar, or
-by hitting `/threads/<id>` directly.
+Agent runs that share the same `thread.id` span attribute group into a
+thread (equivalent to a "session" in Langfuse):
+
+```python
+from fastaiagent.trace import trace_context
+
+with trace_context("chat turn") as span:
+    span.set_attribute("thread.id", "user_1")
+    agent.run("Where is my order?")
+```
+
+Open one from the **Thread** column on the Traces list, from the pill on a
+Trace Detail summary bar, or by hitting `/threads/<id>` directly.
+
+The page shows the runs of exactly that id. Before 1.115.0 the page of `user_1`
+also showed `user-1`, an id with a letter outside English or a quote showed no
+runs, and one with a slash did not open.
 
 ![Thread view](screenshots/14-thread.png)
 

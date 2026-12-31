@@ -721,7 +721,14 @@ class TraceStore:
         """The 100 most recent traces with ``query`` in a step's name or attributes.
 
         Finds part of a word, in any language. ``%`` and ``_`` are plain characters.
+        It has no filters yet: any other argument is ignored, with a warning (1.115.0).
         """
+        if filters:
+            warnings.warn(
+                f"search() ignores unknown filters: {sorted(filters)}",
+                UserWarning,
+                stacklevel=2,
+            )
         if not query:
             return self.list_traces(last_hours=None)
         patterns = saved_text_patterns(query)

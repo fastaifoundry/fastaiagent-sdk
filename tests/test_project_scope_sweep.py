@@ -47,7 +47,7 @@ LIMITED: dict[tuple[str, str], tuple[Any, int]] = {
         {"full": True},
         200,
     ),
-    ("GET", "/api/threads/{thread_id}"): (None, 200),
+    ("GET", "/api/threads/{thread_id:path}"): (None, 200),
     ("GET", "/api/replay/{trace_id}"): (None, 200),
     ("GET", "/api/evals"): (None, 200),
     ("GET", "/api/evals/trend"): (None, 200),
@@ -325,7 +325,7 @@ def _call(client: TestClient, method: str, address: str, x: str) -> Any:
         extra = {k: v.replace("X", x) if isinstance(v, str) else v for k, v in extra.items()}
     run = "sim" if "simul" in address else "opt" if "optim" in address else "run"
     name = "agent" if "agents" in address else "chain"
-    url = address.format(
+    url = address.replace(":path}", "}").format(
         trace_id=f"trace-{x}",
         span_id=f"root-{x}",
         attachment_id=f"att-{x}",

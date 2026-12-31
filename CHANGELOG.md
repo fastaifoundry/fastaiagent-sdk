@@ -287,6 +287,15 @@ Your code in the loop is no longer part of the run (see the first item under Fix
     search index: under a second for most files, about 15 seconds per GB. A program on 1.115.0 waits
     for that; one still running an older version loses the steps it saves after 5 seconds.
   - The file grows by about 10%.
+- **The page of a thread or a prompt mixed up similar names.** In the Local UI, the page of thread
+  `user_1` also showed the runs of `user-1` and `userA1`, and upper and lower case were the same. A
+  name with a letter outside English or a quote showed no runs, and a thread id with a slash did not
+  open. Both pages now compare the name exactly, as the Traces list and the prompts list always did.
+  - The search box of the evaluations page takes `_` and `%` as typed: `run_1` also found `run-1`.
+  - `TraceStore.search()` warns when it is given a filter, such as `last_hours`. It has none, and
+    ignored them without a word.
+  - The docs named the wrong attribute for a thread: it is `thread.id`, not `thread_id`. See
+    [Thread view](docs/ui/index.md#thread-view).
 - **A trace's duration was always 0 in Python.** `TraceStore.list_traces()` and `search()` returned
   `duration_ms=0` for every trace, so a script looking for slow runs found none. It is now the number
   the Local UI shows, for older traces too.

@@ -151,6 +151,9 @@ letters outside English, and `_` and `%` match only themselves: `TX_7781` used t
 find `TX-7781` too. The Local UI's search box
 [works by whole words](../ui/trace-filters.md#full-text-search).
 
+`search()` has no filters, such as `last_hours`: it ignores one, and since 1.115.0
+warns about it, as `list_traces()` does for a filter it does not know.
+
 ### Tailing spans as they land
 
 `list_traces()` and `get_trace()` are both trace-shaped: to watch spans arrive

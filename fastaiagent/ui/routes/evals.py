@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
+from fastaiagent._internal.storage import saved_text_patterns
 from fastaiagent.ui.deps import get_context, project_filter, require_session
 
 logger = logging.getLogger(__name__)
@@ -228,8 +229,13 @@ def list_runs(
                 clauses.append(f"NOT {cond}" if negate else cond)
                 params.extend(kinds)
         if q:
-            clauses.append("(run_name LIKE ? OR dataset_name LIKE ? OR agent_name LIKE ?)")
-            params.extend([f"%{q}%"] * 3)
+            clauses.append(
+                "(run_name LIKE ? ESCAPE '\\' OR dataset_name LIKE ? ESCAPE '\\'"
+                " OR agent_name LIKE ? ESCAPE '\\')"
+            )
+            # The first pattern is the text itself, with ``_`` and ``%`` as plain
+            # characters; the others are for JSON columns.
+            params.extend([saved_text_patterns(q)[0]] * 3)
         if gate:
             outcome_sql = (
                 "CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.gate_outcome') END"

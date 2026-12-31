@@ -22,6 +22,7 @@ from fastaiagent.trace.top_steps import (
     start_missing,
     top_steps,
 )
+from fastaiagent.ui.attrs import attr_equals_sql
 from fastaiagent.ui.deps import (
     get_context,
     project_filter,
@@ -272,6 +273,9 @@ def _attr_variants(key: str) -> tuple[str, ...]:
     return (f"fastaiagent.{key}", key, f"fastai.{key}")
 
 
+_THREAD_KEYS = _attr_variants("thread.id") + _attr_variants("agent.thread_id")
+
+
 def _spans_by_trace(
     db: Any, trace_ids: list[str], pid_clause: str, pid_params: tuple[Any, ...]
 ) -> dict[str, list[dict[str, Any]]]:
@@ -451,9 +455,8 @@ def list_traces(
             clauses.append(_any_span_attr_equals(keys))
             params.extend([agent] * len(keys))
         if thread_id:
-            keys = _attr_variants("thread.id") + _attr_variants("agent.thread_id")
-            clauses.append(_any_span_attr_equals(keys))
-            params.extend([thread_id] * len(keys))
+            clauses.append(_any_span_attr_equals(_THREAD_KEYS))
+            params.extend([thread_id] * len(_THREAD_KEYS))
 
         # Search path. Prefer FTS5 (v6+) — it's an index lookup, scales
         # to millions of spans. Fall back to LIKE on the JSON blob for
@@ -992,7 +995,7 @@ def get_trace_scores(
         db.close()
 
 
-@router.get("/threads/{thread_id}")
+@router.get("/threads/{thread_id:path}")
 def get_thread(
     request: Request,
     thread_id: str,
@@ -1003,21 +1006,13 @@ def get_thread(
     db = ctx.db()
     pid_clause, pid_params = project_filter(ctx)
     try:
-        # Accept every prefix variant so traces from older SDK releases still
-        # surface here. Three LIKEs rather than one regex — SQLite LIKE is
-        # cheap on the small tables this tool targets.
+        # Every prefix variant, so traces from older SDK releases still surface
+        # here, compared exactly, as the Traces list's thread filter does. The
+        # ``_`` in the pattern also fits the dot of ``thread.id``.
+        same_thread = attr_equals_sql(_THREAD_KEYS, like='%thread_id"%')
         trace_rows = db.fetchall(
-            f"""SELECT DISTINCT trace_id
-               FROM spans
-               WHERE (attributes LIKE ?
-                  OR attributes LIKE ?
-                  OR attributes LIKE ?) {pid_clause}""",
-            (
-                f'%"fastaiagent.thread.id": "{thread_id}"%',
-                f'%"thread.id": "{thread_id}"%',
-                f'%"agent.thread_id": "{thread_id}"%',
-                *pid_params,
-            ),
+            f"SELECT DISTINCT trace_id FROM spans WHERE {same_thread} {pid_clause}",
+            (thread_id, *pid_params),
         )
         out: list[dict[str, Any]] = []
         for row in trace_rows:

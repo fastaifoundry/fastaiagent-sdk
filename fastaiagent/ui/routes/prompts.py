@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from fastaiagent._internal.errors import FragmentNotFoundError, PromptNotFoundError
 from fastaiagent.prompt.registry import PromptRegistry
+from fastaiagent.ui.attrs import attr_equals_sql
 from fastaiagent.ui.deps import get_context, project_filter, require_session
 
 router = APIRouter(prefix="/api/prompts", tags=["prompts"])
@@ -418,25 +419,19 @@ def lineage(
     pid_clause, pid_params = project_filter(ctx)
     pid_clause_spans, _ = project_filter(ctx, alias="spans")
     try:
-        likes = (
-            f'%"fastaiagent.prompt.name": "{slug}"%',
-            f'%"prompt.name": "{slug}"%',
-            f'%"fastai.prompt.name": "{slug}"%',
+        # Compared exactly, as the prompts list counts them (see above).
+        same_prompt = attr_equals_sql(
+            _PROMPT_NAME_KEYS, like='%prompt.name"%', column="spans.attributes"
         )
         trace_rows = db.fetchall(
-            f"""SELECT DISTINCT trace_id FROM spans
-               WHERE (attributes LIKE ?
-                  OR attributes LIKE ?
-                  OR attributes LIKE ?) {pid_clause}""",
-            (*likes, *pid_params),
+            f"SELECT DISTINCT trace_id FROM spans WHERE {same_prompt} {pid_clause}",
+            (slug, *pid_params),
         )
         eval_rows = db.fetchall(
             f"""SELECT DISTINCT run_id FROM eval_cases
                JOIN spans ON eval_cases.trace_id = spans.trace_id
-               WHERE (spans.attributes LIKE ?
-                  OR spans.attributes LIKE ?
-                  OR spans.attributes LIKE ?) {pid_clause_spans}""",
-            (*likes, *pid_params),
+               WHERE {same_prompt} {pid_clause_spans}""",
+            (slug, *pid_params),
         )
         return {
             "trace_ids": [r["trace_id"] for r in trace_rows],
