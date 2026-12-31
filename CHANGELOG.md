@@ -192,6 +192,11 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - Checkpoints that an older version left behind go out with the next connected program that uses the
     same checkpoint database. `export_checkpoints=False` still sends none. See
     [Connected checkpoints](docs/durability/connected-checkpoints.md#local-first-non-blocking-one-deliberate-loss).
+- **A program that stays up ran out of open files.** Read this one if your server runs each agent on a
+  new thread, or is connected to a plane and uses checkpoints. Each thread's database connection stayed
+  open after the thread had ended, about two more open files for each. With 256 allowed, a common
+  default on macOS, every run from the 63rd on failed with "unable to open database file" and left no
+  trace. These connections are now closed.
 - **One bad span stopped every later trace from reaching the plane.** The exporter sends the oldest
   waiting spans as one batch, and a batch that failed stayed at the front of the queue for up to 7
   days, across restarts. Three things caused it: a backlog over the plane's request size limit after

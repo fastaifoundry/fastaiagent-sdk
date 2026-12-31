@@ -143,7 +143,8 @@ class SQLiteHelper:
         # already serializes writers correctly, and a small write lock
         # keeps SQLITE_BUSY churn down under contention.
         self._tls = threading.local()
-        self._connections: list[sqlite3.Connection] = []
+        # Each with the thread and the process that opened it.
+        self._connections: list[tuple[threading.Thread, int, sqlite3.Connection]] = []
         self._connections_lock = threading.Lock()
         # Reentrant: ``exclusive()`` holds this for a whole read-modify-write
         # sequence while the statements inside it still go through ``execute()``.
@@ -203,9 +204,7 @@ class SQLiteHelper:
             conn = sqlite3.connect(self._memory_uri, uri=True, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout=5000")
-            with self._connections_lock:
-                self._connections.append(conn)
-            self._tls.conn = conn
+            self._keep(conn)
             return conn
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
@@ -231,10 +230,28 @@ class SQLiteHelper:
         # the space free, so a purged prompt or a scrubbed key could still be
         # read in the file. Per connection, and any SQLite reads the result.
         conn.execute("PRAGMA secure_delete=ON")
-        with self._connections_lock:
-            self._connections.append(conn)
-        self._tls.conn = conn
+        self._keep(conn)
         return conn
+
+    def _keep(self, conn: sqlite3.Connection) -> None:
+        """Keep ``conn`` for this thread, and close those whose thread has ended (1.115.0).
+
+        They stayed open until :meth:`close`. Checkpoints go to the plane on a new thread
+        each, and a web server may run each agent on one, so a program that stays up ran out
+        of open files. A forked child leaves its parent's connections alone: the parent may
+        have been using one at that moment, and closing the copy would then never return.
+        """
+        pid = os.getpid()
+        with self._connections_lock:
+            ended = [c for c in self._connections if c[1] == pid and not c[0].is_alive()]
+            self._connections = [c for c in self._connections if c not in ended]
+            self._connections.append((threading.current_thread(), pid, conn))
+        self._tls.conn = conn
+        for _, _, old in ended:
+            try:
+                old.close()
+            except sqlite3.Error:
+                logger.debug("Could not close an ended thread's connection", exc_info=True)
 
     @contextmanager
     def _statement(self) -> Iterator[None]:
@@ -426,7 +443,7 @@ class SQLiteHelper:
             return
 
         with self._connections_lock:
-            for conn in self._connections:
+            for _, _, conn in self._connections:
                 try:
                     conn.close()
                 except sqlite3.Error:
