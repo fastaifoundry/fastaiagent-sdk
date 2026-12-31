@@ -129,9 +129,9 @@ completion count, so they are priced at the output rate.
 
 | | What it was | Since 1.91.0 |
 |---|---|---|
-| OpenAI cache hit (automatic) | full input rate | the cached rate: 1/10 of input, 1/20 on GPT-6.1 Sol |
+| OpenAI cache hit (automatic) | full input rate | the cached rate: 1/10 of input, 1/20 on GPT-6.1, 6.2 and 6.3 |
 | GPT-5.6+ / GPT-6 cache write | full input rate | 1.25× input |
-| Claude cache (with `LLMClient(cache=True)`) | not possible | reads 0.1× (0.05× Opus/Sonnet 5.5, 0.025× Fable/Mythos 5.1), writes 1.25× (2× for one hour) |
+| Claude cache (with `LLMClient(cache=True)`) | not possible | reads 0.1× (0.05× Opus/Sonnet 5.5 and 5.6, 0.025× Fable/Mythos 5.1 and 5.2), writes 1.25× (2× for one hour) |
 
 See [Reasoning and prompt caching](../llm/reasoning-and-caching.md).
 
@@ -158,8 +158,12 @@ The built-in table is public list price from each provider's pricing page, keyed
 by model-id prefix (longest prefix wins), in `fastaiagent/_internal/pricing.py`.
 A row covers its model's dated and suffixed ids (`gpt-5` prices
 `gpt-5-2025-08-07`), **never a later version**: before 1.91.0 the `gpt-5` row
-priced `gpt-5.5` at a quarter of its price. A model the table does not know
-is unpriced (shown as "—"), not priced at a neighbour's rate. Price changes a
+priced `gpt-5.5` at a quarter of its price, and before 1.115.0 the
+`claude-opus-5` row priced `claude-opus-5-6` too high. A model the table does not
+know is unpriced (shown as "—"), not priced at a neighbour's rate. A run with
+`max_cost_usd` stops on such a model, so if you use a model newer than your SDK
+version, set its rate as shown below. Models that OpenAI bills per minute
+(`gpt-live-*`) are unpriced too. Price changes a
 provider has already announced are dated there too, and a call is priced at the
 rate in force on the day it is made. `gemini-4-argon` doubles on 2026-12-01 and
 `gemini-3.6-flash` / `gemini-3.8-flash` on 2027-01-01, with no SDK release

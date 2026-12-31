@@ -23,15 +23,18 @@ pytestmark = pytest.mark.e2e
 
 MINI = ("openai", "gpt-5.4-mini")
 HAIKU = ("anthropic", "claude-haiku-5-5")
-#: Not in the price list. If this one gets a price, use another model without one.
+#: Every chat model of OpenAI and Claude has a price since 1.115.0, so the ``db`` fixture takes this
+#: one's out of the table: a model newer than the SDK.
 NO_PRICE = ("openai", "gpt-6.1-terra")
 
 
 @pytest.fixture
-def db(project_local_db: Path) -> Iterator[Path]:
+def db(project_local_db: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     require_env()
     import fastaiagent as fa
+    from fastaiagent._internal import pricing
 
+    monkeypatch.delitem(pricing._PRICING, NO_PRICE[1])
     fa.disconnect()
     yield project_local_db
     fa.disconnect()
@@ -87,7 +90,7 @@ def test_a_priced_run_exports_its_exact_cost(
 
 def test_a_model_with_no_price_is_not_free(db: Path, tmp_path: Path) -> None:
     run = _agent(NO_PRICE).run("Say hello")
-    assert (run.cost, run.cost_known) == (0.0, False), f"{NO_PRICE[1]} has a price: use another"
+    assert (run.cost, run.cost_known) == (0.0, False)
     row, page, export = _costs(db, tmp_path)
     assert (export["trace"]["total_cost"], export["trace"]["cost_known"]) == (0.0, False)
     for shown in (row, page):

@@ -302,6 +302,16 @@ Your code in the loop is no longer part of the run (see the first item under Fix
     the Eval pages do; those now also mark a call without token counts. `GET /api/traces` and
     `GET /api/traces/{id}` gain the same `cost_known`.
   - The export keeps eight decimals of a cost, not six: a call of $0.0000045 was written as $0.000005.
+- **The newest models had a wrong price, or none.** Read this one if you use `max_cost_usd` or
+  `cost_limit`. A run on Claude Opus 5.6 or Fable 5.2 was reported about 30% too expensive, and Sonnet
+  5.6 a little: they were priced as the model before them. GPT-5.6 Sol was about 27% too cheap, because
+  an offer has ended. GPT-6.3 Astra, GPT-6.2 Astra and Sol, GPT-6.1 Terra and `chat-latest` had no
+  price, so a run with a cost limit stopped on them. All now have the prices on OpenAI's and Anthropic's
+  pages of 2026-12-31, cached and long prompts included. Costs already recorded do not change, and rates
+  you set yourself still win.
+  - **A Claude model newer than your SDK version is now "not known"**, as an OpenAI one already was,
+    instead of priced as the one before it. A run with `max_cost_usd` stops on it until you set its rate.
+    See [Updating prices](docs/ui/cost-tracking.md#updating-prices).
 - **Calls made with the OpenAI or Anthropic SDK itself showed wrong tokens and cost.** Read this one if
   you use `fastaiagent.integrations`. The cached part of a prompt was ignored: a Claude call of 13,557
   tokens was traced as 10, and a cached gpt-5.4-mini call was shown at eight times its cost. No cost was

@@ -131,12 +131,12 @@ shorter than the model's minimum is simply not cached. On Claude the minimum is
 1,024.
 
 **Cost.** Cached and written tokens are priced at their own rates. The provider
-pricing pages, read 2026-10-18, give:
+pricing pages, read 2026-12-31, give:
 
 | Provider | Cache read | Cache write |
 |---|---|---|
-| OpenAI | 1/10 of input (1/20 on GPT-6.1 Sol) | 1.25× input from GPT-5.6; no charge before |
-| Anthropic | 0.1× input (0.05× Opus/Sonnet 5.5, 0.025× Fable/Mythos 5.1) | 1.25× input, 2× for one hour |
+| OpenAI | 1/10 of input (1/20 on GPT-6.1, 6.2 and 6.3) | 1.25× input from GPT-5.6; no charge before |
+| Anthropic | 0.1× input (0.05× Opus/Sonnet 5.5 and 5.6, 0.025× Fable/Mythos 5.1 and 5.2) | 1.25× input, 2× for one hour |
 
 A second identical prompt costs less than the first, and `AgentResult.cost`, the
 `cost_limit` guardrail and the cost pages all see the difference. See
