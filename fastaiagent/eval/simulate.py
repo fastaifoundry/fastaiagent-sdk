@@ -649,7 +649,7 @@ async def _run_scenario(
     """Drive one scenario end-to-end and judge the transcript."""
     from fastaiagent.trace import trace_context
     from fastaiagent.trace.provenance import provenance_scope
-    from fastaiagent.trace.span import set_fastaiagent_attributes
+    from fastaiagent.trace.span import set_fastaiagent_attributes, trace_id_of
 
     run_agent = _make_agent_runner(agent)
 
@@ -740,8 +740,7 @@ async def _run_scenario(
                 passed = False
                 error = f"judge could not run on {len(errored)} criteria: " + "; ".join(errored)
 
-        ctx = span.get_span_context()
-        root_trace_id = format(ctx.trace_id, "032x")
+        root_trace_id = trace_id_of(span)
         set_fastaiagent_attributes(span, **{"simulation.passed": passed})
 
     return SimulationResult(

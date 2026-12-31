@@ -332,6 +332,13 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   also with `FASTAIAGENT_TRACE_PAYLOADS=0`, as those of `run()` always were. Runs already recorded stay
   without them. See
   [Tagging a run with metadata](docs/tracing/index.md#tagging-a-run-with-metadata).
+- **Images and PDFs given to a streamed run were not saved with its trace.** The trace page of a
+  `stream()` or `astream()` run, of an `Agent` or a `Swarm`, showed no picture of the file. They are now
+  saved as `run()` saves them. Runs already recorded stay without them.
+- **With tracing off, some results had a fake trace id.** With `FASTAIAGENT_TRACE_ENABLED=0`,
+  `agent.stream()`, a simulation and a runner tool job gave 32 zeros as `trace_id` instead of `None`,
+  and a gated evaluation over `agent.stream()` sent the zeros to the control plane. They now give
+  `None`, as `run()` does. Ids already saved are not changed, and nothing changes with tracing on.
 - **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
   the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
   span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the

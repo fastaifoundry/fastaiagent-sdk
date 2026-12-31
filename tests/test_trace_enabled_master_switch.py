@@ -122,9 +122,8 @@ async def test_switch_off_exports_nothing(fresh_tracing, monkeypatch):
 async def test_a_none_trace_id_degrades_gracefully(fresh_tracing, monkeypatch):
     """Anything reading ``result.trace_id`` must not raise with tracing off.
 
-    A non-recording span has an all-zero, invalid span context, so the id is
-    either ``None`` or the 32-zero string depending on the caller. Either is
-    fine; raising is not.
+    A non-recording span has an all-zero, invalid span context, so there is no
+    id: ``None`` on every path since 1.115.0 (``test_tracing_off_trace_id.py``).
     """
     monkeypatch.setenv("FASTAIAGENT_TRACE_ENABLED", "off")
     reset_config()
@@ -132,7 +131,7 @@ async def test_a_none_trace_id_degrades_gracefully(fresh_tracing, monkeypatch):
 
     result = await _run_agent()
     trace_id = result.trace_id
-    assert trace_id is None or (isinstance(trace_id, str) and set(trace_id) <= set("0"))
+    assert trace_id is None
     # The shapes downstream code actually uses.
     assert json.dumps({"trace_id": trace_id})
     assert f"{trace_id}"

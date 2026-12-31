@@ -2019,7 +2019,7 @@ class Agent:
         from contextlib import nullcontext
 
         from fastaiagent.agent._stream_scope import StreamScope, open_root_span
-        from fastaiagent.trace.span import set_metadata_attributes
+        from fastaiagent.trace.span import set_metadata_attributes, trace_id_of
 
         exec_id = execution_id or str(uuid.uuid4())
 
@@ -2061,7 +2061,7 @@ class Agent:
                 pass
             self._stamp_agent_id(span)
             if span is not None and outcome is not None:
-                outcome["trace_id"] = format(span.get_span_context().trace_id, "032x")
+                outcome["trace_id"] = trace_id_of(span)
             if outcome is not None:
                 outcome["execution_id"] = exec_id
             from fastaiagent.prompt.provenance import (

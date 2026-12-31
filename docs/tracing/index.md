@@ -584,7 +584,9 @@ export FASTAIAGENT_TRACE_ENABLED=false   # 0 / no / off all work too
 This is the **master switch**: the SDK hands out OpenTelemetry's no-op tracer,
 so no span is built, nothing is written to `local.db`, no attachment bytes are
 stored, and there is nothing to export. The Local UI and Replay go with it —
-there is no trace to read. `result.trace_id` is `None` rather than raising.
+there is no trace to read. `result.trace_id` is `None` rather than raising. Before
+1.115.0 `agent.stream()`, a simulation and a runner tool job gave 32 zeros instead,
+which looked like an id but belonged to no trace.
 
 !!! warning "This started working in 1.67.0"
     The variable was parsed and documented from the beginning but read by
