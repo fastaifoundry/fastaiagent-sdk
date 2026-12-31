@@ -61,6 +61,7 @@
     --color-fa-success: var(--fa-success);
     --color-fa-warning: var(--fa-warning);
     --color-fa-info: var(--fa-info);
+    --color-fa-violet: var(--fa-violet);
     --color-fa-surface: var(--fa-surface-elevated);
     --color-fa-grid: var(--fa-grid-line);
 
@@ -140,6 +141,7 @@
     --fa-success: #177245;
     --fa-warning: #a35a06;
     --fa-info: #2563eb;
+    --fa-violet: #9333ea;
     --destructive: #c22f35;
     --destructive-foreground: #ffffff;
 
@@ -206,6 +208,7 @@
     --fa-success: #4ade80;
     --fa-warning: #fbbf24;
     --fa-info: #60a5fa;
+    --fa-violet: #c084fc;
     --destructive: #dc3d43;
     --destructive-foreground: #ffffff;
 
@@ -281,6 +284,7 @@ html.skin-classic {
     --fa-success: hsl(150 70% 35%);
     --fa-warning: hsl(38 90% 45%);
     --fa-info: hsl(210 85% 50%);
+    --fa-violet: var(--accent);
     --destructive: hsl(0 75% 50%);
     --destructive-foreground: hsl(0 0% 100%);
 
@@ -348,6 +352,7 @@ html.skin-classic.dark {
     --fa-success: hsl(150 70% 45%);
     --fa-warning: hsl(38 95% 55%);
     --fa-info: hsl(210 90% 60%);
+    --fa-violet: var(--accent);
     --destructive: hsl(0 75% 55%);
     --destructive-foreground: hsl(0 0% 100%);
 

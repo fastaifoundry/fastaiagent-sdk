@@ -27,7 +27,10 @@ fraction of a cent on either provider's free tier.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -163,34 +166,36 @@ def test_groq_structured_output_beside_a_tool(method: str) -> None:
 
 
 @needs_groq
-def test_groq_trace_span_records_provider() -> None:
-    """The OTel span emitted by acomplete carries gen_ai.system='groq'."""
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
-        InMemorySpanExporter,
-    )
+def test_groq_trace_span_records_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored span of a Groq call names Groq, its model and its tokens.
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    # Don't replace the global provider if one is already set — wrap our
-    # span explicitly via the existing get_tracer() path by setting it
-    # before the call. Skip if a provider is already installed.
-    current = trace.get_tracer_provider()
-    if not isinstance(current, type(trace.NoOpTracerProvider())):
-        pytest.skip("Tracer provider already installed; can't assert spans cleanly")
-    trace.set_tracer_provider(provider)
+    Until 1.115.0 this always skipped: it looked for OTel's no-op provider, which
+    is never the global one, so it never checked a span.
+    """
+    from fastaiagent._internal.config import reset_config
+    from fastaiagent.trace import otel
 
-    client = LLMClient(provider="groq", model=GROQ_MODEL)
-    client.complete([UserMessage("ok")])
+    db_path = tmp_path / "local.db"
+    monkeypatch.setenv("FASTAIAGENT_LOCAL_DB", str(db_path))
+    monkeypatch.delenv("FASTAIAGENT_TRACE_DB_PATH", raising=False)
+    reset_config()
+    otel.reset()
+    try:
+        answer = LLMClient(provider="groq", model=GROQ_MODEL).complete([UserMessage("ok")])
+        with sqlite3.connect(db_path) as db:
+            spans = dict(db.execute("SELECT name, attributes FROM spans").fetchall())
+    finally:
+        reset_config()
+        otel.reset()
 
-    spans = exporter.get_finished_spans()
-    matched = [s for s in spans if s.name.startswith("llm.groq.")]
-    assert matched, f"no groq llm span found; got: {[s.name for s in spans]}"
-    attrs = matched[0].attributes or {}
-    assert attrs.get("gen_ai.system") == "groq"
+    assert list(spans) == [f"llm.groq.{GROQ_MODEL}"]
+    attrs = json.loads(spans[f"llm.groq.{GROQ_MODEL}"])
+    assert attrs["gen_ai.system"] == "groq"
+    assert attrs["gen_ai.request.model"] == GROQ_MODEL
+    assert attrs["gen_ai.usage.input_tokens"] == answer.usage["prompt_tokens"] > 0
+    assert attrs["gen_ai.usage.output_tokens"] == answer.usage["completion_tokens"] > 0
 
 
 # ---------------------------------------------------------------------------

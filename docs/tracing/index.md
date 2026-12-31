@@ -45,6 +45,20 @@ with trace_context("my-operation") as span:
     result = do_work()
 ```
 
+You can also give the attributes when you open the span. A list or a dict is saved as JSON text:
+
+```python
+with trace_context("checkout", tags=["vip", "eu"], cart={"items": 3}) as span:
+    ...  # tags is saved as ["vip", "eu"], cart as {"items": 3}
+```
+
+Before 1.115.0 a list was saved as Python text (`['vip', 'eu']`) and a dict was not saved. Traces from
+before keep the old text. When you are connected, these attributes go to the platform too, also with
+`FASTAIAGENT_TRACE_PAYLOADS=0`: that setting holds back the SDK's own content attributes, not names you
+choose. Do not put private data in them.
+
+`span.set_attribute()` is OpenTelemetry's own: it keeps a list as a list and does not take a dict.
+
 ### Nested Spans
 
 Spans nest automatically — inner spans become children of the outer span:
@@ -400,12 +414,12 @@ with trace_context("deep_research.session") as span:
     # ...
 ```
 
-Filter via SQL:
+Filter via SQL. An attribute name has dots in it, so it needs double quotes in the path:
 
 ```sql
-SELECT trace_id, json_extract(attributes, '$.fastaiagent.research.topic')
+SELECT trace_id, json_extract(attributes, '$."fastaiagent.research.topic"')
 FROM spans
-WHERE json_extract(attributes, '$.fastaiagent.template.kind') = 'deep-research';
+WHERE json_extract(attributes, '$."fastaiagent.template.kind"') = 'deep-research';
 ```
 
 Convention: the kind matches the template's directory under `examples/`. Any new template (`customer-support`, `meeting-notes`, …) can adopt the same marker for free.

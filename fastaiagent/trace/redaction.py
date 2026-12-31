@@ -4,10 +4,10 @@ Two redaction modes:
 
 * **Capture-time** (``mode="capture"`` or ``mode="both"``): regex
   patterns are applied to sensitive attribute keys *before* the JSON
-  blob is written to SQLite. Downstream OTel exporters added via
-  :func:`fastaiagent.trace.otel.add_exporter` also receive redacted
-  attributes, since redaction happens in the same processor before
-  the batch span exporter sees the span.
+  blob is written to SQLite. The control plane and OTel exporters added
+  via :func:`fastaiagent.trace.otel.add_exporter` also receive redacted
+  attributes: each span passes :func:`apply_export_policy` on its way
+  out.
 * **Read-time** (``mode="read"`` or ``mode="both"``): the UI trace
   endpoints apply redaction on the way out when the caller passes
   ``?redact=true``. Useful for operator screen-shares without

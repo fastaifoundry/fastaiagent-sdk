@@ -379,6 +379,18 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - The docs said to call `enable_otel_capture()` again when another library sets up its tracing later.
     That does not work, because OpenTelemetry never replaces the active provider. Set up the other
     library first. See [Call order](docs/tracing/third-party-otel.md#call-order).
+- **A list or a dict you give a step is saved as JSON.** Read this one if a script of yours reads these
+  values. `trace_context("checkout", tags=["vip"])` saved the list as Python text, `['vip']`, which no
+  JSON tool reads; it is now `["vip"]`. A dict was not saved at all, only a warning was logged. It is
+  now saved, and sent to a connected control plane as your other values always were, also with
+  `FASTAIAGENT_TRACE_PAYLOADS=0`: do not put private data in it. Steps already recorded keep their text.
+  See [Manual tracing](docs/tracing/index.md#manual-tracing-with-context-manager).
+- **The CHAIN badge and an agent's MCP label were almost invisible** in the Local UI's New look. They
+  are now violet, as in Classic, which is unchanged.
+- **The docs' SQL query for a template's traces found nothing.** The attribute names in it needed quotes.
+  See [Marking template traces](docs/tracing/index.md#marking-template-traces).
+- **The docs said a span recorded offline is marked `synced=1`.** Since 1.97.0 it is `synced=2`: kept
+  here and never sent.
 - **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
   the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
   span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the

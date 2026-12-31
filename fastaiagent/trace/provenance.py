@@ -16,8 +16,8 @@ One mechanism stamps the origin:
   covers every span the SDK writes, through ``run_sync`` and asyncio tasks
   alike (the scope is a ContextVar).
 * A source in :data:`LOCAL_ONLY_SOURCES` also stamps
-  ``fastaiagent.export.local_only``. Such rows are written already marked as
-  sent (``synced=1``), so neither this SDK nor an older one sharing the store
+  ``fastaiagent.export.local_only``. Such rows are written as kept
+  (``synced=2``), so neither this SDK nor an older one sharing the store
   ever exports them, and ``add_exporter`` sinks drop them too. Opt back in with
   ``connect(export_experiments=True)``, ``FASTAIAGENT_EXPORT_EXPERIMENTS=1`` or
   a scope's ``export=True``.

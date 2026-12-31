@@ -32,7 +32,7 @@ const META: Record<
   chain: {
     label: "chain",
     icon: GitBranch,
-    chip: "bg-accent/10 text-accent",
+    chip: "bg-fa-violet/10 text-fa-violet",
   },
   swarm: {
     label: "swarm",

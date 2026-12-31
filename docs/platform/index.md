@@ -316,7 +316,7 @@ outage never loses spans:
 1. Every span is written to local SQLite first (the durable source of truth).
    While trace export is on, it is marked un-acked (`synced=0`). A span recorded
    while not connected, or under `connect(export_traces=False)`, is written as
-   handled (`synced=1`): it stays local and a later `connect()` never sends it.
+   kept (`synced=2`): it stays local and a later `connect()` never sends it.
 2. The exporter drains un-acked spans and POSTs them to
    `/public/v1/traces/ingest`. Transient failures (connection errors, timeouts,
    HTTP 5xx) are **retried** with bounded exponential backoff (~3 attempts). A

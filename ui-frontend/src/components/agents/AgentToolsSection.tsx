@@ -43,7 +43,7 @@ const ORIGIN_META: Record<
   mcp: {
     label: "mcp",
     icon: Network,
-    classes: "bg-accent/10 text-accent",
+    classes: "bg-fa-violet/10 text-fa-violet",
   },
   rest: {
     label: "rest",
