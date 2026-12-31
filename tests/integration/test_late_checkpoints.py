@@ -269,7 +269,7 @@ def test_disconnect_does_not_ask_a_plane_again_that_just_did_not_take_it(
     code: int, plane: _SlowPlane, tmp_path: Path
 ) -> None:
     store = SQLiteCheckpointer(db_path=str(tmp_path / "ckpt.db"))
-    plane.down, plane.delay = code, 0.1
+    plane.down, plane.delay = code, 1.0  # still asking when disconnect() comes
     store.put(Checkpoint(checkpoint_id="a", execution_id="r", chain_name="c", node_id="n"))
     _until(lambda: bool(plane.posts) or platform_replica._lock_for(store).locked())
     fa.disconnect()

@@ -131,7 +131,7 @@ def test_a_span_that_ends_while_connect_runs_is_not_lost(
 ) -> None:
     """A busy server that changes its key: runs go on while the key is checked."""
     _connect(capture_server, key="old")
-    capture_server.delay = 0.1
+    capture_server.delay = 1.0  # time for more than five spans on a slow machine
     done, names = threading.Event(), []
 
     def work() -> None:

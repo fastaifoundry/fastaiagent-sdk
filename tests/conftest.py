@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import threading
 import time
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -157,6 +159,19 @@ class CaptureServer:
             self._server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5)
+
+
+@pytest.fixture(autouse=True)
+def _close_forgotten_databases() -> Iterator[None]:
+    """The suite ran out of open files on macOS. Each test has its own ``local.db``: the
+    guardrail event writer keeps one open per path, and Python closes a SQLite connection
+    that nobody closed only when its garbage collector runs."""
+    yield
+    if os.path.isdir("/dev/fd") and len(os.listdir("/dev/fd")) > 128:
+        from fastaiagent.ui import events
+
+        events._reset_writers()
+        gc.collect()
 
 
 @pytest.fixture(autouse=True)
