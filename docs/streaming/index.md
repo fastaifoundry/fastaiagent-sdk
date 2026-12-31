@@ -205,7 +205,9 @@ answer and `stream()` disagreed with `run()`.
     ignored it: streamed spans were emitted as orphan roots and all four fields
     came back empty. Pass `trace=False` to stream inside a workflow that already
     owns the root span. `Swarm.stream()` and `Supervisor.stream()` open their own
-    `swarm.*` / `supervisor.*` roots the same way.
+    `swarm.*` / `supervisor.*` roots the same way. `metadata={...}` puts your own
+    labels on the run, as in `run()` (saved since 1.115.0, see
+    [Tagging a run with metadata](../tracing/index.md#tagging-a-run-with-metadata)).
 
 !!! warning "A streamed `Swarm` / `Supervisor` now reports tokens and cost too (1.68.0)"
     `Swarm.stream()` and `Supervisor.stream()` assemble their `AgentResult` by

@@ -1983,6 +1983,7 @@ class Agent:
         trace: bool = True,
         execution_id: str | None = None,
         messages: list[Message] | None = None,
+        metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Async streaming execution — yields StreamEvent objects as tokens arrive.
@@ -2007,6 +2008,9 @@ class Agent:
         three come from this span. Pass ``trace=False`` to stream inside a
         workflow that already owns the root span.
 
+        ``metadata`` lands on that span as ``fastaiagent.meta.*``, as in
+        :meth:`arun`. Before 1.115.0 it was accepted and dropped.
+
         Example:
             async for event in agent.astream("Hello"):
                 if isinstance(event, TextDelta):
@@ -2015,6 +2019,7 @@ class Agent:
         from contextlib import nullcontext
 
         from fastaiagent.agent._stream_scope import StreamScope, open_root_span
+        from fastaiagent.trace.span import set_metadata_attributes
 
         exec_id = execution_id or str(uuid.uuid4())
 
@@ -2044,6 +2049,7 @@ class Agent:
                 # Same link ``arun`` stamps: the run's checkpoints and any
                 # resume of it are found by this id.
                 span.set_attribute("agent.execution_id", exec_id)
+                set_metadata_attributes(span, metadata)
             # First-run registration, as ``arun`` does (1.99.0). A streamed run
             # never registered: an agent built after ``connect()`` and only ever
             # streamed had no ``agent_id``, so managed governance never gated it.
@@ -3221,6 +3227,7 @@ class Agent:
         *,
         context: RunContext[Any] | None = None,
         trace: bool = True,
+        metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AgentResult:
         """Synchronous streaming — collects stream into AgentResult.
@@ -3244,7 +3251,9 @@ class Agent:
             so_token = _stream_outcome.set(outcome)
             rcost_token = start_run_cost()
             try:
-                async for event in self.astream(input, context=context, trace=trace, **kwargs):
+                async for event in self.astream(
+                    input, context=context, trace=trace, metadata=metadata, **kwargs
+                ):
                     if isinstance(event, TextDelta):
                         text_parts.append(event.text)
                 latency = int((time.monotonic() - start) * 1000)

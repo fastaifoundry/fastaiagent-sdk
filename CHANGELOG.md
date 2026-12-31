@@ -325,6 +325,13 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   - A Claude stream that you leave early has no saved cost, because Claude sends the reply's token count
     last. The Local UI estimates it from the counts that arrived, and now at the cache's rate.
     See [Integrations](docs/integrations/index.md).
+- **`metadata` given to a streamed run was lost.** `stream()` and `astream()` of an `Agent` and a
+  `Supervisor`, and `Swarm.astream()`, took `metadata={...}` with no error and did not save it, so the
+  labels were not in the trace and a search did not find the run. They are now saved as `run()` saves
+  them. If you are connected to a control plane, the labels of streamed runs are now sent there too,
+  also with `FASTAIAGENT_TRACE_PAYLOADS=0`, as those of `run()` always were. Runs already recorded stay
+  without them. See
+  [Tagging a run with metadata](docs/tracing/index.md#tagging-a-run-with-metadata).
 - **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
   the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
   span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the

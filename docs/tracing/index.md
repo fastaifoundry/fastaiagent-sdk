@@ -704,6 +704,21 @@ agent.run(
 )
 ```
 
+`arun()`, `stream()` and `astream()` take it too. On a `Supervisor` the labels are on
+its lead agent's step (`agent.<name>`), or on the chosen worker's with
+`routing="decisions"`. On a `Swarm`, which takes them in `arun()` and `astream()`, they
+are on the step of each agent that ran.
+
+`FASTAIAGENT_TRACE_PAYLOADS=0` does not hold the labels back, so don't put a prompt, a
+secret or personal data in one. A redaction policy masks a label only if you add its key,
+such as `fastaiagent.meta.customer`, to the policy's `apply_to_keys`.
+
+!!! warning "Before 1.115.0 a streamed run lost its labels"
+    `stream()` and `astream()` accepted `metadata` with no error and did not save it.
+    Runs recorded before the upgrade stay without their labels. If you are connected to
+    a control plane, the labels of streamed runs are now sent there, as those of `run()`
+    always were.
+
 ## Guardrail CHECKS
 
 Each guardrail that runs on a turn emits a child `guardrail.*` span (on **pass and
