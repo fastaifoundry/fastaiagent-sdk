@@ -131,9 +131,9 @@ def _filtered_status(span: Any) -> Any:
 
     ``_rebuild_span`` copies ``status`` by reference, so filtering attributes and
     events still let that text reach a Datadog or Jaeger exporter with
-    ``FASTAIAGENT_TRACE_PAYLOADS=0`` set. The SDK→plane path escapes this by
-    accident of its wire model, which carries ``status`` as a bare code string and
-    discards the description.
+    ``FASTAIAGENT_TRACE_PAYLOADS=0`` set. The SDK→plane path carries ``status`` as a
+    bare code string. The text of a failed step with no recorded exception goes there
+    as the attribute ``otel.status_description`` (1.115.0), under the attribute gate.
 
     The **code** is structural and always survives — an operator with payloads off
     still sees that the span errored, and the guardrail attributes still say which

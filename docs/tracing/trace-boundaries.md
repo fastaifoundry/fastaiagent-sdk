@@ -230,7 +230,7 @@ Not every span in your process is a FastAIAgent span. A LangChain or LlamaIndex 
 
 The rules:
 
-- **`enable_otel_capture()` joins the active provider.** If someone else set a real `TracerProvider`, the SDK attaches its storage processor to it; if nothing is set, it claims the global one. Import order stops mattering.
+- **`enable_otel_capture()` joins the active provider.** If someone else set a real `TracerProvider`, the SDK attaches its storage processor to it; if nothing is set, it claims the global one. A library that brings its own provider has to [come first](third-party-otel.md#call-order).
 - **Normalisation happens at write time, and only fills gaps.** `openinference.span.kind` becomes `fastaiagent.runner.type`, `llm.model_name` becomes `gen_ai.request.model`, `input.value` and `output.value` become the request messages and response content, token counts map to `gen_ai.usage.*`, and the instrumentation scope names the framework. Original keys are kept. A native span, which already has the canonical keys, is not changed.
 - **The master switch wins.** With tracing disabled, `enable_otel_capture()` logs and does nothing, because OTel has no way to detach a processor afterwards.
 

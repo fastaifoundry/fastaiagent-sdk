@@ -10,8 +10,8 @@ conventions render thin in the Local UI.
 
 1. **Ordering** — it adaptively joins whichever tracer provider is already
    global (attaching a :class:`LocalStorageProcessor` to a foreign SDK
-   provider), or claims the global slot if none has, so foreign spans are
-   captured regardless of import order.
+   provider), or claims the global slot if none has. A library that brings its own
+   provider has to be set up first: OpenTelemetry never replaces the global one.
 2. **Display** — it flips on write-time normalization
    (:func:`fastaiagent.trace.storage.set_normalize_enabled`) so foreign keys are
    mapped onto canonical ``gen_ai.*`` keys as spans are stored.
@@ -32,8 +32,9 @@ _enabled = False
 def enable_otel_capture(*, framework: str | None = None) -> None:
     """Capture & richly render spans from any in-process OTel instrumentor.
 
-    Call once at startup — ideally before enabling third-party instrumentors,
-    though the adaptive-attach makes it robust either way. Idempotent.
+    Call once at startup, **after** a library that sets up its own tracer provider
+    (Logfire, for example); called again after it, this does not find its spans. An
+    instrumentor that uses the global provider can come before or after. Idempotent.
 
     ``framework`` optionally overrides the framework badge stamped on root
     spans; when omitted the badge is derived per-span from the instrumentation

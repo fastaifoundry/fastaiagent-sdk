@@ -129,9 +129,13 @@ failure message. Because the egress filter rebuilt only the attributes, that
 text still reached any exporter registered with
 `fastaiagent.trace.add_exporter(...)` — a Datadog or Jaeger backend, say — with
 the gate on. The description is now withheld there too; the status **code**
-always survives, so an errored span still reads as errored. The control-plane
-path was never affected: its wire model carries the status as a bare code and
-discards the description.
+always survives, so an errored span still reads as errored. The control plane
+receives the status as a bare code.
+
+Since 1.115.0 the description of a failed step that recorded no exception is saved
+as the attribute `otel.status_description`, and so it also goes to a connected
+plane. It is treated like the text of an exception: `FASTAIAGENT_TRACE_PAYLOADS=0`
+holds it back, a `RedactionPolicy` masks it, and keys are masked before it is saved.
 
 So a span has **three** content channels, and all three are gated:
 
@@ -338,8 +342,9 @@ in an exporter you added and on the plane. Error text was masked on the way out
 but not in `local.db`, and **Mask secrets** left it readable. The toggle also had
 no effect on the guardrail event page, or on the *Scores* card of the trace page.
 What was already stored or sent stays as it is. A set narrower than the default
-covers only the keys in it (name `exception.message` and `exception.stacktrace`
-to include error text in `local.db`; on the way out it is always masked).
+covers only the keys in it (name `exception.message`, `exception.stacktrace` and
+`otel.status_description` to include error text in `local.db`; on the way out it is
+always masked).
 
 !!! warning "A policy covers traces and guardrail events, not run state"
     Checkpoints and approval events are sent to a connected plane as they were

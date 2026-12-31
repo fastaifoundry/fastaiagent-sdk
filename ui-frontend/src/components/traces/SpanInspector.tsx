@@ -67,6 +67,9 @@ export function SpanInspector({ span }: Props) {
   // header shows what the check did instead (1.89.0).
   const verdict = guardrailSpanVerdict(span);
   const eventId = span.guardrail?.event_id;
+  // Why the step failed, when it recorded no exception (1.115.0): some tracers
+  // write only a status text. An exception's message is in the Events tab.
+  const failure = span.attributes?.["otel.status_description"];
 
   return (
     <div className="flex flex-col rounded-md border bg-card">
@@ -118,6 +121,14 @@ export function SpanInspector({ span }: Props) {
           <TraceStatusBadge status={span.status} />
         )}
       </div>
+      {failure ? (
+        <div
+          data-testid="span-failure-reason"
+          className="max-h-40 overflow-auto whitespace-pre-wrap break-words border-b border-destructive/20 bg-destructive/5 px-4 py-2 text-xs text-destructive"
+        >
+          {String(failure)}
+        </div>
+      ) : null}
       <Tabs defaultValue="input" className="flex-1">
         <TabsList className="mx-4 mt-3">
           <TabsTrigger value="input">Input</TabsTrigger>

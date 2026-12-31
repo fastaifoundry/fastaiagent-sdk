@@ -214,6 +214,24 @@ CREATE TABLE IF NOT EXISTS trace_export_pause (
 """
 
 
+def _reason_only_in_status(span: Any, attrs: dict[str, Any]) -> str | None:
+    """Why ``span`` failed, when nothing else on it says so (1.115.0).
+
+    A span can carry the reason as a recorded exception, as a status text, or both. The
+    status text was not stored, so a step of a tracer that writes only that, as
+    OpenInference's does for the OpenAI Agents SDK, failed without a reason. A guardrail's
+    reason is in ``guardrail_events``. Keys are masked, as in an exception's message.
+    """
+    text = getattr(getattr(span, "status", None), "description", None)
+    if not text or "fastaiagent.guardrail.name" in attrs:
+        return None
+    if any(e.name == "exception" for e in getattr(span, "events", None) or ()):
+        return None
+    from fastaiagent._internal.scrub import known_credential_values, scrub_secrets
+
+    return scrub_secrets(str(text), known_credential_values())
+
+
 class LocalStorageProcessor:
     """OTel SpanProcessor that writes spans to local SQLite."""
 
@@ -368,8 +386,15 @@ class LocalStorageProcessor:
             )
 
         # Apply capture-mode redaction (no-op when no policy is installed).
-        from fastaiagent.trace.redaction import _capture_redact, _capture_redact_events
+        from fastaiagent.trace.redaction import (
+            STATUS_TEXT_ATTR,
+            _capture_redact,
+            _capture_redact_events,
+        )
 
+        reason = _reason_only_in_status(span, attrs)
+        if reason:
+            attrs.setdefault(STATUS_TEXT_ATTR, reason)
         attrs = _capture_redact(attrs)
 
         events = []

@@ -43,6 +43,10 @@ from typing import Any, Literal
 
 RedactionMode = Literal["off", "capture", "read", "both"]
 
+#: Why a step failed, when only its OTel status text says so (1.115.0). The name is
+#: OpenTelemetry's own, for a store that has no field for that text.
+STATUS_TEXT_ATTR = "otel.status_description"
+
 # Span attribute keys whose values may contain sensitive payload content.
 #
 # This is the AUTHORITATIVE payload registry. It drives two things:
@@ -140,6 +144,9 @@ SENSITIVE_ATTR_KEYS: frozenset[str] = frozenset(
         # response, and it egressed with payloads off until 1.90.0. The sibling
         # ``tool.status`` is structural and stays clear.
         "tool.error",
+        # The status text of a failed step. Like an exception message, it can quote
+        # the arguments or an upstream response.
+        STATUS_TEXT_ATTR,
         # Chain payloads — ``Chain.aexecute`` writes JSON-serialized state.
         "chain.input",
         "chain.output",
@@ -507,6 +514,9 @@ def apply_export_policy(attrs: dict[str, Any]) -> dict[str, Any]:
             out.pop(key, None)
     if redacting:
         out = redact_attributes(out, policy)
+        # Error text is masked here whatever ``apply_to_keys`` holds, like an exception's.
+        if policy and STATUS_TEXT_ATTR in out and not policy._covers(STATUS_TEXT_ATTR):
+            out[STATUS_TEXT_ATTR] = _walk_and_redact(out[STATUS_TEXT_ATTR], policy)
     return out
 
 

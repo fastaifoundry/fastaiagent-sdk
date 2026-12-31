@@ -296,6 +296,10 @@ card: type in bold red, message on one line, full traceback hidden
 behind an expandable **Traceback** disclosure (so the page stays
 scannable). A clean happy-path run leaves this tab empty.
 
+Some tracers record no exception and write the reason only as the span's status
+text, OpenInference's for the OpenAI Agents SDK for example. Since 1.115.0 the
+inspector shows that text in red above the tabs.
+
 Custom `span.add_event(name, attributes)` calls — or events from other
 OpenTelemetry auto-instrumentation — render with a generic name row
 plus a collapsible JSON attributes viewer.

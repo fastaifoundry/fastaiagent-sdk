@@ -368,6 +368,17 @@ Your code in the loop is no longer part of the run (see the first item under Fix
   `agent.stream()`, a simulation and a runner tool job gave 32 zeros as `trace_id` instead of `None`,
   and a gated evaluation over `agent.stream()` sent the zeros to the control plane. They now give
   `None`, as `run()` does. Ids already saved are not changed, and nothing changes with tracing on.
+- **A failed step of another framework could have no reason.** Read this one if you trace the OpenAI
+  Agents SDK with `enable_otel_capture()`, or mark your own steps as failed with
+  `set_status(Status(StatusCode.ERROR, "..."))`. Such a step records no exception, only a status text,
+  and that text was not saved: you saw a red step and nothing else. It is now saved with the step as
+  `otel.status_description`, and the Local UI shows it in red on the step. Your own agents' errors
+  always had their reason. Steps already recorded stay without it.
+  - It also goes to a connected control plane, as exception messages do.
+    `FASTAIAGENT_TRACE_PAYLOADS=0` holds it back, a `RedactionPolicy` masks it, and keys are masked.
+  - The docs said to call `enable_otel_capture()` again when another library sets up its tracing later.
+    That does not work, because OpenTelemetry never replaces the active provider. Set up the other
+    library first. See [Call order](docs/tracing/third-party-otel.md#call-order).
 - **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
   the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
   span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the
