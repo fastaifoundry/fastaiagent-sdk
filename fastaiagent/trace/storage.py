@@ -227,6 +227,10 @@ class LocalStorageProcessor:
         # ``trace_db`` are written there. span_id -> path, set at start.
         self._span_sinks: dict[int, str] = {}
         self._sink_dbs: dict[str, SQLiteHelper] = {}
+        # Spans started in a Local UI limited to one project, and that project
+        # (1.115.0). Kept from the start: a stream the reader left ends later,
+        # outside the request.
+        self._span_projects: dict[int, str] = {}
 
     def _on_ending(self, span: Any) -> None:
         """Called when a span is ending (before on_end)."""
@@ -263,6 +267,11 @@ class LocalStorageProcessor:
                 self._span_sinks[span.get_span_context().span_id] = prov.trace_db
             except Exception:  # pragma: no cover — a sink is best-effort routing
                 logger.debug("Could not record the span's trace sink", exc_info=True)
+        from fastaiagent._internal.project import ui_project
+
+        project_id = ui_project()
+        if project_id is not None:
+            self._span_projects[span.get_span_context().span_id] = project_id
 
     def _sink_db(self, path: str) -> SQLiteHelper:
         """The store a scoped span is written to (the default one when equal)."""
@@ -400,8 +409,19 @@ class LocalStorageProcessor:
                 else str(span.status.status_code)
             )
 
-        from fastaiagent._internal.project import safe_get_project_id
+        from fastaiagent._internal.project import note_saved, safe_get_project_id
 
+        # Queued for the plane (``synced=0``) only while trace export is
+        # on. A local-only span (a replay, a Playground call, 1.89.0) or
+        # one recorded offline (1.95.0) is written as kept, so no
+        # exporter, this SDK's or an older one sharing the store, ever
+        # sends it, and ``traces prune`` never deletes it.
+        queued = _exporting_to_plane() and not attrs.get(_LOCAL_ONLY_ATTR)
+        project_id = self._span_projects.pop(ctx.span_id, None)
+        if project_id is None:
+            project_id = safe_get_project_id()
+        elif queued:
+            note_saved("spans", span_id)
         sink = self._span_sinks.pop(ctx.span_id, None)
         db = self._sink_db(sink) if sink else self._get_db()
         db.execute(
@@ -420,15 +440,8 @@ class LocalStorageProcessor:
                 status,
                 json.dumps(attrs, default=str),
                 json.dumps(events, default=str),
-                safe_get_project_id(),
-                # Queued for the plane (``synced=0``) only while trace export is
-                # on. A local-only span (a replay, a Playground call, 1.89.0) or
-                # one recorded offline (1.95.0) is written as kept, so no
-                # exporter, this SDK's or an older one sharing the store, ever
-                # sends it, and ``traces prune`` never deletes it.
-                SYNC_QUEUED
-                if _exporting_to_plane() and not attrs.get(_LOCAL_ONLY_ATTR)
-                else SYNC_KEPT,
+                project_id,
+                SYNC_QUEUED if queued else SYNC_KEPT,
             ),
         )
 
@@ -443,6 +456,7 @@ class LocalStorageProcessor:
                 logger.debug("Could not close a trace sink", exc_info=True)
         self._sink_dbs.clear()
         self._span_sinks.clear()
+        self._span_projects.clear()
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         return True
@@ -761,13 +775,16 @@ class TraceStore:
 
         Scoped to ``project_id`` when given — rows are stamped with the *local*
         project id (``safe_get_project_id``), not the platform UUID. Oldest-first
-        so a backlog drains in production order.
+        so a backlog drains in production order. What a project-limited Local UI in
+        this process saved for its project is included (``project.note_saved``).
         """
+        from fastaiagent._internal.project import own_records_sql
+
         if project_id is not None:
+            own, params = own_records_sql("spans", "span_id", project_id)
             rows = self._db.fetchall(
-                "SELECT * FROM spans WHERE synced = 0 AND project_id = ? "
-                "ORDER BY start_time LIMIT ?",
-                (project_id, limit),
+                f"SELECT * FROM spans WHERE synced = 0 AND {own} ORDER BY start_time LIMIT ?",
+                (*params, limit),
             )
         else:
             rows = self._db.fetchall(
@@ -778,10 +795,15 @@ class TraceStore:
 
     def unsynced_ids(self, limit: int, project_id: str | None = None) -> set[str]:
         """The ids of the spans :meth:`fetch_unsynced` would return, without their content."""
+        from fastaiagent._internal.project import own_records_sql
+
+        own: str = "1"
+        params: tuple[Any, ...] = ()
+        if project_id is not None:
+            own, params = own_records_sql("spans", "span_id", project_id)
         rows = self._db.fetchall(
-            "SELECT span_id FROM spans WHERE synced = 0 AND project_id = COALESCE(?, project_id) "
-            "ORDER BY start_time LIMIT ?",
-            (project_id, limit),
+            f"SELECT span_id FROM spans WHERE synced = 0 AND {own} ORDER BY start_time LIMIT ?",
+            (*params, limit),
         )
         return {row["span_id"] for row in rows}
 
@@ -798,6 +820,8 @@ class TraceStore:
         self._set_synced(span_ids, SYNC_KEPT)
 
     def _set_synced(self, span_ids: list[str], value: int) -> None:
+        from fastaiagent._internal.project import forget_saved
+
         for start in range(0, len(span_ids), 500):
             chunk = span_ids[start : start + 500]
             if not chunk:
@@ -807,6 +831,7 @@ class TraceStore:
                 f"UPDATE spans SET synced = ? WHERE span_id IN ({placeholders})",
                 (value, *chunk),
             )
+        forget_saved("spans", span_ids)
 
     def export_pause(self, scope: str) -> str | None:
         """When trace export to ``scope`` resumes (ISO 8601 UTC), or ``None`` (1.94.0)."""
@@ -832,8 +857,11 @@ class TraceStore:
         sql = "UPDATE spans SET synced = ? WHERE synced = 0 AND start_time < ?"
         params: tuple[Any, ...] = (SYNC_KEPT, start_time)
         if project_id is not None:
-            sql += " AND project_id = ?"
-            params += (project_id,)
+            from fastaiagent._internal.project import own_records_sql
+
+            own, own_params = own_records_sql("spans", "span_id", project_id)
+            sql += f" AND {own}"
+            params += own_params
         return int(self._db.execute(sql, params).rowcount)
 
     def count_unsynced(self, project_id: str | None = None) -> int:

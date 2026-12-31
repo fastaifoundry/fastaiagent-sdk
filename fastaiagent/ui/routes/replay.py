@@ -348,7 +348,6 @@ async def rerun_fork(
         result = await forked.arerun()
     except Exception as e:
         raise _rerun_failed(e, forked) from e
-    forked._ui_reruns = {*getattr(forked, "_ui_reruns", ()), result.trace_id}
     return {
         "fork_id": fork_id,
         "new_trace_id": result.trace_id,
@@ -374,10 +373,7 @@ def compare_fork(
 ) -> dict[str, Any]:
     ctx = get_context(request)
     forked = _get_fork(fork_id)
-    # This fork's own rerun is filed under the project of the folder the UI runs
-    # in, which can differ from the one it is limited to.
-    if against not in getattr(forked, "_ui_reruns", ()):
-        _require_trace(ctx, against)
+    _require_trace(ctx, against)
     store = TraceStore(db_path=ctx.db_path)
     try:
         new_trace = store.get_trace(against)

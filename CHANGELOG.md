@@ -296,6 +296,14 @@ Your code in the loop is no longer part of the run (see the first item under Fix
     ignored them without a word.
   - The docs named the wrong attribute for a thread: it is `thread.id`, not `thread_id`. See
     [Thread view](docs/ui/index.md#thread-view).
+- **A UI limited to one project did not show the runs you started in it.** This is only about an
+  embedded server with `build_app(project_id=...)` that runs in another folder than the project;
+  `fastaiagent ui` is not affected. A replay rerun, a Playground call, an evaluation and a resumed run
+  were saved, but under the project of the server's folder: they were missing from the lists, their
+  own pages answered 404, and an evaluation could not be run again. They are now filed under the
+  project the UI shows. Your server's own agent runs keep their project.
+  - A connected server sends the same to the control plane as before.
+  - Runs that were already filed under the other project are not moved.
 - **A trace's duration was always 0 in Python.** `TraceStore.list_traces()` and `search()` returned
   `duration_ms=0` for every trace, so a script looking for slow runs found none. It is now the number
   the Local UI shows, for older traces too.

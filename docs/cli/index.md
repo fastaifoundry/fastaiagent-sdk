@@ -104,6 +104,10 @@ fastaiagent traces export <trace_id> --format json
     is a usage error, exit `2`, since 1.97.0) and writes to stdout; shell
     redirection is how you get a file.
 
+`traces export` prints the steps as they were recorded. For a file with each step's
+input, output, tokens and cost, use [`export-trace`](#fastaiagent-export-trace)
+([what differs](../ui/export-trace.md#export-trace-or-traces-export)).
+
 ### `traces purge`
 
 Deletes traces from `local.db`, whether they were sent to a control plane or
@@ -652,7 +656,8 @@ Flags:
   `.fastaiagent/local.db`).
 
 Same JSON shape comes out of the Local UI's Export dialog. See
-[Export trace as JSON](../ui/export-trace.md) for the schema.
+[Export trace as JSON](../ui/export-trace.md) for the schema. `traces export` gives a
+[different file](../ui/export-trace.md#export-trace-or-traces-export): the recorded steps only.
 
 ## Next Steps
 

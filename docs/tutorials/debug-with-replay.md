@@ -124,8 +124,11 @@ inputs.
 # List recent traces
 fastaiagent traces list
 
-# Pull a specific trace as JSON
+# Pull a specific trace as JSON: the steps as they were recorded
 fastaiagent traces export <trace-id>
+
+# The same trace as a file to read or share, with input, output, tokens and cost per step
+fastaiagent export-trace --trace-id <trace-id> --output trace.json
 ```
 
 For interactive replay, use the [Local UI](../ui/index.md) — it ships

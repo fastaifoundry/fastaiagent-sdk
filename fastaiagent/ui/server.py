@@ -23,8 +23,10 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fastaiagent._internal.config import get_config
+from fastaiagent._internal.scope import ui_project_id
 from fastaiagent.ui.auth import (
     SESSION_COOKIE_NAME,
     _request_is_secure,
@@ -236,6 +238,30 @@ class _HostValidationMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class _ProjectScopeMiddleware:
+    """File what a request saves under the project the UI is limited to (1.115.0).
+
+    A rerun, a Playground call, an evaluation or a resumed run was filed under the
+    project of the folder the server was started in, so a UI limited to another one
+    did not show what had just been started in it. Plain ASGI and not
+    ``BaseHTTPMiddleware``, so a streamed reply is inside the scope to its end.
+    """
+
+    def __init__(self, app: ASGIApp, project_id: str) -> None:
+        self.app = app
+        self.project_id = project_id
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        token = ui_project_id.set(self.project_id)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            ui_project_id.reset(token)
+
+
 def _static_dir() -> Path | None:
     """Locate the bundled frontend static assets, if present."""
     # First: packaged location inside the wheel (fastaiagent/ui/static).
@@ -300,7 +326,10 @@ def build_app(
     ``fastaiagent ui`` CLI does not currently set it, so CLI-launched UIs
     run unscoped even though writers persist a resolved project id.
     Endpoints filter SQL by this id so multiple projects can share the
-    same DB (Postgres) without cross-contamination.
+    same DB (Postgres) without cross-contamination. What is started in the UI
+    (a rerun, a Playground call, an evaluation, a resumed run) is filed under
+    this id too, whichever folder the server runs in (1.115.0); your program's
+    own runs are not affected.
 
     ``project_name`` (optional) is a label shown in the header, set by
     ``fastaiagent ui --project-name``. It filters nothing. When ``project_id``
@@ -360,6 +389,8 @@ def build_app(
         project_id=resolved_project_id,
         project_name=project_name,
     )
+    if resolved_project_id:
+        app.add_middleware(_ProjectScopeMiddleware, project_id=resolved_project_id)
     # security_review_1.md M3 — defence-in-depth security headers.
     # The Local UI is single-user same-origin, so the policy is tight:
     # no cross-origin frames, no MIME sniffing, no referrer leakage,

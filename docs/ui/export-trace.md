@@ -45,6 +45,18 @@ fastaiagent export-trace \
 The CLI accepts `--db <path>` to override the default `local.db`
 location. By default it resolves the same DB the UI server uses.
 
+### `export-trace` or `traces export`?
+
+Two commands write a trace as JSON, and the files are not the same:
+
+| | `fastaiagent export-trace` | `fastaiagent traces export` |
+|---|---|---|
+| Use it to | read or share a trace | see exactly what was recorded, or process it in a script |
+| Each step has | its input and output, model, tokens and cost, next to the raw attributes | the raw attributes and events, its status, start and end time |
+| The trace has | totals for tokens and cost, checkpoints, attachments | its name, status, start and end time |
+| Same as | the **Export** button in the Local UI | `TraceStore.export()` in Python |
+| Writes to | a file (`--output`, default `trace.json`) | the terminal |
+
 ## Endpoint
 
 ```

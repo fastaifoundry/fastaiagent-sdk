@@ -578,6 +578,10 @@ fastaiagent traces export <trace_id>
 fastaiagent traces export abc123def456 --format json
 ```
 
+`traces export` prints the steps as they were recorded. `fastaiagent export-trace` writes a
+file that is easier to read, with each step's input, output, tokens and cost
+([what differs](../ui/export-trace.md#export-trace-or-traces-export)).
+
 ## Disabling Tracing
 
 ```bash

@@ -99,8 +99,10 @@ class SQLiteCheckpointer:
 
         # ``id`` is the legacy primary key column; mirror checkpoint_id into
         # it so old SELECTs and the migrator's INSERT OR IGNORE still work.
-        from fastaiagent._internal.project import safe_get_project_id
+        from fastaiagent._internal.project import note_saved, safe_get_project_id, ui_project
 
+        if ui_project() is not None:
+            note_saved("checkpoints", checkpoint.checkpoint_id)
         self._conn().execute(
             """INSERT INTO checkpoints
                (id, checkpoint_id, parent_checkpoint_id, chain_name,
@@ -214,9 +216,11 @@ class SQLiteCheckpointer:
         if not pending.created_at:
             pending.created_at = checkpoint.created_at
 
-        from fastaiagent._internal.project import safe_get_project_id
+        from fastaiagent._internal.project import note_saved, safe_get_project_id, ui_project
 
         pid = safe_get_project_id()
+        if ui_project() is not None:
+            note_saved("checkpoints", checkpoint.checkpoint_id)
         db = self._conn()
         # Reach for the underlying sqlite3 connection so we can wrap the
         # two inserts in a single explicit transaction. SQLiteHelper.execute
@@ -339,11 +343,14 @@ class SQLiteCheckpointer:
         in practice — see "One tenant per runner" in
         ``docs/durability/connected-checkpoints.md``.
         """
+        from fastaiagent._internal.project import own_records_sql
+
         if project_id is not None:
+            own, params = own_records_sql("checkpoints", "checkpoint_id", project_id)
             rows = self._conn().fetchall(
                 "SELECT rowid AS _seq, * FROM checkpoints "
-                "WHERE synced = 0 AND project_id = ? ORDER BY rowid ASC LIMIT ?",
-                (project_id, int(limit)),
+                f"WHERE synced = 0 AND {own} ORDER BY rowid ASC LIMIT ?",
+                (*params, int(limit)),
             )
         else:
             rows = self._conn().fetchall(
@@ -356,6 +363,8 @@ class SQLiteCheckpointer:
     def mark_synced(self, checkpoint_ids: builtins.list[str]) -> None:
         """Mark checkpoints as acked (no longer re-send candidates). Chunked to
         stay under SQLite's bound-variable limit."""
+        from fastaiagent._internal.project import forget_saved
+
         for start in range(0, len(checkpoint_ids), 500):
             chunk = checkpoint_ids[start : start + 500]
             if not chunk:
@@ -365,6 +374,7 @@ class SQLiteCheckpointer:
                 f"UPDATE checkpoints SET synced = 1 WHERE checkpoint_id IN ({placeholders})",
                 tuple(chunk),
             )
+        forget_saved("checkpoints", checkpoint_ids)
 
     def mark_quarantined(self, reasons: dict[str, str]) -> None:
         """Park checkpoints the plane can never ingest, keyed id → reason (D2).
@@ -376,11 +386,14 @@ class SQLiteCheckpointer:
         batch down to the offenders), so a CASE expression would cost more to read
         than it saves.
         """
+        from fastaiagent._internal.project import forget_saved
+
         for checkpoint_id, reason in reasons.items():
             self._conn().execute(
                 "UPDATE checkpoints SET synced = 1, sync_error = ? WHERE checkpoint_id = ?",
                 (reason, checkpoint_id),
             )
+        forget_saved("checkpoints", list(reasons))
 
     # --- deletes / prune ---------------------------------------------
 

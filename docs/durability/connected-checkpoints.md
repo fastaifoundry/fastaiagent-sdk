@@ -220,7 +220,10 @@ The drain is process-global, and that bounds what a single process can replicate
 * `safe_get_project_id()` returns `""` rather than `None`, so
   `SQLiteCheckpointer.fetch_unsynced` always takes its **project-scoped** branch.
   A checkpoint written under a different project stamp is therefore never
-  fetched by this process's drain, and sits `synced=0` indefinitely.
+  fetched by this process's drain, and sits `synced=0` indefinitely. The one
+  exception (1.115.0) is a run resumed in a Local UI that is
+  [limited to a project](../ui/projects.md#what-gets-filtered): the process that
+  hosts the UI sends the checkpoints it wrote.
 * `PostgresCheckpointer.fetch_unsynced` **ignores `project_id` entirely** — the
   Postgres schema is not project-scoped. It accepts the argument for protocol
   parity and drains every un-acked row in the schema.

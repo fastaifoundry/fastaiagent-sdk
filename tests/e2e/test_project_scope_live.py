@@ -97,8 +97,7 @@ def test_a_limited_ui(
     refund = _program(tmp_path / "refund", "refund", provider)
     weather = _program(tmp_path / "weather", "weather", provider)
 
-    # The UI runs from the folder that holds the file, so it may edit prompts there,
-    # and its own reruns are filed under that folder's name, not ``refund``.
+    # The UI runs from the folder that holds the file, so it may edit prompts there.
     monkeypatch.chdir(tmp_path)
     ui = _ui(db, "refund")
     listed = {row["trace_id"] for row in ui.get("/api/traces").json()["rows"]}
@@ -129,6 +128,7 @@ def test_a_limited_ui(
     compare = f"/api/replay/forks/{fork}/compare"
     new = rerun.json()["new_trace_id"]
     assert ui.get(compare, params={"against": new}).status_code == 200
+    assert ui.get(f"/api/traces/{new}").status_code == 200
     assert ui.get(compare, params={"against": theirs}).status_code == 404
     edited = ui.put("/api/prompts/refund-prompt", json={"template": "Be brief."})
     assert edited.status_code == 200 and edited.json()["version"] == 2

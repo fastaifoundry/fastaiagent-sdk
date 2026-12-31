@@ -136,6 +136,12 @@ probing caller can't even confirm the resource exists in another
 project. List endpoints return 200 with no rows belonging to other
 projects.
 
+What you start in such a UI belongs to its project too: a replay rerun, a
+Playground call, an evaluation, or a run you resume (since 1.115.0). It does not
+matter which folder your server runs in, and your server's own agent runs keep
+their own project. Before 1.115.0 these runs were filed under the project of the
+folder the server ran in, so the UI did not show them; those records are not moved.
+
 When `project_id` is the empty string the filter is skipped. That is the
 default, and what `fastaiagent ui` uses.
 
@@ -151,9 +157,9 @@ Limits when you do pass a `project_id`:
   are beside it, and every UI on that database shows them.
 - A prompt name exists once per database. When two projects register the same
   name, the first owns it and only its UI shows it.
-- Replay reruns are stored under the project of the folder the UI runs in. If
-  that is another project, the comparison works but the rerun's own trace page
-  answers 404.
+- When your server is connected to the control plane, what its UI started goes out
+  through your server's connection, as before. Records of the project that another
+  program left waiting are not sent by your server.
 
 It keeps projects apart in the UI. It is not a security boundary: anyone who can
 read the database file can read every project in it.

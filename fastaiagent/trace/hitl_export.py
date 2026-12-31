@@ -185,11 +185,13 @@ class HitlEventStore:
 
     def fetch_unsynced(self, limit: int, project_id: str | None = None) -> list[HitlEvent]:
         """Return up to ``limit`` un-acked events (``synced=0``), oldest first."""
+        from fastaiagent._internal.project import own_records_sql
+
         if project_id is not None:
+            own, params = own_records_sql("hitl_events", "event_id", project_id)
             rows = self._db.fetchall(
-                "SELECT * FROM hitl_events WHERE synced = 0 AND project_id = ? "
-                "ORDER BY created_at LIMIT ?",
-                (project_id, limit),
+                f"SELECT * FROM hitl_events WHERE synced = 0 AND {own} ORDER BY created_at LIMIT ?",
+                (*params, limit),
             )
         else:
             rows = self._db.fetchall(
@@ -207,6 +209,8 @@ class HitlEventStore:
         self._set_synced(event_ids, SYNC_KEPT)
 
     def _set_synced(self, event_ids: list[str], state: int) -> None:
+        from fastaiagent._internal.project import forget_saved
+
         for start in range(0, len(event_ids), 500):
             chunk = event_ids[start : start + 500]
             if not chunk:
@@ -216,6 +220,7 @@ class HitlEventStore:
                 f"UPDATE hitl_events SET synced = ? WHERE event_id IN ({placeholders})",
                 (state, *chunk),
             )
+        forget_saved("hitl_events", event_ids)
 
     def count_unsynced(self, project_id: str | None = None) -> int:
         """Count un-acked (``synced=0``) events, optionally scoped to a project."""
@@ -543,7 +548,7 @@ def _emit(
         if not _connection.is_connected:
             return
 
-        from fastaiagent._internal.project import safe_get_project_id
+        from fastaiagent._internal.project import note_saved, safe_get_project_id, ui_project
 
         event = HitlEvent(
             event_id=str(uuid.uuid4()),
@@ -566,6 +571,8 @@ def _emit(
         # Short-lived store for the insert (own per-thread connection); the drain
         # uses the exporter singleton's cached store — keeps close() ownership clean.
         store = HitlEventStore()
+        if ui_project() is not None:
+            note_saved("hitl_events", event.event_id)
         try:
             store.record(event, project_id=pid)
         finally:
