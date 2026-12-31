@@ -34,6 +34,7 @@ def db(project_local_db: Path, tracing: str, monkeypatch: pytest.MonkeyPatch) ->
     require_anthropic()
     import fastaiagent as fa
     from fastaiagent._internal.config import reset_config
+    from fastaiagent.eval.platform_export import get_eval_exporter
     from fastaiagent.trace import otel
 
     if tracing == "off":
@@ -41,8 +42,11 @@ def db(project_local_db: Path, tracing: str, monkeypatch: pytest.MonkeyPatch) ->
     reset_config()
     otel.reset()
     fa.disconnect()
+    # The sender keeps the store it opened first; each test has its own local.db.
+    get_eval_exporter().shutdown()
     yield project_local_db
     fa.disconnect()
+    get_eval_exporter().shutdown()
 
 
 def _llm(provider: str) -> Any:
