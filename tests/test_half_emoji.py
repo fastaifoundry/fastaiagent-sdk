@@ -27,7 +27,7 @@ from pydantic import BaseModel
 
 import fastaiagent as fa
 from fastaiagent._internal.serialization import whole_text
-from fastaiagent.client import _connection
+from fastaiagent.client import _global_connection
 from fastaiagent.llm import SystemMessage, UserMessage
 from fastaiagent.trace import TraceStore, trace_context
 from fastaiagent.trace.otel import reset as reset_tracer
@@ -309,7 +309,7 @@ def test_the_plane_is_told_of_an_approval_by_such_a_name(
     from fastaiagent.trace.hitl_export import get_hitl_exporter, record_resolution_event
 
     for name, value in {"api_key": "k", "target": capture_server.url, "project": "p"}.items():
-        monkeypatch.setattr(_connection, name, value)
+        monkeypatch.setattr(_global_connection, name, value)
     record_resolution_event(run_id="r1", approved=True, resolver="Sam \ud83d")
     get_hitl_exporter().export([])
     get_hitl_exporter().shutdown()
@@ -340,6 +340,7 @@ class _StrictEmbedder:
 
 
 def test_a_knowledge_base_takes_it(tmp_path: Path) -> None:
+    pytest.importorskip("faiss")
     kb = fa.LocalKB(name="k", path=str(tmp_path), embedder=_StrictEmbedder())
     assert kb.add(HALF + " for all", metadata={"source": "s", "by": HALF}) == 1
     (hit,) = kb.search("service \ud83d")
@@ -362,6 +363,7 @@ def test_an_ordinary_document_is_not_copied(tmp_path: Path) -> None:
 
 @pytest.fixture
 def ui(isolated_local_db: Path) -> Any:
+    pytest.importorskip("fastapi")
     from starlette.testclient import TestClient
 
     from fastaiagent.ui.server import build_app
@@ -431,6 +433,7 @@ def test_an_ordinary_export_is_unchanged(isolated_local_db: Path) -> None:
 
 def test_the_agent_server_answers_with_it(tmp_path: Path) -> None:
     """A run that waits for an approval answers with what it asked."""
+    pytest.importorskip("fastapi")
     from starlette.testclient import TestClient
 
     from fastaiagent.cli.agent import _build_app

@@ -47,7 +47,7 @@ LIMITED: dict[tuple[str, str], tuple[Any, int]] = {
         {"full": True},
         200,
     ),
-    ("GET", "/api/threads/{thread_id:path}"): (None, 200),
+    ("GET", "/api/threads/{thread_id}"): (None, 200),
     ("GET", "/api/replay/{trace_id}"): (None, 200),
     ("GET", "/api/evals"): (None, 200),
     ("GET", "/api/evals/trend"): (None, 200),
@@ -325,7 +325,7 @@ def _call(client: TestClient, method: str, address: str, x: str) -> Any:
         extra = {k: v.replace("X", x) if isinstance(v, str) else v for k, v in extra.items()}
     run = "sim" if "simul" in address else "opt" if "optim" in address else "run"
     name = "agent" if "agents" in address else "chain"
-    url = address.replace(":path}", "}").format(
+    url = address.format(
         trace_id=f"trace-{x}",
         span_id=f"root-{x}",
         attachment_id=f"att-{x}",
@@ -361,13 +361,13 @@ def _rows_of(path: Path, x: str) -> list[str]:
 
 
 def _addresses() -> set[tuple[str, str]]:
-    app = build_app(db_path=":memory:", no_auth=True)
+    """From the API description: ``app.routes`` of FastAPI 0.170 no longer names each one."""
+    paths = build_app(db_path=":memory:", no_auth=True).openapi()["paths"]
     return {
-        (method, route.path)
-        for route in app.routes
-        if getattr(route, "path", "").startswith("/api")
-        for method in getattr(route, "methods", None) or ()
-        if method not in ("HEAD", "OPTIONS")
+        (method.upper(), path)
+        for path, methods in paths.items()
+        if path.startswith("/api")
+        for method in methods
     }
 
 

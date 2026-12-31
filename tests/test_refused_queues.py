@@ -32,7 +32,7 @@ from fastaiagent._internal.config import get_config, reset_config
 from fastaiagent._internal.serialization import json_sendable
 from fastaiagent.chain.checkpoint import Checkpoint
 from fastaiagent.checkpointers import SQLiteCheckpointer, platform_replica
-from fastaiagent.client import _connection
+from fastaiagent.client import _connection, _global_connection
 from fastaiagent.eval import evaluate
 from fastaiagent.eval.platform_export import EvalRunExporter
 from fastaiagent.eval.results import record_gate_result
@@ -122,7 +122,8 @@ def plane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Plane]:
         "export_checkpoints": True,
         "export_evals": False,  # recording a verdict must not start its own drain
     }.items():
-        monkeypatch.setattr(_connection, name, value)
+        # Not ``_connection``: pytest 9.2 cannot undo a change made through that proxy.
+        monkeypatch.setattr(_global_connection, name, value)
     reset_config()
     yield server
     server.close()
@@ -439,7 +440,7 @@ def test_an_unreachable_plane_is_not_asked_again(
     queue.add("a")
     queue.add("b")
     plane.close()
-    monkeypatch.setattr(_connection, "target", "http://127.0.0.1:9")
+    monkeypatch.setattr(_global_connection, "target", "http://127.0.0.1:9")
     queue.drain()
     assert plane.posts == []
     assert set(queue.states().values()) == {0}

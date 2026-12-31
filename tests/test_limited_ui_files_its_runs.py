@@ -79,8 +79,9 @@ def _plain(server: SSEProvider) -> fa.Agent:
 
 
 @pytest.fixture
-def db(project_local_db: Path) -> Iterator[Path]:
+def db(project_local_db: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """A database this process shares, in which its own project is ``console``."""
+    monkeypatch.setenv("OPENAI_API_KEY", "stub")  # a rerun reads the key from here
     project.set_project_id(HOST)
     fa.disconnect()
     yield project_local_db

@@ -5,6 +5,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
+# Loaded before any test: one that runs pytest inside this process unloads what was
+# loaded meanwhile, and httpx cannot read the errors of a second copy of httpcore.
+import httpcore  # noqa: F401
 import pytest
 
 # Env required regardless of mode — the LLM provider is always exercised.

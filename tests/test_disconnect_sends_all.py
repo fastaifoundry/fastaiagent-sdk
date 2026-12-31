@@ -30,7 +30,7 @@ from typing import Any
 import pytest
 
 import fastaiagent as fa
-from fastaiagent.client import _connection
+from fastaiagent.client import _global_connection
 from fastaiagent.eval import evaluate
 from fastaiagent.eval.platform_export import EvalRunExporter
 from fastaiagent.eval.results import record_gate_result
@@ -340,7 +340,8 @@ def test_a_plane_that_hangs_is_waited_for_once(
     with socket.socket() as hangs:  # takes the connection and never answers
         hangs.bind(("127.0.0.1", 0))
         hangs.listen(16)
-        monkeypatch.setattr(_connection, "target", f"http://127.0.0.1:{hangs.getsockname()[1]}")
+        url = f"http://127.0.0.1:{hangs.getsockname()[1]}"
+        monkeypatch.setattr(_global_connection, "target", url)
         start = time.monotonic()
         fa.disconnect()
         took = time.monotonic() - start

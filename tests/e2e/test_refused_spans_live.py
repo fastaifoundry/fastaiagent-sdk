@@ -164,16 +164,16 @@ def _plain_span(name: str, size: int) -> str:
 def test_the_plane_gets_a_backlog_that_is_too_big_for_one_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from fastaiagent.client import _connection
+    from fastaiagent.client import _global_connection
 
     target, headers = _connect()
-    monkeypatch.setattr(_connection, "target", "http://127.0.0.1:9")  # an outage
+    monkeypatch.setattr(_global_connection, "target", "http://127.0.0.1:9")  # an outage
     during = _agent(OPENAI, "during").run("Say ok.")
     backlog = [_plain_span("sdk-refused-backlog", 6 * MB) for _ in range(10)]
     _flush()
     assert _waiting() == 12
 
-    monkeypatch.setattr(_connection, "target", target)  # and it is over
+    monkeypatch.setattr(_global_connection, "target", target)  # and it is over
     with caplog.at_level(logging.WARNING, logger="fastaiagent.trace.platform_export"):
         later = _agent(OPENAI, "later").run("Say ok.")
         _flush()

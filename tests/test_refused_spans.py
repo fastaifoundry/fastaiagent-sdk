@@ -29,7 +29,7 @@ import pytest
 from fastaiagent import Agent
 from fastaiagent._internal.config import reset_config
 from fastaiagent._internal.serialization import json_sendable
-from fastaiagent.client import _connection
+from fastaiagent.client import _connection, _global_connection
 from fastaiagent.testing import FunctionModel
 from fastaiagent.trace import platform_export
 from fastaiagent.trace.otel import reset as reset_tracer
@@ -111,7 +111,8 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plane: _Plane) -> Ite
         "project_id": None,
         "_platform_processor": None,
     }.items():
-        monkeypatch.setattr(_connection, name, value)
+        # Not ``_connection``: pytest 9.2 cannot undo a change made through that proxy.
+        monkeypatch.setattr(_global_connection, name, value)
     reset_config()
     reset_tracer()
     traces = TraceStore()
