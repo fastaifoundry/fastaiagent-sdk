@@ -30,18 +30,20 @@ table — see :func:`set_rate_overrides` and the ``pricing`` block in
 by *every* caller of :func:`compute_cost_usd` (traces, analytics, evals, trace
 export, framework integrations), not just the Playground.
 
-Prices are USD per 1M tokens from the providers' own pricing pages, read
-2026-10-18 (developers.openai.com/api/docs/pricing, platform.claude.com pricing
-and prompt-caching pages, ai.google.dev pricing), with the increases Google has
-announced dated in ``_SCHEDULED``. A built-in row covers its model's dated and
-suffixed ids, never a later version (``gpt-5`` prices ``gpt-5-2025-08-07``, not
-``gpt-5.5``): an unknown model returns ``None`` — unpriced, never mispriced —
-and the UI falls back to a dash.
+Prices are USD per 1M tokens from the providers' own pricing pages: OpenAI and
+Claude read 2026-12-31 (developers.openai.com/api/docs/pricing,
+platform.claude.com pricing page), Google 2026-10-18 (ai.google.dev pricing), with
+the increases Google has announced dated in ``_SCHEDULED``. A built-in row covers
+its model's dated and suffixed ids, never a later version (``gpt-5`` prices
+``gpt-5-2025-08-07``, not ``gpt-5.5``; ``claude-opus-5`` not ``claude-opus-5-6``):
+an unknown model returns ``None`` — unpriced, never mispriced — and the UI falls
+back to a dash.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
@@ -77,9 +79,23 @@ def _claude(
 
 # Prefix-matched. Longer prefixes win.
 _PRICING: dict[str, _Rate] = {
-    # OpenAI — developers.openai.com/api/docs/pricing, read 2026-10-18. Long-
+    # OpenAI — developers.openai.com/api/docs/pricing, read 2026-12-31. Long-
     # context rates apply above 272k input tokens; from GPT-5.6 a cache write
-    # costs 1.25x input (earlier models: no write charge).
+    # costs 1.25x input (earlier models: no write charge). The gpt-live models
+    # are billed per minute, so they stay unpriced.
+    "gpt-6.3-astra": _Rate(
+        8.00, 40.00, 0.40, 10.00, long_context=(272_000, _Rate(16.00, 60.00, 0.80, 20.00))
+    ),
+    "gpt-6.2-astra": _Rate(
+        8.00, 40.00, 0.40, 10.00, long_context=(272_000, _Rate(16.00, 60.00, 0.80, 20.00))
+    ),
+    "gpt-6.2-sol": _Rate(
+        2.00, 10.00, 0.10, 2.50, long_context=(272_000, _Rate(4.00, 15.00, 0.20, 5.00))
+    ),
+    "gpt-6.1-terra": _Rate(
+        1.00, 5.00, 0.05, 1.25, long_context=(272_000, _Rate(2.00, 7.50, 0.10, 2.50))
+    ),
+    "chat-latest": _Rate(5.00, 30.00, 0.50),
     "gpt-6-astra": _Rate(
         10.00, 50.00, 1.00, 12.50, long_context=(272_000, _Rate(20.00, 75.00, 2.00, 25.00))
     ),
@@ -92,8 +108,9 @@ _PRICING: dict[str, _Rate] = {
     "gpt-6-luna": _Rate(
         0.10, 0.50, 0.01, 0.125, long_context=(272_000, _Rate(0.20, 0.75, 0.02, 0.25))
     ),
+    # $4 / $20 was an offer that has ended.
     "gpt-5.6-sol": _Rate(
-        4.00, 20.00, 0.40, 5.00, long_context=(272_000, _Rate(8.00, 30.00, 0.80, 10.00))
+        5.00, 30.00, 0.50, 6.25, long_context=(272_000, _Rate(10.00, 45.00, 1.00, 12.50))
     ),
     "gpt-5.6-terra": _Rate(
         2.00, 12.00, 0.20, 2.50, long_context=(272_000, _Rate(4.00, 18.00, 0.40, 5.00))
@@ -102,6 +119,7 @@ _PRICING: dict[str, _Rate] = {
         0.20, 1.20, 0.02, 0.25, long_context=(272_000, _Rate(0.40, 1.80, 0.04, 0.50))
     ),
     "gpt-5.5": _Rate(5.00, 30.00, 0.50, long_context=(272_000, _Rate(10.00, 45.00, 1.00))),
+    "gpt-5.5-cyber-preview": _Rate(12.50, 75.00, 1.25),
     "gpt-5.5-pro": _Rate(30.00, 180.00, long_context=(272_000, _Rate(60.00, 270.00))),
     "gpt-5.4": _Rate(2.50, 15.00, 0.25, long_context=(272_000, _Rate(5.00, 22.50, 0.50))),
     "gpt-5.4-mini": _Rate(0.75, 4.50, 0.075),
@@ -132,8 +150,8 @@ _PRICING: dict[str, _Rate] = {
     "o1-preview": _Rate(15.00, 60.00),
     "o1": _Rate(15.00, 60.00, 7.50),
     # Anthropic — platform.claude.com pricing + prompt-caching pages, read
-    # 2026-10-18. Reads are 0.1x input except Fable/Mythos 5.1 (0.025x) and
-    # Opus/Sonnet 5.5 (0.05x). Haiku 5.5 has a >100k-token prompt tier.
+    # 2026-12-31. Reads are 0.1x input except Fable/Mythos 5.1 and 5.2 (0.025x)
+    # and Opus/Sonnet 5.5 and 5.6 (0.05x). Haiku 5.5 has a >100k-token prompt tier.
     "claude-3-5-haiku": _claude(0.80, 4.00, 0.08),
     "claude-3-5-sonnet": _claude(3.00, 15.00, 0.30),
     "claude-3-haiku": _claude(0.25, 1.25, 0.03),
@@ -146,25 +164,30 @@ _PRICING: dict[str, _Rate] = {
     # These longer prefixes must stay ahead of the broad "claude-opus-4" row,
     # which otherwise reports 3x the real cost for every 4.5+ model.
     "claude-opus-4": _claude(15.00, 75.00, 1.50),
+    "claude-opus-4-1": _claude(15.00, 75.00, 1.50),
     "claude-opus-4-5": _claude(5.00, 25.00, 0.50),
     "claude-opus-4-6": _claude(5.00, 25.00, 0.50),
     "claude-opus-4-7": _claude(5.00, 25.00, 0.50),
     "claude-opus-4-8": _claude(5.00, 25.00, 0.50),
     "claude-haiku-4-5": _claude(1.00, 5.00, 0.10),
     "claude-haiku-4": _claude(1.00, 5.00, 0.10),
-    # Claude 5 family. The 5.5 / 5.1 rows must stay: without them "claude-opus-5"
-    # and "claude-sonnet-5" priced the newer, cheaper models at the 5.0 rates.
+    # Claude 5 family. Every version has its own row: ``_covers`` does not let
+    # "claude-opus-5" price "claude-opus-5-6" (1.115.0; it did, 25% too high).
     "claude-opus-5": _claude(5.00, 25.00, 0.50),
     "claude-opus-5-5": _claude(4.00, 20.00, 0.20),
+    "claude-opus-5-6": _claude(4.00, 20.00, 0.20),
     "claude-sonnet-5": _claude(2.00, 10.00, 0.20),
     "claude-sonnet-5-5": _claude(2.00, 10.00, 0.10),
+    "claude-sonnet-5-6": _claude(2.00, 10.00, 0.10),
     "claude-haiku-5-5": _claude(
         0.10, 0.50, 0.01, long_context=(100_000, _claude(0.50, 2.50, 0.05))
     ),
     "claude-fable-5": _claude(10.00, 50.00, 1.00),
     "claude-fable-5-1": _claude(10.00, 50.00, 0.25),
+    "claude-fable-5-2": _claude(8.00, 40.00, 0.20),
     "claude-mythos-5": _claude(10.00, 50.00, 1.00),
     "claude-mythos-5-1": _claude(10.00, 50.00, 0.25),
+    "claude-mythos-5-2": _claude(8.00, 40.00, 0.20),
     # Google
     "gemini-1.5-flash": _Rate(0.075, 0.30),
     "gemini-1.5-pro": _Rate(1.25, 5.00),
@@ -462,6 +485,11 @@ def compute_cost_usd(
     ) / 1_000_000.0
 
 
+#: Claude writes a later version with a hyphen: ``claude-opus-5`` then
+#: ``claude-opus-5-6``. ``-20250514`` is a date, and ``claude-opus-4-0`` is Opus 4.
+_CLAUDE_MINOR = re.compile(r"-[1-9]\d?(?!\d)")
+
+
 def _covers(prefix: str, model: str) -> bool:
     """Does built-in row ``prefix`` price ``model``? Its dated or suffixed ids
     (``gpt-5-2025-08-07``, ``gpt-5-mini``), not a later version (``gpt-5.5``):
@@ -469,6 +497,8 @@ def _covers(prefix: str, model: str) -> bool:
     if not model.startswith(prefix):
         return False
     rest = model[len(prefix) :]
+    if prefix.startswith("claude-") and _CLAUDE_MINOR.match(rest):
+        return False
     return not rest or not (rest[0] == "." or rest[0].isdigit())
 
 

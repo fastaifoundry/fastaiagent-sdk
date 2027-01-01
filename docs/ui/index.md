@@ -50,6 +50,7 @@ Opening browser...
 | `--db PATH` | `./.fastaiagent/local.db` | Override the local DB path. Also settable via `FASTAIAGENT_LOCAL_DB`. Since 1.89.0 it binds the **whole process**: the tracer, checkpointers and every other store use `PATH` too, so a Playground run's trace, a replay rerun and a resumed approval all land where the UI reads. A conflicting `FASTAIAGENT_TRACE_DB_PATH` / `FASTAIAGENT_CHECKPOINT_DB_PATH` is overridden, with a note. |
 | `--auth-file PATH` | `./.fastaiagent/auth.json` | Override the credentials file. |
 | `--agent SPEC` | none | Register an agent with the server. Repeatable. See below. |
+| `--project-name NAME` | none | Show `NAME` in the header. A label only: it does not change which data the UI shows. Without it the header shows no project name. |
 
 ### `--agent` — let the UI act on your agents, not just read their traces
 
@@ -175,7 +176,11 @@ name, and thread id. Every row carries a **Workflow** badge that tells you
 at a glance whether the trace was a single agent or a multi-agent
 orchestration. Per-row copy-trace-id, favorite, and delete buttons. Click
 any row to open the detail view; multi-select + bulk delete available
-from a sticky toolbar.
+from a sticky toolbar. Deleting a trace also deletes its images and files
+(since 1.115.0), notes, favorite and guardrail events from this machine, and its
+text can no longer be read in the `local.db` file either
+([what is erased](../security.md#deleted-text-is-erased-from-the-file)). A copy
+already sent to a control plane stays there.
 
 ![Traces list](screenshots/02-traces.png)
 
@@ -197,10 +202,7 @@ the Workflow badge shows you which kind of runner it was.
 
     So a trace you knew by a child agent's name is now under its runner's name.
     Any saved filter, bookmark or screenshot that referred to a swarm or
-    supervisor run by a child agent is stale. The old rule survives only as a
-    fallback, for a trace that legitimately arrives with no root span (a sampled
-    export, a foreign ingest, a crash between a child's `on_end` and its
-    parent's) — an unnamed row is worse than an approximate one.
+    supervisor run by a child agent is stale.
 
 Everything the SDK does is traced as a span in that tree:
 
@@ -218,10 +220,39 @@ The Inspector's **Input** tab surfaces whichever of `*.input` / `tool.args` /
 Payload-bearing attributes (messages, queries, doc ids) respect
 `FASTAIAGENT_TRACE_PAYLOADS=0` if you want structural-only tracing.
 
+#### When the first step is not saved
+
+A step is saved when it ends, and the root ends last. So the root is missing when
+the program was stopped part-way (a crash, an out-of-memory kill, a stopped
+container), and while a run is still going. It is also missing when your app has
+its own OpenTelemetry request tracing: the run then starts inside your app's span,
+which `local.db` does not hold.
+
+Such a trace is read from its **top steps**, the ones whose parent is not saved
+(1.115.0):
+
+- The trace page shows all of them, one below the other.
+- The name is the first one's. The status is ERROR if any of them failed.
+- **Start not saved** (grey) stands in place of a green OK when the top steps are
+  not whole agent, chain, swarm or supervisor runs. It is what a killed run looks
+  like. A model call or a search your app made by itself inside its own request
+  looks the same, so the label only says what is certain.
+- `status=OK` and `status=ERROR` both leave a **Start not saved** trace out.
+  Analytics counts it, without a duration.
+
+A chain killed after one agent finished, and before the next one's first model
+call ended, still shows OK: the finished agent is all that was saved.
+
+Before 1.115.0 only the first of these steps was shown, a run that failed inside
+your app's own request showed OK and was missing from the failing count and from
+Analytics, and `traces purge --older-than-days` never deleted any of them.
+
 ### Trace detail
 
 Summary bar across the top with trace id, agent, duration, span count,
-tokens, cost, and status pill. The left pane is a Gantt-style span tree —
+tokens, cost, and status pill. A cost with "≥" is at least that much: a model
+call in the trace [has no known price](cost-tracking.md#where-a-cost-belongs-1890).
+The left pane is a Gantt-style span tree —
 icons and colors per span type (agent / LLM / tool / retrieval / guardrail),
 indentation reflects the parent→child relationship, error spans are marked.
 The right pane is an inspector with four tabs:
@@ -265,6 +296,10 @@ card: type in bold red, message on one line, full traceback hidden
 behind an expandable **Traceback** disclosure (so the page stays
 scannable). A clean happy-path run leaves this tab empty.
 
+Some tracers record no exception and write the reason only as the span's status
+text, OpenInference's for the OpenAI Agents SDK for example. Since 1.115.0 the
+inspector shows that text in red above the tabs.
+
 Custom `span.add_event(name, attributes)` calls — or events from other
 OpenTelemetry auto-instrumentation — render with a generic name row
 plus a collapsible JSON attributes viewer.
@@ -305,10 +340,13 @@ header. Pick a span on the tree, open the fork dialog.
 
 The fork dialog has four tabs for the four kinds of modification:
 
-- **Prompt** — override the system prompt at the forked step.
-- **Input** — provide a new input JSON at this span.
+- **Prompt** — override the system prompt, for the whole rerun.
+- **Input** — provide a new input JSON for the run.
 - **Tools** — Block, Stub or Live for each of the agent's tools (below).
 - **LLM params** — change temperature / max tokens.
+
+The agent reruns from the top. The span you forked at is kept on the rerun as a
+label, and the comparison covers every step whichever span you picked.
 
 It also sets how the rerun calls the model (**live**, **recorded** or
 **deterministic**, and in recorded mode whether running out of recorded turns
@@ -318,13 +356,32 @@ is an error), and what it does with each of the agent's tools (1.89.0):
   that names the tool.
 - **Stub**: the tool returns the value you type.
 - **Live**: the tool really runs. That is possible only when the UI process
-  has its function (a tool of an agent registered with `--agent`, or one in
-  the process's tool registry), or for a REST or MCP tool whose endpoint is
-  in the trace. A REST tool whose credentials were redacted from the trace
-  cannot run live: its call could not authenticate.
+  has its function, or for a REST or MCP tool whose endpoint is in the trace.
+  The function is the tool of the agent registered with `--agent` under the
+  trace's agent name; with no such agent, a tool in the process's registry
+  whose description and parameters match the recorded tool (1.115.0: before,
+  any runner's tool of that name was offered, and the rerun ran the registry's
+  last one, so one agent's rerun could run another agent's tool). A REST tool
+  whose credentials were redacted from the trace cannot run live: its call
+  could not authenticate.
 
 Each tool shows its `replay_class`. See
 [Replay guarantees](../replay/guarantees.md#tools-a-rerun-runs-only-what-you-supply).
+
+When the original run had middleware (`RedactPII`, `ToolBudget`, …) the
+registered agent of the same name supplies its own. With no such agent the
+dialog says so and offers **Rerun without middleware**; unticked, the rerun is
+refused (1.115.0). A trace records middleware names, not middleware.
+
+A guardrail written as a Python function (`fn=`) works the same way (1.115.0):
+the function comes from the registered agent's guardrail of the same name and
+position, and everything else about the guardrail stays as recorded. With no
+such agent the check cannot run, so it blocks the rerun and the message says so.
+
+A rerun that fails says why (1.115.0; before, it said "Internal Server
+Error"): which guardrail blocked it, or what the model provider answered.
+`FASTAIAGENT_UI_PROVIDER_ERRORS=redacted` hides the provider's answer here too
+and writes it to the UI's log.
 
 ![Fork dialog](screenshots/05-replay-fork-dialog.png)
 
@@ -666,11 +723,10 @@ same export is available via `fastaiagent export-trace --trace-id <id>
 
 #### Project scoping
 
-The header breadcrumb shows the current project name
-(`Local UI // my-project // auth disabled`). Every read endpoint
-filters by `project_id` so multiple projects can share a single
-Postgres backend without cross-contamination. See
-[Project scoping](projects.md).
+`fastaiagent ui` shows everything in the database it opens, which is the one
+in your project's folder by default. When several projects share one
+database, embed the server with `build_app(project_id=...)` to show one of
+them. See [Project scoping](projects.md).
 
 ### Agents
 
@@ -767,10 +823,23 @@ per-node cost breakdown.
 
 ### Thread view
 
-Agent runs that share the same `thread_id` span attribute group into a
-thread (equivalent to a "session" in Langfuse). Open one from the **Thread**
-column on the Traces list, from the pill on a Trace Detail summary bar, or
-by hitting `/threads/<id>` directly.
+Agent runs that share the same `thread.id` span attribute group into a
+thread (equivalent to a "session" in Langfuse):
+
+```python
+from fastaiagent.trace import trace_context
+
+with trace_context("chat turn") as span:
+    span.set_attribute("thread.id", "user_1")
+    agent.run("Where is my order?")
+```
+
+Open one from the **Thread** column on the Traces list, from the pill on a
+Trace Detail summary bar, or by hitting `/threads/<id>` directly.
+
+The page shows the runs of exactly that id. Before 1.115.0 the page of `user_1`
+also showed `user-1`, an id with a letter outside English or a quote showed no
+runs, and one with a slash did not open.
 
 ![Thread view](screenshots/14-thread.png)
 
@@ -866,9 +935,13 @@ confirmed the report.
 - **Each source is imported once.** `local.db` records what it imported, and
   later runs skip it, so spans you delete or prune in `local.db` stay deleted.
   `fastaiagent migrate --force` imports a source again.
-- **Imported traces and checkpoints are stored as already sent.** Connecting
-  to a plane never pushes this history; publish it deliberately with
+- **Imported traces and checkpoints are not queued for a plane.** Connecting
+  never pushes this history; publish it deliberately with
   `TraceData.publish()` if you want it there.
+- **`fastaiagent traces prune` keeps imported traces**, since no plane confirmed
+  them. Before 1.115.0 it deleted them; if it did, `fastaiagent migrate --force`
+  imports them again while the old `traces.db` is still there. Traces imported
+  by 1.97.0 to 1.114.0 keep their old mark, so prune still deletes those.
 
 `fastaiagent ui` invokes the same import automatically when it finds legacy
 files, and is silent once they have been imported.
@@ -877,8 +950,8 @@ files, and is silent once they have been imported.
     Before 1.79.0 the import re-ran on every `fastaiagent ui` start and copied
     back any span you had deleted, and imported rows were marked *unsent*, so
     the next connected run pushed that history to the plane. On the first start
-    after upgrading, the import runs one last time (stored as already sent) and
-    is then recorded.
+    after upgrading, the import runs one last time (not queued) and is then
+    recorded.
 
 ## Architecture
 

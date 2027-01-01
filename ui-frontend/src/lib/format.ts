@@ -30,6 +30,19 @@ export function formatCost(usd: number | null | undefined): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/**
+ * A trace's cost. `cost_known: false` means a model call had no price: the sum
+ * misses it, so it reads "≥" (1.115.0). A cost that is not known at all is "—".
+ */
+export function traceCostLabel(trace: { total_cost_usd: number | null; cost_known?: boolean }): {
+  text: string;
+  title?: string;
+} {
+  const text = formatCost(trace.total_cost_usd);
+  if (!trace.total_cost_usd || trace.cost_known !== false) return { text };
+  return { text: `≥ ${text}`, title: "at least this much: a model call had no price" };
+}
+
 export function formatTokens(n: number | null | undefined): string {
   if (n == null) return "—";
   if (n < 1000) return String(n);

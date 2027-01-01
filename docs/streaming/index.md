@@ -35,11 +35,11 @@ Every streaming method yields `StreamEvent` objects. There are ten event types:
 | `PartialOutput` | `data: Any` | A structured run's reply so far, parsed as incomplete JSON: `agent.astream()` with an `output_type` emits it whenever the value changes (1.91.0, see [Structured Output](../structured-output/index.md#streaming-the-answer-as-it-forms-partialoutput)) |
 | `ToolCallStart` | `call_id: str`, `tool_name: str` | LLM initiates a tool call |
 | `ToolCallEnd` | `call_id: str`, `tool_name: str`, `arguments: dict`, `signature: str \| None` | Tool call arguments fully parsed. `signature` is Gemini's opaque thought signature for the call, sent back with it (1.91.0) |
-| `Usage` | `prompt_tokens: int`, `completion_tokens: int`, `reasoning_tokens: int`, `cached_tokens: int`, `cache_write_tokens: int`, `cache_write_1h_tokens: int` | Token counts (typically at end of response). `prompt_tokens` includes the cached part; the last four are 0 when the provider reported none (1.91.0) |
+| `Usage` | `prompt_tokens: int`, `completion_tokens: int`, `reasoning_tokens: int`, `cached_tokens: int`, `cache_write_tokens: int`, `cache_write_1h_tokens: int` | Token counts of one model reply, sent once at its end; none if the server reports none. A run with several model calls yields one for each, so add them up for a total. `prompt_tokens` includes the cached part; the last four are 0 when the provider reported none (1.91.0) |
 | `HandoffEvent` | `from_agent: str`, `to_agent: str`, `reason: str = ""` | Control passes from one agent to another. Emitted by [`Swarm.astream()`](../agents/swarm.md#streaming) only, tagged in ahead of the target agent's first `TextDelta` |
 | `ProviderTurn` | `calls: list[ProviderToolCall]`, `content: ProviderContent \| None`, `tool_requests: dict`, `containers: list` | `LLMClient.astream()` only, once, before `Usage`: what the provider's own tools (`web_search()` …) did in the turn, and the turn verbatim for sending back. `Agent.astream()` consumes it and does not pass it on (1.91.0, see [Provider-run tools](../tools/provider-tools.md)) |
 | `Paused` | `reason: str`, `context: dict`, `execution_id: str`, `node_id: str`, `agent_path: str \| None` | The run paused — a [managed approval policy](../guardrails/managed-governance.md) or an `interrupt()` in a tool. Always the **last** event; resume with `agent.aresume(execution_id, resume_value=Resume(...))`. Since 1.77.0 |
-| `StreamDone` | `finish_reason: str = ""` | End-of-stream marker. `Agent.astream()` yields exactly one, after output guardrails and memory; a paused run ends with `Paused` instead. `finish_reason` is the provider's own value on an `LLMClient.astream()` (1.89.0), and `"cancelled"` when `agent.cancel()` ended the run (1.91.0) |
+| `StreamDone` | `finish_reason: str = ""`, `unfinished_calls: list[ToolCallStart]` | End-of-stream marker. `Agent.astream()` yields exactly one, after output guardrails and memory; a paused run ends with `Paused` instead. `finish_reason` is the provider's own value on an `LLMClient.astream()` (1.89.0), and `"cancelled"` when `agent.cancel()` ended the run (1.91.0). `unfinished_calls`, on an `LLMClient.astream()`, are the tool calls that started and got no `ToolCallEnd`, because their arguments did not arrive whole (1.115.0) |
 
 ```python
 from fastaiagent.llm.stream import (
@@ -205,7 +205,9 @@ answer and `stream()` disagreed with `run()`.
     ignored it: streamed spans were emitted as orphan roots and all four fields
     came back empty. Pass `trace=False` to stream inside a workflow that already
     owns the root span. `Swarm.stream()` and `Supervisor.stream()` open their own
-    `swarm.*` / `supervisor.*` roots the same way.
+    `swarm.*` / `supervisor.*` roots the same way. `metadata={...}` puts your own
+    labels on the run, as in `run()` (saved since 1.115.0, see
+    [Tagging a run with metadata](../tracing/index.md#tagging-a-run-with-metadata)).
 
 !!! warning "A streamed `Swarm` / `Supervisor` now reports tokens and cost too (1.68.0)"
     `Swarm.stream()` and `Supervisor.stream()` assemble their `AgentResult` by
@@ -262,6 +264,51 @@ async def chat():
 asyncio.run(chat())
 ```
 
+## Stopping a Stream Early
+
+Leave the loop whenever you like. The run ends there and the next run starts clean, with its own
+time limit, trace and `@idempotent` results:
+
+```python
+async for event in agent.astream("Write a long story"):
+    if user_pressed_stop():
+        break
+```
+
+After `break`, Python closes the stream a moment later. To close it before your next line runs,
+use `aclosing`:
+
+```python
+from contextlib import aclosing
+
+async with aclosing(agent.astream("Write a long story")) as events:
+    async for event in events:
+        if user_pressed_stop():
+            break
+```
+
+The stopped run keeps its own trace and is not marked as failed. Its last model call shows no
+tokens, because providers report them at the end of the reply.
+
+The code inside your loop is yours, not part of the run. A span you open there is its own trace. To
+keep your spans and the agent's together, open one around the whole stream:
+
+```python
+from fastaiagent.trace import trace_context
+
+with trace_context("chat-request"):
+    async for event in agent.astream("Hello"):
+        with trace_context("send-to-browser"):
+            await send(event)
+```
+
+!!! note "Before 1.115.0 a stopped stream affected the next run"
+    After `break`, the next run in the same task counted as part of the stopped one: its
+    `timeout_seconds` was ignored, an `@idempotent` tool could return the stopped run's result
+    without running, and both runs shared one trace. The stopped run was marked as failed. This
+    applied to `Agent`, `Swarm` and `Supervisor`. Spans opened inside the loop also joined the
+    agent's trace; use the pattern above if you relied on that.
+
 ## Error Handling
 
 Streaming errors are raised as exceptions, same as non-streaming:
@@ -287,6 +334,19 @@ except LLMProviderError as e:
 ```
 
 > **Note:** Input guardrails raise `GuardrailBlockedError` before any streaming begins. Output guardrails raise after streaming completes. In both cases, your `except` block handles it normally.
+
+A provider can also fail after the reply has started, when it is overloaded for example. The loop
+then raises `LLMProviderError` although you already received some text, so mark that text as
+unfinished or remove it. Nothing is saved to memory, and a tool call that was cut off does not run.
+(*Since 1.115.0*; before, the run ended normally with half an answer.) The same error is raised when
+the server sends no stream at all, only an error or something else that is no answer.
+
+`max_retries` and `fallbacks` start another try only while nothing of the reply has arrived. After
+that the error is raised, so you never receive the same text twice.
+
+A reply that `max_tokens` cuts off in the middle of a tool call also raises, as in `run()`: an
+`LLMError` that says to [raise the limit](../agents/index.md#agent-configuration)
+(*since 1.115.0*). You receive its `ToolCallStart` and no `ToolCallEnd`.
 
 A failed stream is traced as a failure: its `llm.*` span ends with status ERROR
 and an `exception` event, the same as a failed `complete()` (*since 1.89.0*;

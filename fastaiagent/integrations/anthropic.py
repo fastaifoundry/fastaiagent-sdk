@@ -54,25 +54,23 @@ def _extract_response_payload(result: Any) -> tuple[str | None, str | None, str 
 class _EventObserver:
     """Accumulates a streamed message for the span (1.89.0).
 
-    ``message_start`` carries the input tokens; ``message_delta`` carries the
-    cumulative output tokens and the stop reason. Text and tool input arrive as
-    ``content_block_delta`` events against the block opened by
-    ``content_block_start``.
+    ``message_start`` carries the input tokens and the cache counts;
+    ``message_delta`` carries the cumulative output tokens and the stop reason.
+    Text and tool input arrive as ``content_block_delta`` events against the
+    block opened by ``content_block_start``.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, model: Any = None) -> None:
+        self.model = model
         self.blocks: dict[int, dict[str, Any]] = {}
         self.stop_reason: str | None = None
-        self.input_tokens: int | None = None
-        self.output_tokens: int | None = None
+        self.usage: dict[str, Any] = {}
 
     def _usage(self, usage: Any) -> None:
-        if usage is None:
-            return
-        if getattr(usage, "input_tokens", None) is not None:
-            self.input_tokens = usage.input_tokens
-        if getattr(usage, "output_tokens", None) is not None:
-            self.output_tokens = usage.output_tokens
+        from fastaiagent.integrations._stream_span import usage_dict
+
+        if usage is not None:
+            self.usage.update(usage_dict(usage))
 
     def observe(self, event: Any) -> None:
         kind = getattr(event, "type", None)
@@ -103,8 +101,18 @@ class _EventObserver:
                 self.stop_reason = reason
 
     def apply(self, span: Any) -> None:
+        from fastaiagent.integrations._stream_span import record_usage
         from fastaiagent.trace.span import set_genai_attributes
 
+        # Without a stop reason the stream was left early: the output count so
+        # far is the one from its start, too low to save as the cost.
+        record_usage(
+            span,
+            self.usage,
+            provider="anthropic",
+            model=self.model,
+            complete=self.stop_reason is not None,
+        )
         texts: list[str] = []
         tool_calls: list[dict[str, Any]] = []
         for i in sorted(self.blocks):
@@ -119,12 +127,19 @@ class _EventObserver:
                 texts.append(block["text"])
         set_genai_attributes(
             span,
-            input_tokens=self.input_tokens,
-            output_tokens=self.output_tokens,
             response_content="".join(texts) if texts else None,
             response_tool_calls=json.dumps(tool_calls, default=str) if tool_calls else None,
             finish_reason=self.stop_reason,
         )
+
+
+def _request_messages(kwargs: dict[str, Any]) -> Any:
+    """The messages with the ``system=`` instructions first, the shape the SDK's
+    own Claude calls and the OpenAI tracer record (1.115.0)."""
+    messages, system = kwargs.get("messages"), kwargs.get("system")
+    if system and isinstance(system, (str, list, tuple)) and isinstance(messages, (list, tuple)):
+        return [{"role": "system", "content": system}, *messages]
+    return messages
 
 
 def _open_span(kwargs: dict[str, Any]) -> Any:
@@ -141,21 +156,17 @@ def _open_span(kwargs: dict[str, Any]) -> Any:
         model=model,
         temperature=kwargs.get("temperature"),
         max_tokens=kwargs.get("max_tokens"),
-        request_messages=_serialize_json(kwargs.get("messages")),
+        request_messages=_serialize_json(_request_messages(kwargs)),
         request_tools=_serialize_json(kwargs.get("tools")),
     )
     return span
 
 
-def _record_message(span: Any, result: Any) -> None:
+def _record_message(span: Any, result: Any, model: Any) -> None:
+    from fastaiagent.integrations._stream_span import record_usage
     from fastaiagent.trace.span import set_genai_attributes
 
-    if hasattr(result, "usage") and result.usage:
-        set_genai_attributes(
-            span,
-            input_tokens=result.usage.input_tokens,
-            output_tokens=result.usage.output_tokens,
-        )
+    record_usage(span, getattr(result, "usage", None), provider="anthropic", model=model)
     content, tool_calls_json, stop_reason = _extract_response_payload(result)
     set_genai_attributes(
         span,
@@ -172,12 +183,13 @@ def _settle(
     from fastaiagent.integrations._stream_span import wrap_stream
 
     if kwargs.get("stream") is True:
-        if wrap_stream(result, span, _EventObserver(), secrets, is_async=is_async):
+        observer = _EventObserver(kwargs.get("model"))
+        if wrap_stream(result, span, observer, secrets, is_async=is_async):
             return
         span.end()
         return
     try:
-        _record_message(span, result)
+        _record_message(span, result, kwargs.get("model"))
     finally:
         span.end()
 
@@ -277,7 +289,8 @@ def enable() -> None:
             except BaseException:
                 span.end()
                 raise
-            if not wrap_stream(raw, span, _EventObserver(), secrets, is_async=False):
+            observer = _EventObserver(kwargs.get("model"))
+            if not wrap_stream(raw, span, observer, secrets, is_async=False):
                 span.end()
             return raw
 
@@ -306,7 +319,8 @@ def enable() -> None:
             except BaseException:
                 span.end()
                 raise
-            if not wrap_stream(raw, span, _EventObserver(), secrets, is_async=True):
+            observer = _EventObserver(kwargs.get("model"))
+            if not wrap_stream(raw, span, observer, secrets, is_async=True):
                 span.end()
             return raw
 

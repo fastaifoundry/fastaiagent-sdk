@@ -96,13 +96,20 @@ def test_trace_full_images_false_stores_thumbnail_only(trace_db):
 
 
 def test_trace_full_images_true_stores_the_original_bytes(trace_db):
+    from fastaiagent.trace.attachments import attachments_dir, get_attachment
+
     fa.config.trace_full_images = True
     saved = _save_one_image(trace_db)
+    # Since 1.115.0 the original is a file beside the database, kept once per
+    # fingerprint, not a BLOB in it.
     row = trace_db.fetchone(
         "SELECT full_data FROM trace_attachments WHERE attachment_id = ?",
         (saved[0].attachment_id,),
     )
-    assert row["full_data"] == PNG_1PX
+    assert row["full_data"] is None
+    record = get_attachment(db=trace_db, attachment_id=saved[0].attachment_id)
+    assert record is not None and record.original_bytes() == PNG_1PX
+    assert (attachments_dir(trace_db) / record.metadata["sha256"]).read_bytes() == PNG_1PX
 
 
 def test_trace_full_images_reads_from_the_environment(monkeypatch):

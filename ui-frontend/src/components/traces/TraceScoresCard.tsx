@@ -8,6 +8,8 @@ import { evalVerdictOutcome, type EvalVerdict, type EvalVerdictOutcome } from "@
 
 interface Props {
   traceId: string;
+  /** The page's "Mask secrets" switch. */
+  redact?: boolean;
 }
 
 const VERDICT_CHIP: Record<EvalVerdictOutcome, { label: string; className: string }> = {
@@ -53,8 +55,8 @@ function VerdictChips({ perScorer }: { perScorer: Record<string, EvalVerdict> | 
  * cases that point at this trace so users see all "was this good?" signals
  * in one place. Shown beneath the span tree on Trace Detail.
  */
-export function TraceScoresCard({ traceId }: Props) {
-  const scores = useTraceScores(traceId);
+export function TraceScoresCard({ traceId, redact = false }: Props) {
+  const scores = useTraceScores(traceId, redact);
   const guardrails = scores.data?.guardrail_events ?? [];
   const evalCases = scores.data?.eval_cases ?? [];
   const evalScoring = scores.data?.eval_scoring ?? [];

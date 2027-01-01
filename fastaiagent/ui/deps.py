@@ -31,6 +31,7 @@ class AppContext:
         no_auth: bool,
         runners: dict[str, Any] | None = None,
         project_id: str | None = None,
+        project_name: str | None = None,
     ) -> None:
         self.db_path = db_path
         self.auth_path = auth_path
@@ -41,6 +42,8 @@ class AppContext:
         # same Postgres can host multiple projects without cross-contamination.
         # Resolved once at build_app() time from ProjectConfig.
         self.project_id: str = project_id or ""
+        # A label for the header only. It never filters what the UI shows.
+        self.project_name: str = (project_name or "").strip()
 
     def auth(self) -> AuthFile | None:
         if self.no_auth:
@@ -92,6 +95,24 @@ def project_filter(ctx: AppContext, *, alias: str | None = None) -> tuple[str, t
         return "", ()
     column = f"{alias}.project_id" if alias else "project_id"
     return f"AND {column} = ?", (ctx.project_id,)
+
+
+def trace_in_project(db: Any, ctx: Any, trace_id: str) -> bool:
+    """True if ``trace_id`` has at least one span in the caller's project.
+
+    security_audit_2 N9: ``trace_notes`` / ``trace_favorites`` carry no
+    ``project_id`` column, so the trace's ownership is authoritative on the
+    ``spans`` table (which does). When ``ctx.project_id`` is empty (legacy DB /
+    test fixtures) ``project_filter`` yields no clause, preserving the previous
+    "act on any trace" behavior — so this is not a breaking change for
+    single-project installs.
+    """
+    clause, extra = project_filter(ctx)
+    row = db.fetchone(
+        f"SELECT 1 AS present FROM spans WHERE trace_id = ? {clause} LIMIT 1",
+        (trace_id, *extra),
+    )
+    return row is not None
 
 
 def require_session(request: Request) -> str:

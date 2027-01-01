@@ -212,8 +212,9 @@ the new model — run it before the old snapshot shuts down, while both still an
   script applies the support leads' labels from `data/tickets.jsonl`. In a real
   team, step 3 is a person in the Dataset Editor.
 - **A formatted prompt isn't linked.** The lineage works because the agent is
-  given the registry `Prompt` itself. A prompt with `{{variables}}` has to be
-  formatted, and its runs are not linked today.
+  given the registry `Prompt` itself. For a prompt with `{{variables}}`, give it
+  [a filled copy](../prompts/index.md#which-runs-used-this-prompt), not the
+  formatted text.
 
 ## What it found
 

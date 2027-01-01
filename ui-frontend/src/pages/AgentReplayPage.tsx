@@ -139,6 +139,7 @@ export function AgentReplayPage() {
           {spans.data?.tree ? (
             <SpanTree
               tree={spans.data.tree}
+              others={spans.data.other_trees}
               selectedSpanId={selectedSpan?.span_id ?? null}
               onSelect={(s) => setSelectedSpanId(s.span_id)}
             />
@@ -205,6 +206,7 @@ export function AgentReplayPage() {
         onOpenChange={setForkDialogOpen}
         onRerunComplete={(_, result) => setRerun(result)}
         tools={replay.data?.tools}
+        middleware={replay.data?.middleware}
       />
 
       {rerun && (

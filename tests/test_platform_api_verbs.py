@@ -39,7 +39,7 @@ def test_patch_sends_json_with_the_key_and_wire_headers(capture_server) -> None:
     assert request["body"] == {"name": "renamed"}
     headers = _headers(request)
     assert headers["x-api-key"] == "fa_k_test"
-    assert headers["x-faa-protocol"] == "v1.12"
+    assert headers["x-faa-protocol"] == "v1.13"
     assert headers["content-type"] == "application/json"
 
 

@@ -12,7 +12,7 @@ import type { SpanRow } from "@/lib/types";
  * any other run of the agent.
  */
 export function ReplayOriginBanner({ spans }: { spans: SpanRow[] }) {
-  const root = spans.find((s) => !s.parent_span_id) ?? null;
+  const root = spans.find((s) => !s.parent_span_id) ?? spans[0];
   const attrs = root?.attributes ?? {};
   const sourceTraceId = attrs["fastaiagent.replay.source_trace_id"];
   if (typeof sourceTraceId !== "string" || !sourceTraceId) return null;

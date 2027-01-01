@@ -104,6 +104,46 @@ fastaiagent traces export <trace_id> --format json
     is a usage error, exit `2`, since 1.97.0) and writes to stdout; shell
     redirection is how you get a file.
 
+`traces export` prints the steps as they were recorded. For a file with each step's
+input, output, tokens and cost, use [`export-trace`](#fastaiagent-export-trace)
+([what differs](../ui/export-trace.md#export-trace-or-traces-export)).
+
+### `traces purge`
+
+Deletes traces from `local.db`, whether they were sent to a control plane or
+not. A copy the plane already has stays there.
+
+```bash
+fastaiagent traces purge --older-than-days 30                 # asks first
+fastaiagent traces purge --older-than-days 30 --attachments   # images and files too
+fastaiagent traces purge --attachments -y                     # everything, no prompt
+```
+
+A trace's notes, favorite and guardrail events go with it. Its images and files
+stay unless you pass `--attachments`; the command then says how many it kept and
+how to delete them. An image that a remaining trace also uses stays.
+
+`--attachments` also deletes images whose trace is already gone, for example
+after an earlier purge without it. Those saved in the last hour stay, because a
+run in progress saves its images before its trace appears; run the command again
+later to delete them.
+
+Since 1.115.0 the command then rebuilds the file, also when no trace matches, so
+that [deleted text cannot be read in it](../security.md#deleted-text-is-erased-from-the-file)
+and the file gets smaller.
+
+- It takes about 7 seconds for a 400 MB file and 10 to 15 for 1 GB, and needs
+  free disk space of up to twice the file's size.
+- Agents that use the same file wait meanwhile, for 5 seconds at most; after that
+  a step of the trace is not recorded, and the SDK logs a warning. For a file over about
+  500 MB, stop them first.
+- If another program keeps the file busy, the traces are still deleted, and the
+  command says that the file was not fully cleaned. Run it again later.
+
+Before 1.115.0 notes and favorites were left behind, and images left by an
+earlier purge could not be deleted. The next `traces purge` removes such notes
+and favorites, or only those older than `--older-than-days` when you pass it.
+
 ### `traces scrub-secrets`
 
 *New in 1.89.0.* Removes credentials that an SDK older than 1.89.0 may have
@@ -121,8 +161,21 @@ fastaiagent traces scrub-secrets -y          # no prompt
 The command scrubs exception text, keeps only the shareable fields of each
 guardrail `llm` config, and replaces any credential currently in your
 environment wherever it appears verbatim. It cannot recall spans that were
-already sent to the control plane, so it counts them separately: **rotate any
-key it reports there.**
+already sent to the control plane, so it also reports, of the spans that hold a
+credential:
+
+- **How many were already sent.** The plane confirmed them: rotate the key.
+- **How many may have been sent.** `local.db` does not show whether they were:
+  before 1.97.0 it did not record it. If the project was ever connected to a
+  control plane, rotate the key. If it never was, no plane has a copy.
+
+Until 1.115.0 both were reported as already sent, also in a project that never
+connected.
+
+Since 1.115.0 the command also rebuilds the file, as [`traces purge`](#traces-purge)
+does. Before, a removed key could still be read in it. If you scrubbed a key with
+an older version, run the command once more, even if it finds no credentials.
+`--dry-run` does not rebuild.
 
 ## `fastaiagent replay`
 
@@ -155,7 +208,7 @@ and the result reports `tool_dispositions` and `blocked_tool_calls`. See
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--step N` | `0` | Fork at this step. |
+| `--step N` | `0` | The step to label the rerun with (`fastaiagent.replay.fork_step`). The agent always reruns from the top. |
 | `--prompt TEXT` / `--input TEXT` | none | Modify the system prompt / the input. |
 | `--mode` | `live` | `live`, `recorded` or `deterministic`: how the model is called. |
 | `--on-miss` | `live` | `recorded` mode: `live` or `error` when the rerun asks for more model turns than were recorded. |
@@ -166,6 +219,14 @@ and the result reports `tool_dispositions` and `blocked_tool_calls`. See
 | `--rerun-db PATH` | the configured store | Write the rerun's trace to this `local.db` instead. |
 | `--export / --no-export` | `--no-export` | Export the rerun to the platform. A rerun is local-only by default. |
 | `--output PATH` | print | Write the result JSON here. |
+| `--without-middleware` | off | Rerun a run that had middleware without it. A trace records middleware names, not middleware, so the CLI refuses such a run otherwise; rerun it from Python with `with_middleware([...])` to keep it (1.115.0). |
+
+`steps_executed` in the result is the number of spans the rerun wrote (1.115.0).
+
+A rerun that a guardrail blocks, or whose model call fails, exits `1` with one
+message that says why (1.115.0; before, a traceback). A guardrail written as a
+Python function blocks a rerun from this command, because a trace does not store
+the function: rerun it with `fastaiagent ui --agent app.py:my_agent`.
 
 ## `fastaiagent eval`
 
@@ -285,6 +346,7 @@ fastaiagent ui reset-password
 | `--db PATH` | `./.fastaiagent/local.db` | Override the DB path. |
 | `--auth-file PATH` | `./.fastaiagent/auth.json` | Override the credentials file. |
 | `--agent SPEC` | none | Register an agent with the server. Repeatable. |
+| `--project-name NAME` | none | Show `NAME` in the header. A label only; it filters nothing. |
 
 ### `--agent`
 
@@ -594,7 +656,8 @@ Flags:
   `.fastaiagent/local.db`).
 
 Same JSON shape comes out of the Local UI's Export dialog. See
-[Export trace as JSON](../ui/export-trace.md) for the schema.
+[Export trace as JSON](../ui/export-trace.md) for the schema. `traces export` gives a
+[different file](../ui/export-trace.md#export-trace-or-traces-export): the recorded steps only.
 
 ## Next Steps
 

@@ -28,6 +28,7 @@ import weakref
 from collections.abc import Iterable
 from typing import Any, Protocol, runtime_checkable
 
+from fastaiagent._internal.serialization import whole_text
 from fastaiagent.learn.store import Fact, Scope
 
 _log = logging.getLogger(__name__)
@@ -184,7 +185,7 @@ class SemanticFactStore:
         if scope in ("user", "project") and scope_id == "":
             return []
         self._index_facts(self._inner.list_active(scope, scope_id, project_id))
-        emb = self._embedder.embed([query])[0]
+        emb = self._embedder.embed([whole_text(query)])[0]
 
         def own(chunk: Any) -> bool:
             m = chunk.metadata or {}

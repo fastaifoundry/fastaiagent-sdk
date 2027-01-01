@@ -85,6 +85,22 @@ describe("TracesTable", () => {
     expect(threadLink).toHaveAttribute("href", "/threads/session-demo");
   });
 
+  it("marks a cost that misses a model call with no price (1.115.0)", () => {
+    renderWithProviders(
+      <TracesTable
+        rows={[
+          { ...SAMPLE[0], cost_known: false },
+          { ...SAMPLE[1], total_cost_usd: 0.01, cost_known: true },
+        ]}
+      />
+    );
+    expect(screen.getByText("≥ $0.0042")).toHaveAttribute(
+      "title",
+      "at least this much: a model call had no price"
+    );
+    expect(screen.getByText("$0.0100")).not.toHaveAttribute("title");
+  });
+
   it("badges rows with a non-production source and leaves the rest alone (1.89.0)", () => {
     renderWithProviders(
       <TracesTable

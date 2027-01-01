@@ -184,7 +184,11 @@ def test_full_data_persists_when_trace_full_images_is_true(
         data=img.data,
         media_type=img.media_type,
     )
-    assert record.full_data == img.data
+    # A kept copy beside local.db since 1.115.0, not a BLOB in it.
+    assert record.full_data is None
+    assert record.original_bytes() == img.data
+    again = get_attachment(db=store._db, attachment_id=record.attachment_id)
+    assert again is not None and again.has_original() and again.original_bytes() == img.data
 
     cfg.trace_full_images = False
     os.environ.pop("FASTAIAGENT_TRACE_FULL_IMAGES", None)

@@ -10,6 +10,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 
 from fastaiagent.trace.provenance import non_production_filter
+from fastaiagent.trace.storage import TraceStore
+from fastaiagent.trace.top_steps import START_MISSING_SQL
 from fastaiagent.ui.deps import get_context, project_filter, require_session
 
 logger = logging.getLogger(__name__)
@@ -117,11 +119,16 @@ def overview(
         # failing previously flagged every clean run as failed.
         # And only the **root** span (1.89.0): a run that completed after a
         # ``warn`` guardrail has an ERROR guardrail span under an UNSET root.
+        # The trace's status is worked out as in the list, so a failed run whose
+        # root is not stored counts too (1.115.0).
         failing_day = db.fetchone(
-            f"""SELECT COUNT(DISTINCT trace_id) AS n FROM spans
-               WHERE status = 'ERROR' AND (parent_span_id IS NULL OR parent_span_id = '')
-                 AND start_time >= ? {pid_clause} {np_clause}""",
-            (day_ago, *pid_params, *np_params),
+            f"""SELECT COUNT(*) AS n FROM (
+                 SELECT trace_id FROM spans WHERE trace_id IN (
+                   SELECT trace_id FROM spans
+                   WHERE status = 'ERROR' AND start_time >= ? {pid_clause} {np_clause})
+                 GROUP BY trace_id
+                 HAVING MIN(start_time) >= ? AND {TraceStore.TRACE_STATUS_SQL} = 'ERROR')""",
+            (day_ago, *pid_params, *np_params, day_ago),
         )
         runs_week = db.fetchone(
             f"SELECT COUNT(*) AS n FROM eval_runs WHERE started_at >= ? {pid_clause}",
@@ -141,18 +148,19 @@ def overview(
         # ``swarm.pair``. This was the third hand-written copy of that aggregate
         # and the last one anybody thought to check, so it now shares
         # ``TraceStore``'s expression rather than repeating it.
-        from fastaiagent.trace.storage import TraceStore
-
         recent_traces = db.fetchall(
             f"""SELECT trace_id, {TraceStore.TRACE_NAME_SQL} AS name,
                       MIN(start_time) AS start_time,
-                      {TraceStore.TRACE_STATUS_SQL} AS status
+                      {TraceStore.TRACE_STATUS_SQL} AS status,
+                      {START_MISSING_SQL} AS start_missing
                FROM spans
-               WHERE 1=1 {pid_clause} {np_clause}
+               WHERE trace_id IN (
+                 SELECT trace_id FROM spans
+                 WHERE 1=1 {pid_clause} {np_clause}
+                 GROUP BY trace_id ORDER BY MIN(start_time) DESC LIMIT 5) {pid_clause}
                GROUP BY trace_id
-               ORDER BY start_time DESC
-               LIMIT 5""",
-            (*pid_params, *np_params),
+               ORDER BY start_time DESC""",
+            (*pid_params, *np_params, *pid_params),
         )
         recent_runs = db.fetchall(
             f"""SELECT run_id, run_name, dataset_name, pass_rate, started_at,
@@ -216,7 +224,9 @@ def overview(
             **eval_week,
             "pending_approvals_count": (pending_approvals["n"] if pending_approvals else 0),
             "failed_executions_count": (failed_executions["n"] if failed_executions else 0),
-            "recent_traces": recent_traces,
+            "recent_traces": [
+                {**r, "start_missing": bool(r["start_missing"])} for r in recent_traces
+            ],
             "recent_eval_runs": recent_runs,
             "prompt_changes_last_7d": prompt_changes,
             "agents_with_errors": [

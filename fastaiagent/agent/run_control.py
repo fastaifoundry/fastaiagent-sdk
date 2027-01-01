@@ -332,9 +332,9 @@ def check_before_model_call(turn: int | None = None, model: str | None = None) -
         if not usage.cost_known:
             raise RunLimitError(
                 f"max_cost_usd={control.max_cost_usd:g} cannot be checked: this run's "
-                "spend cannot be priced (a model with no rate). Set a rate with "
-                "set_rate_overrides() or the models.json 'pricing' block, or remove "
-                "max_cost_usd."
+                "spend cannot be priced (a model with no rate, or a server that sends no "
+                "token counts). Set a missing rate with set_rate_overrides() or the "
+                "models.json 'pricing' block, or remove max_cost_usd."
             )
         if usage.cost >= control.max_cost_usd:
             raise StopAgent(

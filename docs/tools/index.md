@@ -55,6 +55,23 @@ else:
     print(f"Error: {result.error}")
 ```
 
+### Text cut inside an emoji
+
+Another system that cuts text at a fixed length can leave half an emoji at the end of it.
+Python holds that half, but a request, a database or a web page cannot. **Since 1.115.0**
+it is replaced with `�`:
+
+- in what is sent to the model, from a tool, a prompt or a user message
+- in an approval's reason and the approver's name
+- in facts and knowledge base text
+- on the Local UI's pages
+
+Before, the run stopped with `UnicodeEncodeError`, after the tool had run, and stopped again
+on each resume. Such a run can be resumed after the upgrade, and the tool does not run again.
+
+Whole emojis and all other text are untouched. The trace in `local.db` keeps what the tool
+returned, so the `�` tells you which source cuts its text too short.
+
 ## OpenAI Format
 
 Tools are internally converted to OpenAI function-calling format for LLM communication:

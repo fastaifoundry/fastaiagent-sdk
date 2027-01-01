@@ -50,6 +50,14 @@ agent.run(["Summarize this.", Path("q3.csv")])
 | Multimodal in trace inspector + Replay    | Yes    |
 
 Input-only: image/audio generation and OCR-as-a-feature are out of scope.
+
+**Traces and replay.** A run's trace keeps a thumbnail and a sha256 of each
+image, PDF and (since 1.115.0) file in its input, and the input's layout, but
+not the bytes. A [replay](../replay/index.md#multimodal-inputs) rebuilds the
+input from the part's path, your `fastaiagent.trace.set_attachment_resolver`,
+or the copy the SDK keeps when `trace_full_images` is on
+(`FASTAIAGENT_TRACE_FULL_IMAGES=1`), and refuses when none has matching bytes.
+The kept copy is a file beside `local.db`, stored once per fingerprint.
 Which file types a given provider accepts natively varies — see the
 [File routing matrix](files.md#what-each-provider-accepts-natively).
 

@@ -18,6 +18,20 @@ describe("TraceStatusBadge", () => {
     expect(screen.getByText("OK")).toBeInTheDocument();
   });
 
+  it("says the start is not saved in place of a green OK", () => {
+    render(<TraceStatusBadge status="UNSET" startMissing />);
+    expect(screen.queryByText("OK")).toBeNull();
+    const badge = screen.getByText("Start not saved").parentElement;
+    expect(badge?.title).toContain("stopped before it finished");
+    expect(badge?.title).toContain("own request tracing");
+  });
+
+  it("still says ERROR when a saved step failed", () => {
+    render(<TraceStatusBadge status="ERROR" startMissing />);
+    expect(screen.getByText("ERROR")).toBeInTheDocument();
+    expect(screen.queryByText("Start not saved")).toBeNull();
+  });
+
   it("falls through to warning styling on unknown statuses", () => {
     const { container } = render(<TraceStatusBadge status="WEIRD" />);
     expect(screen.getByText("WEIRD")).toBeInTheDocument();

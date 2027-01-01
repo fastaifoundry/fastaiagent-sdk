@@ -44,6 +44,31 @@ describe("SpanTree", () => {
     expect(screen.getByText("retrieval.lookup")).toBeInTheDocument();
   });
 
+  it("draws the steps whose parent is not saved below the first, on one timeline", () => {
+    // A run killed part-way (1.115.0): its first step is missing, these are left.
+    const { container } = render(
+      <SpanTree
+        tree={span("a", "llm.first", 1000, 2000)}
+        others={[
+          span("b", "tool.look_up", 2000, 2500),
+          span("c", "agent.second", 3000, 5000, [span("d", "llm.second", 3000, 4000)]),
+        ]}
+        selectedSpanId={null}
+        onSelect={() => {}}
+      />
+    );
+    expect(screen.getAllByRole("button").map((b) => b.querySelector("span")?.textContent)).toEqual(
+      ["llm.first", "tool.look_up", "agent.second", "llm.second"]
+    );
+    const bars = [...container.querySelectorAll<HTMLElement>("[style*='width']")];
+    expect(bars.map((b) => [b.style.left, b.style.width])).toEqual([
+      ["0%", "25%"],
+      ["25%", "12.5%"],
+      ["50%", "50%"],
+      ["50%", "25%"],
+    ]);
+  });
+
   it("calls onSelect with the clicked span", () => {
     const onSelect = vi.fn();
     render(

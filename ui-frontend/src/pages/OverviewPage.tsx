@@ -37,7 +37,13 @@ interface OverviewPayload {
   eval_gate_failures_7d?: number;
   pending_approvals_count: number;
   failed_executions_count: number;
-  recent_traces: { trace_id: string; name: string; start_time: string; status: string }[];
+  recent_traces: {
+    trace_id: string;
+    name: string;
+    start_time: string;
+    status: string;
+    start_missing?: boolean;
+  }[];
   recent_eval_runs: {
     run_id: string;
     run_name: string;
@@ -177,7 +183,11 @@ export function OverviewPage() {
                   >
                     {t.name || t.trace_id}
                   </Link>
-                  <TraceStatusBadge status={t.status} className="shrink-0" />
+                  <TraceStatusBadge
+                    status={t.status}
+                    startMissing={t.start_missing}
+                    className="shrink-0"
+                  />
                 </li>
               ))}
             </ul>

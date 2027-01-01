@@ -23,8 +23,10 @@ from typing import Any
 
 from fastaiagent._internal.storage import SQLiteHelper
 from fastaiagent._version import __version__
+from fastaiagent.trace.storage import duration_ms as _duration_ms
+from fastaiagent.trace.top_steps import run_status, run_steps
 from fastaiagent.ui.attrs import attr, trace_cost_usd
-from fastaiagent.ui.pricing import compute_cost_usd
+from fastaiagent.ui.trace_cost import estimated_cost, rollup_spans
 
 EXPORT_VERSION = "1.0"
 
@@ -51,7 +53,9 @@ def build_export_payload(
         raise KeyError(trace_id)
 
     spans: list[dict[str, Any]] = []
-    root: dict[str, Any] | None = None
+    # The root, or without one the first step whose parent is not stored (1.115.0).
+    root: dict[str, Any] = (run_steps(span_rows) or span_rows)[0]
+    has_root = not root.get("parent_span_id")
     total_tokens = 0
     total_cost = 0.0
     execution_id: str | None = None
@@ -70,17 +74,7 @@ def build_export_payload(
 
         # Per-span cost: reported wins, else compute from tokens.
         reported = trace_cost_usd(attrs)
-        if reported is not None:
-            cost = reported
-        else:
-            cost = (
-                compute_cost_usd(
-                    attrs.get("gen_ai.request.model"),
-                    attrs.get("gen_ai.usage.input_tokens"),
-                    attrs.get("gen_ai.usage.output_tokens"),
-                )
-                or 0.0
-            )
+        cost = reported if reported is not None else estimated_cost(attrs) or 0.0
 
         in_t = attrs.get("gen_ai.usage.input_tokens")
         out_t = attrs.get("gen_ai.usage.output_tokens")
@@ -105,12 +99,11 @@ def build_export_payload(
                 "events": events,
                 "model": attrs.get("gen_ai.request.model"),
                 "tokens": tokens,
-                "cost": round(cost, 6) if cost else None,
+                "cost": round(cost, 8) if cost else None,
             }
         )
 
-        if not row.get("parent_span_id"):
-            root = row
+        if row is root:
             runner_type = str(attr(attrs, "runner.type") or "agent")
             runner_name = (
                 attr(attrs, "agent.name")
@@ -127,17 +120,21 @@ def build_export_payload(
         if tokens:
             total_tokens += tokens.get("input", 0) + tokens.get("output", 0)
 
-    if root is None:
-        root = span_rows[0]
-
     trace_payload = {
         "trace_id": trace_id,
         "name": root.get("name") or "",
-        "status": root.get("status") or "OK",
+        "status": run_status(span_rows),
         "started_at": root.get("start_time"),
-        "duration_ms": _duration_ms(root.get("start_time"), root.get("end_time")),
+        "duration_ms": _duration_ms(
+            root.get("start_time"),
+            root.get("end_time")
+            if has_root
+            else max((r.get("end_time") or "" for r in span_rows), default=None),
+        ),
         "total_tokens": total_tokens,
-        "total_cost": round(total_cost, 6) if total_cost else 0.0,
+        "total_cost": round(total_cost, 8) if total_cost else 0.0,
+        # False: a model call has no price, so ``total_cost`` misses it (1.115.0).
+        "cost_known": not rollup_spans(span_rows).unpriced,
         "workflow_type": runner_type,
         "runner": runner_name,
         "execution_id": execution_id,
@@ -195,7 +192,14 @@ def build_export_payload(
             "created_at": att.get("created_at"),
         }
         if include_attachments:
-            blob = att.get("full_data") or att.get("thumbnail") or b""
+            from fastaiagent.trace.attachments import _content_path
+
+            # The original: the row's BLOB (before 1.115.0), else the kept copy.
+            blob = att.get("full_data")
+            kept = _content_path(db, payload["metadata"] or {}) if blob is None else None
+            if kept is not None:
+                blob = Path(kept).read_bytes()
+            blob = blob or att.get("thumbnail") or b""
             payload["included"] = True
             payload["attachment_data"] = base64.b64encode(blob).decode("ascii")
         else:
@@ -277,17 +281,6 @@ def _maybe_load(value: Any) -> Any:
         return json.loads(stripped)
     except json.JSONDecodeError:
         return value
-
-
-def _duration_ms(start: Any, end: Any) -> int | None:
-    if not start or not end:
-        return None
-    try:
-        a = datetime.fromisoformat(str(start))
-        b = datetime.fromisoformat(str(end))
-    except (TypeError, ValueError):
-        return None
-    return int((b - a).total_seconds() * 1000)
 
 
 # ---------------------------------------------------------------------------

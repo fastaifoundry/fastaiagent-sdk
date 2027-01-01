@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -11,6 +12,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from fastaiagent._internal.serialization import whole_text
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +57,33 @@ def _enable_wal(conn: sqlite3.Connection, db_path: Path) -> None:
                 raise
             time.sleep(0.05 * (attempt + 1))
     logger.debug("Could not switch %s to WAL — another process holds it", db_path)
+
+
+def saved_text_patterns(text: str) -> list[str]:
+    """``LIKE`` patterns (with ``ESCAPE '\\'``) that find ``text`` in a JSON column.
+
+    JSON writes ``é`` as ``\\u00e9``, and once more when the value is itself JSON, as
+    saved messages and tool arguments are. ``%`` and ``_`` stand for themselves.
+    """
+    forms = [text]
+    for _ in range(3):
+        forms.append(json.dumps(forms[-1])[1:-1])
+    return [
+        "%" + form.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        for form in dict.fromkeys(forms)
+    ]
+
+
+def _run(
+    conn: sqlite3.Connection, sql: str, params: tuple[Any, ...] | dict[str, Any]
+) -> sqlite3.Cursor:
+    """Run one statement. A TEXT column cannot hold half an emoji: SQLite refuses the
+    value before it runs anything, so the statement is run again with it replaced
+    (1.115.0). A fact, or the approval of a run, was lost or raised here."""
+    try:
+        return conn.execute(sql, params)
+    except UnicodeEncodeError:
+        return conn.execute(sql, whole_text(params))
 
 
 class SQLiteHelper:
@@ -113,7 +143,8 @@ class SQLiteHelper:
         # already serializes writers correctly, and a small write lock
         # keeps SQLITE_BUSY churn down under contention.
         self._tls = threading.local()
-        self._connections: list[sqlite3.Connection] = []
+        # Each with the thread and the process that opened it.
+        self._connections: list[tuple[threading.Thread, int, sqlite3.Connection]] = []
         self._connections_lock = threading.Lock()
         # Reentrant: ``exclusive()`` holds this for a whole read-modify-write
         # sequence while the statements inside it still go through ``execute()``.
@@ -173,9 +204,7 @@ class SQLiteHelper:
             conn = sqlite3.connect(self._memory_uri, uri=True, check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout=5000")
-            with self._connections_lock:
-                self._connections.append(conn)
-            self._tls.conn = conn
+            self._keep(conn)
             return conn
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
@@ -197,10 +226,32 @@ class SQLiteHelper:
         # files (SQLite uses the umask, typically 0o644) and pre-existing
         # world-readable DBs from older installs. Only removes group/other bits.
         self._tighten_perms(self.db_path, 0o600)
-        with self._connections_lock:
-            self._connections.append(conn)
-        self._tls.conn = conn
+        # Overwrite what a DELETE or UPDATE removes (1.115.0). SQLite only marks
+        # the space free, so a purged prompt or a scrubbed key could still be
+        # read in the file. Per connection, and any SQLite reads the result.
+        conn.execute("PRAGMA secure_delete=ON")
+        self._keep(conn)
         return conn
+
+    def _keep(self, conn: sqlite3.Connection) -> None:
+        """Keep ``conn`` for this thread, and close those whose thread has ended (1.115.0).
+
+        They stayed open until :meth:`close`. Checkpoints go to the plane on a new thread
+        each, and a web server may run each agent on one, so a program that stays up ran out
+        of open files. A forked child leaves its parent's connections alone: the parent may
+        have been using one at that moment, and closing the copy would then never return.
+        """
+        pid = os.getpid()
+        with self._connections_lock:
+            ended = [c for c in self._connections if c[1] == pid and not c[0].is_alive()]
+            self._connections = [c for c in self._connections if c not in ended]
+            self._connections.append((threading.current_thread(), pid, conn))
+        self._tls.conn = conn
+        for _, _, old in ended:
+            try:
+                old.close()
+            except sqlite3.Error:
+                logger.debug("Could not close an ended thread's connection", exc_info=True)
 
     @contextmanager
     def _statement(self) -> Iterator[None]:
@@ -268,7 +319,7 @@ class SQLiteHelper:
         """Execute a SQL statement."""
         conn = self._get_conn()
         with self._statement(), self._write_lock:
-            cursor = conn.execute(sql, params)
+            cursor = _run(conn, sql, params)
             if not self._in_exclusive():
                 conn.commit()
             return cursor
@@ -293,7 +344,7 @@ class SQLiteHelper:
         # write lock here.
         conn = self._get_conn()
         with self._statement():
-            cursor = conn.execute(sql, params)
+            cursor = _run(conn, sql, params)
             row = cursor.fetchone()
         if row is None:
             return None
@@ -305,8 +356,59 @@ class SQLiteHelper:
         """Execute a query and return all rows as dicts."""
         conn = self._get_conn()
         with self._statement():
-            cursor = conn.execute(sql, params)
+            cursor = _run(conn, sql, params)
             return [dict(row) for row in cursor.fetchall()]
+
+    def erase_deleted(self, *, rebuild: bool = False) -> str | None:
+        """Finish making deleted content unreadable in the file (1.115.0).
+
+        ``secure_delete`` overwrites each deleted row, but its words stay in a
+        full-text index until the index is merged, and its old pages stay in the
+        ``-wal`` file while another program has the database open. ``rebuild``
+        also rewrites the whole file, which clears what was deleted before
+        1.115.0 and makes the file smaller. It takes 10 to 15 seconds for 1 GB,
+        holds off other writers for about 5 of them (the most they wait), and
+        needs free disk space up to twice the file.
+
+        Returns ``None``, or why it could not finish. Never raises: the rows are
+        gone from every query either way.
+        """
+        if self._memory_uri is not None:
+            return None
+        try:
+            for row in self.fetchall(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%USING fts5%'"
+            ):
+                self._merge_index(row["name"])
+            if rebuild:
+                self.execute("VACUUM")
+            # Another connection's own checkpoint makes this one return at once,
+            # without the usual wait, so try again for as long as that wait.
+            deadline = time.monotonic() + 5
+            while (self.fetchone("PRAGMA wal_checkpoint(TRUNCATE)") or {}).get("busy"):
+                if time.monotonic() > deadline:
+                    return "another program is using it"
+                time.sleep(0.05)
+        except sqlite3.Error as exc:
+            logger.debug("Could not erase deleted content in %s", self.db_path, exc_info=True)
+            return str(exc)
+        return None
+
+    def _merge_index(self, name: str) -> None:
+        """Merge a full-text index, which drops the words of deleted rows.
+
+        In small steps, as SQLite documents, with a pause so that other writers get
+        in between. ``optimize`` does it in one, and holds them off for seconds at 1 GB.
+        """
+        conn = self._get_conn()
+        pages = -250  # negative: start on the whole index, then carry on
+        while True:
+            before = conn.total_changes
+            self.execute(f"INSERT INTO {name}({name}, rank) VALUES ('merge', ?)", (pages,))
+            if pages > 0 and conn.total_changes - before < 2:  # nothing left to merge
+                return
+            pages = 250
+            time.sleep(0.005)
 
     def close(self, timeout: float = 5.0) -> None:
         """Close every per-thread connection opened so far.
@@ -341,7 +443,7 @@ class SQLiteHelper:
             return
 
         with self._connections_lock:
-            for conn in self._connections:
+            for _, _, conn in self._connections:
                 try:
                     conn.close()
                 except sqlite3.Error:

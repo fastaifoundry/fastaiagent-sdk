@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from fastaiagent._internal.callable_module import make_module_callable
+from fastaiagent._internal.serialization import whole_text
 
 # Set by the chain executor at the start of execute_chain / Chain.resume so
 # interrupt() and (Phase 3) @idempotent can read the active execution id.
@@ -55,6 +56,9 @@ class InterruptSignal(Exception):  # noqa: N818  (public API name from v1 spec)
     """
 
     def __init__(self, reason: str, context: dict[str, Any]):
+        # It is saved, sent to the plane and shown: half an emoji in it crashed the run
+        # instead of pausing it (1.115.0). ``context`` is saved as JSON, which holds one.
+        reason = whole_text(reason)
         super().__init__(reason)
         self.reason = reason
         self.context = context

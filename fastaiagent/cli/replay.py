@@ -67,6 +67,14 @@ def fork_and_rerun(
     export: bool = typer.Option(
         False, "--export/--no-export", help="Export the rerun to the plane (off by default)."
     ),
+    without_middleware: bool = typer.Option(
+        False,
+        "--without-middleware",
+        help=(
+            "Rerun a run that had middleware without it, on purpose. A trace does not "
+            "record middleware objects, so the CLI refuses such a run otherwise."
+        ),
+    ),
 ) -> None:
     """Fork a past trace at a step, optionally modify it, and rerun it.
 
@@ -77,10 +85,15 @@ def fork_and_rerun(
     blocked (``--tools block``, the default). Use ``--stub NAME=JSON`` or
     ``--allow-tool NAME`` per tool, or ``--tools live`` for the old behaviour.
     The rerun is not exported unless you pass ``--export``.
+
+    Since 1.115.0 a run that had middleware is refused: the CLI cannot rebuild
+    middleware objects from a trace. Rerun it from Python with
+    ``with_middleware([...])``, or pass ``--without-middleware`` to rerun without.
     """
     from fastaiagent._internal.errors import ReplayError
     from fastaiagent.trace.replay import Replay
     from fastaiagent.trace.storage import TraceStore
+    from fastaiagent.ui.llm_errors import describe_rerun_failure
 
     stubs: dict[str, object] = {}
     for item in stub:
@@ -112,9 +125,19 @@ def fork_and_rerun(
             forked.with_trace_db(rerun_db)
         if export:
             forked.with_export(True)
-        result = forked.rerun()
+        if without_middleware:
+            forked.with_middleware([])
     except ReplayError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from exc
+    try:
+        result = forked.rerun()
+    except Exception as exc:
+        # A blocked rerun or a failed model call was a page of traceback (1.115.0).
+        known = describe_rerun_failure(exc, forked)
+        if known is None:
+            raise
+        console.print(f"[red]{escape(known[1])}[/red]")
         raise typer.Exit(1) from exc
 
     payload = {

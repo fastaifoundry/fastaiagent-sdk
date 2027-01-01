@@ -7,6 +7,483 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.115.0] - 2026-12-31 — Agent Replay and tracing do what they say
+
+Two audits on real models, one of Agent Replay and one of tracing, found places where a rerun, a
+stream, a trace or a cost was not what it claimed to be. This release fixes them. No function was
+removed or renamed, but some runs that used to end with a wrong result now stop with an error.
+
+New: `PromptRegistry().get("support-prompt", label="production")` runs the prompt version deployed on the
+platform. Without `label` nothing changes.
+
+**Before you upgrade:** if your `local.db` is over 300 MB, stop your running agents first. The search
+index is rebuilt once, which takes about 15 seconds per GB.
+
+**Your program may behave differently if you:**
+
+- **replay runs:** a rerun that would mislead now stops with a `ReplayError` that names the fix.
+- **leave an `astream()` loop with `break`, or run your own code inside it:** stopping early no longer
+  changes the next run, whose time limit could be ignored and whose charge could be skipped. Your code
+  in the loop is no longer part of the run.
+- **stream, use a gateway, or set `max_tokens`:** three kinds of broken reply now raise. A reply that
+  failed halfway was returned as complete, an error sent with HTTP 200 as an empty answer, and a tool
+  call that `max_tokens` cut off could run with default values.
+- **set `max_cost_usd` or `cost_limit`:** a streamed run without token counts was taken as free. Its cost is
+  now "not known", so the limit stops it. The newest models have their right price.
+- **trace calls made with the OpenAI or Anthropic SDK itself:** their token and cost numbers change,
+  because cached prompts were left out.
+
+**Check your data if you:**
+
+- **keep prompts from the control plane:** `TraceData.publish()` ignored `FASTAIAGENT_TRACE_PAYLOADS=0`,
+  `connect(export_traces=False)` after a `connect()` went on sending, and a `RedactionPolicy` left some
+  prompts and error texts readable. What was already sent stays on the control plane.
+- **delete traces or scrub keys:** images, notes and readable text stayed on the machine. Run
+  `fastaiagent traces purge` or `traces scrub-secrets` once after upgrading.
+- **have a connected app that went quiet:** one item the plane could not take held back every later one.
+  What waits is sent after the upgrade, and those traces count toward a monthly trace limit.
+
+The details of each are below.
+
+### Changed — a rerun may now refuse
+
+- **A run that had middleware is refused unless you pass the middleware.** A trace records
+  middleware names, not the objects, and a rerun dropped them: a `RedactPII` agent's rerun sent the
+  raw email and phone number to the provider, and `ToolBudget(max_calls=1)` let the tool run twice.
+  Pass it with `forked.with_middleware(agent.middleware)`, or `with_middleware([])` to rerun without
+  it on purpose; CLI `fastaiagent replay fork --without-middleware`. In the Local UI a
+  `ui --agent` runner with the trace's agent name supplies its own middleware; otherwise the fork
+  dialog asks you to tick "Rerun without middleware".
+- **A streamed run recorded before 1.115.0 is refused.** `stream()` / `astream()` did not record
+  the agent's setup, so its rerun ran on a default model with no prompt, tools or guardrails, and
+  recorded mode reported a match. Every `fastaiagent agent serve` `/run/stream` request made such a
+  trace. Streamed runs now record the same setup as `run()`; run the agent again and replay the new
+  trace.
+- **A multimodal input is rebuilt, or the rerun is refused.** An unmodified rerun of an image run
+  sent the model a text marker (`[image:image/png:780b]`) instead of the image, and a CSV `File`
+  part was not recorded at all. The run's root now records the input's parts (`agent.input.parts`)
+  with a sha256 for each file, and a rerun rebuilds each from your
+  `fastaiagent.trace.set_attachment_resolver(fn)`, the file it was read from (`Image.from_file`
+  now keeps `source_path`), the copy kept with `FASTAIAGENT_TRACE_FULL_IMAGES=1`, or its URL —
+  each checked against the sha256. When none has the bytes it refuses; pass the input with
+  `modify_input([...])`. Runs with media recorded before 1.115.0 refuse the same way: they kept
+  only a text summary.
+- **A tool allowed to run live is the agent's own tool.** It was looked up by name in the process
+  registry, so with two tools of one name the rerun ran the other one and reported it `live` (a
+  carrier agent backed by DHL answered "shipped via FedEx"). Now the Local UI uses the matching
+  `ui --agent` runner's own tools, and elsewhere a registry tool runs only if its description and
+  parameters match the recorded tool; a different one is blocked with the reason (pass the right
+  one with `with_tool_override`). The fork dialog's live option follows the same rule: it offered a
+  runner's `register=False` tool that the rerun could not find.
+- **The `RunContext` check runs in every mode.** Recorded mode with `on_miss="error"` skipped it, and
+  an allowed tool that needs a context failed mid-run with "missing 1 required positional argument".
+- **`ReplayResult.steps_executed` counts the spans the rerun wrote** (0 with tracing off). It was
+  the original's step count minus the fork step.
+- **Kept attachment bytes are files, one per content.** With `FASTAIAGENT_TRACE_FULL_IMAGES=1` the
+  original is written once to `attachments/<sha256>` beside `local.db` (mode 0600) instead of a
+  BLOB in every row: ten runs of one 17 MB image grew `local.db` by 192 MB. Rows written before
+  keep their BLOB and still read. Read either with `AttachmentRecord.original_bytes()`;
+  `full_data` is `None` on new rows.
+
+### Changed — inside an `async for` over `astream()`
+
+Your code in the loop is no longer part of the run (see the first item under Fixed):
+
+- A span you open there is its own trace. Put `with trace_context("request"):` around the whole
+  stream to keep your spans and the agent's in one trace. On a control plane each extra trace counts
+  toward the monthly trace limit.
+- OpenTelemetry's `get_current_span()` there no longer returns the agent's span.
+- An agent you run there is its own run: its own time limit, trace and checkpoints.
+
+### Fixed
+
+- **Stopping a stream early changed the next run.** After `break` in
+  `async for event in agent.astream(...)`, the next run in the same task counted as part of the
+  stopped one. Its `timeout_seconds` was ignored; an `@idempotent` tool returned the stopped run's
+  result without running, so a second charge was reported as made and was not; both runs shared one
+  trace; the second wrote no run-end checkpoint; and code outside any run still saw the stopped
+  run's `RunContext`. The stopped run was also marked as failed. Two streams read in turn in one task
+  mixed their traces the same way. `Agent`, `Swarm` and `Supervisor` streams are fixed; `run()`,
+  `arun()` and `stream()` are unchanged, and a stream read to the end gives the same events and
+  result. See [Stopping a stream early](docs/streaming/index.md#stopping-a-stream-early).
+- **A streamed run could slip past a cost limit.** Read this one if you stream through a gateway or
+  proxy that does not pass token counts on. Such a run said it cost exactly 0.0 (`cost_known=True`),
+  so `max_cost_usd` never stopped it and `cost_limit` passed it. Its cost is now "not known", as
+  `run()` always said: `max_cost_usd` raises `RunLimitError` before the second model call, and
+  `cost_limit` blocks unless you set `on_error="allow"`. Nothing changes for a server that sends the
+  counts, for a run without a cost limit, or for `ollama`, `lmstudio` and `vllm`, which are free.
+  - The messages of both limits, and of the `CostUnder` scorer, blamed a model with no rate. They now
+    name missing token counts too.
+- **A streamed Groq run reported twice its real tokens and cost.** Groq sends the token counts of a
+  streamed reply twice, and both were added up. So `result.tokens_used` and `result.cost` were
+  doubled, and `max_total_tokens`, `max_cost_usd` and `cost_limit` stopped a run at half of what they
+  allow. Each reply is now counted once, on any OpenAI-compatible server that repeats its counts or
+  sends a running total. If you raised a limit to make up for this, lower it again. `astream()` gives
+  one `Usage` event per reply. The tokens and cost of the model calls in a trace were always right;
+  the total on the run's own step (`agent.tokens_used`) was doubled too.
+- **A reply that failed halfway was returned as a complete answer.** Read this one if you stream. A
+  provider can start a reply and then send an error in the stream, an overloaded model for example.
+  The error was skipped: `stream()` and `astream()` ended as `completed` with the text so far, memory
+  saved it, and a tool call cut off halfway ran with its default values. They now raise the
+  `LLMProviderError` (or `LLMRateLimitError`) that `run()` raises, and the trace shows a failed run,
+  in the Local UI and on a control plane. This covers Anthropic, Gemini, Ollama and every
+  OpenAI-compatible provider. If nothing of the reply has arrived yet, `max_retries` and `fallbacks`
+  now start; they did not.
+  - `max_retries` no longer starts a reply over once part of it has arrived. A connection that
+    dropped halfway gave the first part twice ("Half anHalf an answer."); it now raises, as
+    `fallbacks` always did. See [Error handling](docs/streaming/index.md#error-handling).
+- **An error sent with HTTP 200 was returned as an empty answer.** Read this one if you use
+  OpenRouter, a gateway or a local model server. Some servers answer "200 OK" and put only an error
+  in the body: OpenRouter does it when the model's provider fails, and LM Studio has done it for a
+  `base_url` without `/v1`. The run ended as `completed` with no text (or half of it), memory saved
+  that, and `max_retries` and `fallbacks` never started. `run()` and `stream()` now raise the
+  server's own error as an `LLMProviderError` (or `LLMRateLimitError`), and the retries and fallbacks
+  you set start as for any other error. The Local UI and a control plane show a failed run.
+  - A 200 that holds neither an answer nor an error raises too. It gave an empty answer, or a bare
+    `IndexError`, `TypeError` or `AttributeError`. This includes a server that ignores `stream` and
+    sends its reply in one piece: `stream()` lost that reply, and now says so.
+  - An empty answer from the model itself is still returned, and so is a prompt that Gemini blocks.
+  - `stream()` also reads events written as `data:{...}`, without a space after the colon. The format
+    allows it; such a reply was read as empty.
+- **A tool could run with arguments that `max_tokens` had cut off.** Read this one if you set
+  `max_tokens` and your tools take long text. When the limit fell in the middle of a tool call, the
+  tool ran with what had arrived and its default values for the rest: asked for a long email, Claude
+  "sent" it four times with an empty body. With only required arguments the model tried again until
+  `max_iterations`, or the run ended as `completed` with no answer, or in a bare `JSONDecodeError`.
+  The run now raises an `LLMError` that names the tool and says to raise `max_tokens`, and no tool of
+  that reply runs. It is the same for `run()` and `stream()`, on every provider. A run that got
+  through after such a reply now stops there. A plain text answer that reaches the limit is still
+  returned. See [Agent configuration](docs/agents/index.md#agent-configuration).
+  - A tool also no longer runs when the model writes arguments that are not a valid JSON object. The
+    model is told, and can send the call again. `run()` ended in a `JSONDecodeError`; `stream()` ran
+    the tool with no arguments.
+  - If you call `LLMClient` yourself: `complete()` on OpenAI and compatible providers raises the same
+    `LLMError` instead of `JSONDecodeError`. A stream gives no `ToolCallEnd` for such a call (it gave
+    one with empty arguments); the call is listed on `StreamDone.unfinished_calls`.
+- **`TraceData.publish()` sent content you had switched off.** It ignored
+  `FASTAIAGENT_TRACE_PAYLOADS=0` and an installed redaction policy and sent the full stored trace,
+  prompts and outputs included. It now sends what the automatic export sends. With neither setting
+  the content is the same as before, except that a credential in an old error message is masked.
+  Traces already published keep their content on the plane; upgrading does not remove it. To
+  publish content on purpose, set `FASTAIAGENT_TRACE_PAYLOADS=1` for that script.
+- **`connect(export_traces=False)` did not stop traces after an earlier `connect()`.** In a notebook
+  where the cell was changed and run again, prompts kept going to the plane, while the log said no
+  exporter was registered. Now what still waits is sent and the sender stops. The call can wait for
+  that as `disconnect()` does (up to about 30 seconds when the plane does not answer). A program that
+  connects once is unchanged. See [Parameters](docs/platform/index.md#parameters).
+  - `connect()` called again also started one more sender each time: a trace could be sent twice (the
+    plane ignores the copy), `disconnect()` could leave a trace unsent, and threads added up. There is
+    now one. With another key or target, traces just recorded go out on the old connection first.
+- **`disconnect()` left traces, approvals and eval results behind.** After a short outage it sent
+  nothing, although the plane was back: the background try had failed and nothing started another.
+  They went out only if a later program on the machine ran an agent, so a one-off container never
+  sent them, and nothing said so. An approval or eval result recorded just before `disconnect()`
+  could be left behind on a healthy plane too, and so could a few spans of a large burst. Now
+  `disconnect()` sends until nothing waits. When the plane is still down it tries once more (about 1.5
+  seconds, or about 30 when the plane does not answer) and all of it stays queued. A backlog sent this
+  way counts toward a monthly trace limit, as it would have later. See
+  [Disconnecting](docs/platform/index.md#disconnecting).
+- **The plane often missed the last checkpoints of a run.** Read this one if you pause runs for an
+  approval. A checkpoint written while an earlier one was being sent stayed on the machine until its
+  next run. For a paused run that was the pause itself: another machine could not approve it and
+  raised `AlreadyResumed`, although nobody had. A chain that ended in plain code showed as unfinished
+  on the plane, or not at all. Such a checkpoint now goes out right after the one being sent.
+  - `disconnect()` waits for a send that is running and then sends the rest; it left them behind.
+  - A program that ends without `disconnect()` now sends what still waits. It tries once, for 10
+    seconds at most, and what the plane did not take stays queued. A program that ended at once with a
+    checkpoint still waiting can end a little later: about 0.3 seconds when each request takes 0.1.
+  - Checkpoints that an older version left behind go out with the next connected program that uses the
+    same checkpoint database. `export_checkpoints=False` still sends none. See
+    [Connected checkpoints](docs/durability/connected-checkpoints.md#local-first-non-blocking-one-deliberate-loss).
+- **A program that stays up ran out of open files.** Read this one if your server runs each agent on a
+  new thread, or is connected to a plane and uses checkpoints. Each thread's database connection stayed
+  open after the thread had ended, about two more open files for each. With 256 allowed, a common
+  default on macOS, every run from the 63rd on failed with "unable to open database file" and left no
+  trace. These connections are now closed.
+- **One bad span stopped every later trace from reaching the plane.** The exporter sends the oldest
+  waiting spans as one batch, and a batch that failed stayed at the front of the queue for up to 7
+  days, across restarts. Three things caused it: a backlog over the plane's request size limit after
+  an outage, text cut in the middle of an emoji, and a `NaN` or infinity in an attribute, such as
+  `run(metadata={"score": nan})`. The last two gave no warning. Now a refused batch (HTTP 400, 413 or
+  422) is sent in halves; a span the plane refuses on its own stays in `local.db`, is not sent again,
+  and one warning names it; and half an emoji goes as `�`, `NaN` as text. A wrong key, a missing
+  permission, a rate limit or an outage still discards nothing. A process that is stuck now sends its
+  waiting traces after the upgrade, and those count toward a monthly trace limit.
+- **One bad checkpoint, approval event or eval run stopped every later one of its kind.** The same
+  fault in the three other queues, across restarts:
+  - *Checkpoints:* a `NaN`, an infinity or half an emoji in a run's state. Later runs could not be
+    restored from the plane, and each write printed a raw traceback. The numbers now go as text and
+    the checkpoint's `metadata.non_finite` says where, so a restored run gets the number back.
+  - *Eval results:* half an emoji or a zero byte in a scorer's reason, or a run name over 255
+    characters. No warning. *Approval events:* a zero byte in the reason. No warning.
+  - Half an emoji goes as `�`, and so does a zero byte in the last two. When a batch of eval runs or
+    approval events still fails (HTTP 400, 413, 422 or 5xx), its items are sent one by one, in order.
+    The one that fails stays queued and one warning names it. When the plane is down, one empty
+    request shows it and everything waits, as before.
+- **An approval event the plane refused was marked as sent.** The plane answers 201 and names the
+  event it did not store, for example one with a `resolver` over 200 characters. The SDK did not read
+  that, so the plane never learned the run was approved. Such an event is now kept in `local.db` as
+  not sent, and one warning gives the plane's reason.
+- **Text cut in the middle of an emoji crashed the run.** Another system that cuts text at a fixed
+  length can leave half an emoji, and no request, database or web page can carry one. It is now
+  replaced with `�`; whole emojis and all other text are unchanged, and the trace in `local.db` keeps
+  the original. See [Text cut inside an emoji](docs/tools/index.md#text-cut-inside-an-emoji).
+  - *Runs:* in a user message, a prompt or a tool's text or Pydantic result, the run stopped with
+    `UnicodeEncodeError` before the model was asked, after the tool had run, and again on every
+    resume. Such a run can now be resumed; its tool does not run twice. All providers.
+  - *Approvals:* in the reason, the run crashed instead of pausing. In the approver's name, the
+    plane was never told of the approval, without a warning.
+  - *Facts and knowledge bases:* `Memory.persist()` and `LocalKB.add()` raised.
+  - *Local UI:* the page of a trace, a run's state or an eval run answered 500, and the trace page
+    said the trace did not exist. `fastaiagent traces export` and a paused run on
+    `fastaiagent agent serve` failed the same way.
+- **Two messages about unsent traces were wrong.**
+  - *`traces scrub-secrets`* told a project that never connected that its spans "were already sent to
+    the control plane". It now counts the spans the plane confirmed, and separately those that may
+    have been sent. `local.db` did not record this before 1.97.0, so it does not call those safe: if
+    the project was ever connected, rotate the key. `StoredScrubReport.already_sent` counts only the
+    confirmed ones; `maybe_sent` is new.
+  - *The "buffer bound hit" warning* advised `traces prune`, which keeps exactly those spans. It now
+    names `traces purge --older-than-days N`, which deletes them.
+- **`traces prune` deleted traces imported from a version before 0.8.** The import marked them as
+  confirmed by the plane, which never had them. It now marks them as kept; they are still not sent.
+  Traces imported by 1.97.0 to 1.114.0 keep the old mark. If prune deleted yours,
+  `fastaiagent migrate --force` imports them again from the old `traces.db`.
+- **A `RedactionPolicy` missed some places.** Read this one if you use a policy. Without one nothing
+  changes, and a policy with its own shorter `apply_to_keys` still covers only those fields of a trace.
+  - *Third-party tracing:* with `enable_otel_capture()`, prompts and replies that OpenInference or
+    OpenLLMetry store under numbered fields (`llm.input_messages.0.message.content`) were not masked
+    in `local.db`, in an added exporter **or on the plane**. A list under a covered field was not
+    masked in the first two. Traces already sent keep the text; waiting ones are masked when they go.
+  - *Error text* was masked on the way out but not in `local.db`.
+  - *"Mask secrets" in the Local UI* left error text readable, and had no effect on the guardrail event
+    page or on the *Scores* card of a trace.
+  - The docs now say what a policy does not cover: checkpoints and approval events. See
+    [`RedactionPolicy`](docs/security.md#redactionpolicy-mask-matched-substrings).
+- **Deleting a trace left part of it on the machine.**
+  - *In the Local UI,* the trace's image stayed in `local.db`, and with
+    `FASTAIAGENT_TRACE_FULL_IMAGES=1` so did the original beside it. Both still opened at their
+    address. They now go with the trace, and the confirmation says so. An image another trace uses
+    stays until that trace goes.
+  - *`traces purge`* left the traces' notes and favorites. They now go too, with those an earlier purge
+    left. Without `--attachments` it still keeps images, and now says how many and how to delete them.
+  - *`traces purge --attachments`* after a purge without it said "No matching traces" and the images
+    stayed for good. It now deletes images whose trace is gone, except those saved in the last hour.
+    See [`traces purge`](docs/cli/index.md#traces-purge).
+- **Deleted text could still be read in `local.db`.** Read this one if you ever ran `traces purge`
+  before sharing a project folder, or `traces scrub-secrets` after a key leaked. SQLite leaves a
+  deleted row's text in the file: after a purge of three traces their prompt was in it 18 times, and
+  of 60 scrubbed keys 4 were.
+  - The SDK now overwrites what it deletes or changes, in every SQLite file it opens. Deleting a trace
+    in the Local UI also removes its words from the search index.
+  - *`traces purge` and `traces scrub-secrets`* also rebuild the file, which clears what older versions
+    left and makes it smaller. **Run one of them once after upgrading**; it works when nothing matches.
+  - Both now take longer: about 7 seconds for 400 MB and 10 to 15 for 1 GB. Agents using the file wait
+    meanwhile, and above about 500 MB a step of a trace could be lost, so stop them first. If another program
+    keeps the file busy, the command says it was not fully cleaned (`StoredScrubReport.not_erased`).
+  - Backups and copies you already made keep the text. See
+    [Deleted text is erased from the file](docs/security.md#deleted-text-is-erased-from-the-file).
+- **A UI limited to one project opened another project's data.** This is only about an embedded
+  server with `build_app(project_id=...)` on a database that several projects share; `fastaiagent ui`
+  shows everything in its database by design and is unchanged. With an id or a prompt name from the
+  other project you could export its trace, open and rerun it on the replay page, compare against it,
+  and read a version or a diff of its prompt. When the server ran from the folder that holds the
+  database, you could also edit that prompt and move its aliases, and the other project's program then
+  loaded the edited text. All of these now answer 404, as the trace and prompt pages did. Records
+  stored with no project name answer 404 there too.
+  - `docs/ui/projects.md` now lists what a project limit does not cover, and
+    `scripts/verify_project_scoping.py` works again: the UI had refused each of its requests, which it
+    printed as a pass.
+- **Compare traces said "same" for two different answers.** The page looked for outputs under names the
+  SDK's own spans do not have, so "different output" never appeared, and an opened row said "Both spans
+  are empty here" for its input and output. It now reads the real ones, for agents, chains,
+  supervisors, swarms, model calls and tools; a model turn that asked for other tool calls counts as
+  different too. "Slower" and "faster" hid a changed answer; such a row now has both labels, and
+  `GET /api/traces/compare` rows gain `output_changed` (`match` is as before). Two equal failures no
+  longer count as different. Older traces compare correctly too. Replay's own comparison was right.
+- **Search missed text that was in the trace.** The Traces page's search box now finds every saved
+  input and output. It used to miss a direct model call's reply, a knowledge base query, the input of
+  a chain with no agent and a tool's error; and, in model messages and tool arguments, a word after a
+  line break or with a letter outside English.
+  - `TraceStore.search()` finds letters outside English too, and `_` and `%` match only themselves:
+    `TX_7781` also found `TX-7781`.
+  - Traces you already have are found as well. The first time 1.115.0 opens `local.db` it rebuilds the
+    search index: under a second for most files, about 15 seconds per GB. A program on 1.115.0 waits
+    for that; one still running an older version loses the steps it saves after 5 seconds.
+  - The file grows by about 10%.
+- **The page of a thread or a prompt mixed up similar names.** In the Local UI, the page of thread
+  `user_1` also showed the runs of `user-1` and `userA1`, and upper and lower case were the same. A
+  name with a letter outside English or a quote showed no runs, and a thread id with a slash did not
+  open. Both pages now compare the name exactly, as the Traces list and the prompts list always did.
+  - The search box of the evaluations page takes `_` and `%` as typed: `run_1` also found `run-1`.
+  - `TraceStore.search()` warns when it is given a filter, such as `last_hours`. It has none, and
+    ignored them without a word.
+  - The docs named the wrong attribute for a thread: it is `thread.id`, not `thread_id`. See
+    [Thread view](docs/ui/index.md#thread-view).
+- **A UI limited to one project did not show the runs you started in it.** This is only about an
+  embedded server with `build_app(project_id=...)` that runs in another folder than the project;
+  `fastaiagent ui` is not affected. A replay rerun, a Playground call, an evaluation and a resumed run
+  were saved, but under the project of the server's folder: they were missing from the lists, their
+  own pages answered 404, and an evaluation could not be run again. They are now filed under the
+  project the UI shows. Your server's own agent runs keep their project.
+  - A connected server sends the same to the control plane as before.
+  - Runs that were already filed under the other project are not moved.
+- **A trace's duration was always 0 in Python.** `TraceStore.list_traces()` and `search()` returned
+  `duration_ms=0` for every trace, so a script looking for slow runs found none. It is now the number
+  the Local UI shows, for older traces too.
+  - `get_trace().end_time` was the end of the step that started last; it is now when the last step
+    finished. Usually that is a few milliseconds later, but your own `trace_context(...)` block that
+    works on after the agent ended seconds too early. `Replay.summary()`, `traces export` and
+    `Replay.from_platform()` show the same time.
+- **The export said a run cost 0.0 when its price was not known.** The trace export, from the Local UI
+  and from `export-trace`, now has `cost_known` next to `total_cost`. It is `false` when a model call
+  has no known price, or the provider sent no token counts: `total_cost` then misses that call. It
+  works for older traces too.
+  - The Traces list, the trace page and the Compare picker show such a partial sum as "≥ $0.0042", as
+    the Eval pages do; those now also mark a call without token counts. `GET /api/traces` and
+    `GET /api/traces/{id}` gain the same `cost_known`.
+  - The export keeps eight decimals of a cost, not six: a call of $0.0000045 was written as $0.000005.
+- **The newest models had a wrong price, or none.** Read this one if you use `max_cost_usd` or
+  `cost_limit`. A run on Claude Opus 5.6 or Fable 5.2 was reported about 30% too expensive, and Sonnet
+  5.6 a little: they were priced as the model before them. GPT-5.6 Sol was about 27% too cheap, because
+  an offer has ended. GPT-6.3 Astra, GPT-6.2 Astra and Sol, GPT-6.1 Terra and `chat-latest` had no
+  price, so a run with a cost limit stopped on them. All now have the prices on OpenAI's and Anthropic's
+  pages of 2026-12-31, cached and long prompts included. Costs already recorded do not change, and rates
+  you set yourself still win.
+  - **A Claude model newer than your SDK version is now "not known"**, as an OpenAI one already was,
+    instead of priced as the one before it. A run with `max_cost_usd` stops on it until you set its rate.
+    See [Updating prices](docs/ui/cost-tracking.md#updating-prices).
+- **Calls made with the OpenAI or Anthropic SDK itself showed wrong tokens and cost.** Read this one if
+  you use `fastaiagent.integrations`. The cached part of a prompt was ignored: a Claude call of 13,557
+  tokens was traced as 10, and a cached gpt-5.4-mini call was shown at eight times its cost. No cost was
+  saved with the call either, so a control plane said "not known". The trace now has the whole prompt,
+  the cached and reasoning tokens, and the cost, worked out as for an agent's own calls. It is the same
+  for plain, streamed and async calls. Your calls and their answers do not change.
+  - **Your token and cost totals for these calls will change**, on a connected control plane too. The
+    cost there is the SDK's. Traces already recorded keep their old numbers.
+  - **Claude's instructions (`system=`) are now in the trace**, as OpenAI's always were, so they also go
+    to a connected control plane. `FASTAIAGENT_TRACE_PAYLOADS=0` and a `RedactionPolicy` cover them.
+  - A Claude stream that you leave early has no saved cost, because Claude sends the reply's token count
+    last. The Local UI estimates it from the counts that arrived, and now at the cache's rate.
+    See [Integrations](docs/integrations/index.md).
+- **`metadata` given to a streamed run was lost.** `stream()` and `astream()` of an `Agent` and a
+  `Supervisor`, and `Swarm.astream()`, took `metadata={...}` with no error and did not save it, so the
+  labels were not in the trace and a search did not find the run. They are now saved as `run()` saves
+  them. If you are connected to a control plane, the labels of streamed runs are now sent there too,
+  also with `FASTAIAGENT_TRACE_PAYLOADS=0`, as those of `run()` always were. Runs already recorded stay
+  without them. See
+  [Tagging a run with metadata](docs/tracing/index.md#tagging-a-run-with-metadata).
+- **Images and PDFs given to a streamed run were not saved with its trace.** The trace page of a
+  `stream()` or `astream()` run, of an `Agent` or a `Swarm`, showed no picture of the file. They are now
+  saved as `run()` saves them. Runs already recorded stay without them.
+- **With tracing off, some results had a fake trace id.** With `FASTAIAGENT_TRACE_ENABLED=0`,
+  `agent.stream()`, a simulation and a runner tool job gave 32 zeros as `trace_id` instead of `None`,
+  and a gated evaluation over `agent.stream()` sent the zeros to the control plane. They now give
+  `None`, as `run()` does. Ids already saved are not changed, and nothing changes with tracing on.
+- **A failed step of another framework could have no reason.** Read this one if you trace the OpenAI
+  Agents SDK with `enable_otel_capture()`, or mark your own steps as failed with
+  `set_status(Status(StatusCode.ERROR, "..."))`. Such a step records no exception, only a status text,
+  and that text was not saved: you saw a red step and nothing else. It is now saved with the step as
+  `otel.status_description`, and the Local UI shows it in red on the step. Your own agents' errors
+  always had their reason. Steps already recorded stay without it.
+  - It also goes to a connected control plane, as exception messages do.
+    `FASTAIAGENT_TRACE_PAYLOADS=0` holds it back, a `RedactionPolicy` masks it, and keys are masked.
+  - The docs said to call `enable_otel_capture()` again when another library sets up its tracing later.
+    That does not work, because OpenTelemetry never replaces the active provider. Set up the other
+    library first. See [Call order](docs/tracing/third-party-otel.md#call-order).
+- **A list or a dict you give a step is saved as JSON.** Read this one if a script of yours reads these
+  values. `trace_context("checkout", tags=["vip"])` saved the list as Python text, `['vip']`, which no
+  JSON tool reads; it is now `["vip"]`. A dict was not saved at all, only a warning was logged. It is
+  now saved, and sent to a connected control plane as your other values always were, also with
+  `FASTAIAGENT_TRACE_PAYLOADS=0`: do not put private data in it. Steps already recorded keep their text.
+  See [Manual tracing](docs/tracing/index.md#manual-tracing-with-context-manager).
+- **The CHAIN badge and an agent's MCP label were almost invisible** in the Local UI's New look. They
+  are now violet, as in Classic, which is unchanged.
+- **The docs' SQL query for a template's traces found nothing.** The attribute names in it needed quotes.
+  See [Marking template traces](docs/tracing/index.md#marking-template-traces).
+- **The docs said a span recorded offline is marked `synced=1`.** Since 1.97.0 it is `synced=2`: kept
+  here and never sent.
+- **A killed run looked fine, and so did a failed run inside your app's own request tracing.** In both,
+  the run's first step is not in `local.db`: it is saved last, or it belongs to your app's OpenTelemetry
+  span. The Local UI then showed one of the saved steps, marked the run OK, and left it out of the
+  failing count and Analytics, and `traces purge --older-than-days` never deleted it. No step was lost.
+  - The trace page shows every saved step. The run is an error if any of its top steps failed, in the
+    list, the filters, Home, Analytics, Workflows, `TraceStore`, the export and
+    `curate_from_traces(filter="failed")`.
+  - A run that was killed or is still going says "Start not saved" in place of a green OK.
+  - `traces purge --older-than-days` deletes these traces by their earliest saved step, so your next one
+    also removes the old ones it used to skip.
+  - If your app has its own request tracing, expect higher numbers in Analytics and the failing count:
+    those runs were not counted.
+  - Replay reads such a run as any other: the fork dialog lists its tools, and a run that had middleware
+    is refused unless you pass the middleware.
+  - `GET /api/traces` rows, `GET /api/traces/{id}` and Home's recent traces gain `start_missing`, and
+    `GET /api/traces/{id}/spans` gains `other_trees`; `tree` is as before.
+- **A replay rerun that failed only said "Internal Server Error".** The Local UI explained replay's own
+  errors and nothing else, so you could not see that a guardrail had blocked your new prompt, that the
+  UI had no API key, or that the model refused a setting. It now shows the reason, and
+  `fastaiagent replay fork` prints it as one message instead of a traceback of some 200 lines (still
+  exit code 1). The request answers 400 or 502 instead of 500. In Python the exceptions are unchanged.
+- **A guardrail written as a function blocked every rerun, also under `fastaiagent ui --agent`.** A
+  trace does not store the function, so the check could not run. The Local UI now takes it from the
+  agent it was started with, as it does for tools and middleware. Without that agent the rerun is still
+  blocked, and the message says how to run it.
+- **The backfill example published replays, Playground calls and eval runs too.** It now passes
+  `exclude_sources=True`. `publish()` still sends any trace you call it on.
+- **Three docs pages said `FASTAIAGENT_TRACE_PAYLOADS=0` keeps prompts out of `local.db`.** It only
+  controls what is sent; `local.db` always has them. Use `FASTAIAGENT_TRACE_ENABLED=0` to record
+  nothing.
+- **Recorded mode served a tool's own model call as the agent's turn.** When a tool that calls a
+  model (a sub-agent used as a tool) did not run in the rerun — blocked, the default, or stubbed —
+  the agent got the sub-agent's recorded answer as its own. Each tool's model calls now have their
+  own recorded queue, and the `error`-policy preflight reads only the agent's own turns.
+- **`compare()` missed a changed tool argument.** A prompt fix that turned `{"order_id": "1042"}`
+  into `{"order_id": "ORD-1042"}` with the same final answer reported no divergence. Tool-calling
+  turns are compared by tool name and arguments, ignoring the per-run call ids, and an argument
+  change is a tool diff. `ToolDiff.original_arguments` / `.new_arguments` are new, and the Local
+  UI's diff shows them.
+- **The docs said the fork step chose where the rerun started and where `compare()` began.** It is
+  a label on the rerun and on `save_as_test`; the rerun runs from the top and the comparison covers
+  the whole run. Docs and the fork dialog now say so.
+- **Pruning left attachments behind.** `TraceStore.prune_acked` deleted spans but not their
+  attachment rows; it now deletes those (an hour's grace for runs in progress) and kept copies no
+  row uses. `fastaiagent traces purge --attachments` deletes the purged rows' kept copies at once.
+- **The docs did not say that the two export commands write different files.** `traces export` gives the
+  steps as they were recorded; `export-trace` gives each step's input, output, tokens and cost. See
+  [what differs](docs/ui/export-trace.md#export-trace-or-traces-export).
+- **`docs/ui/projects.md` said `fastaiagent ui` filters a shared database by project** and shows the
+  project name in the header. It did neither. The page now says what happens: the UI shows
+  everything in the database it opens, and `build_app(project_id=...)` is what filters.
+- **The docs said `PromptRegistry.get(slug)` gives the latest deployed version.** It gives the newest
+  saved one, deployed or not. The docs now say so; for the deployed one there is `label=` (below).
+- **The docs said runs of a prompt with variables cannot be linked to it.** They can: give the agent a
+  filled copy of the `Prompt`, not the formatted text. See
+  [Which runs used this prompt](docs/prompts/index.md#which-runs-used-this-prompt).
+
+### Added
+
+- **`PromptRegistry.get(slug, label="production")` gives the version deployed in the platform's console**,
+  so Deploy and Roll back decide what an app runs. Optional: without `label`, `get()` works as before. With
+  one you get the deployed text or an error, never a local prompt or the newest version in its place. If
+  the platform is down, the text fetched last stays in use with a warning. An app gets a new version when it
+  calls `get()` again: within 5 minutes if it asks on each request, or at its next start if it asks once.
+  The run's trace names the exact version (`fastaiagent.prompt.version_id`, `Prompt.version_id`). Needs a
+  platform with wire protocol v1.13, which the SDK now announces. See
+  [Run the deployed version](docs/prompts/index.md#run-the-deployed-version).
+- `PlatformNotFoundError.detail`: the platform's own sentence about what it did not find.
+- `fastaiagent ui --project-name NAME` shows a project name in the Local UI header. Optional, and a
+  label only: without it the UI is unchanged, and with it every page still shows the same data.
+  `build_app(project_name=...)` does the same for an embedded server.
+- `ForkedReplay.with_middleware()`; `fastaiagent.trace.set_attachment_resolver()` and
+  `AttachmentRef`; `Image.source_path`; `fastaiagent replay fork --without-middleware`.
+- The `agent.input.parts` span attribute, gated like other payloads (not exported with
+  `FASTAIAGENT_TRACE_PAYLOADS=0`). No wire change.
+- Tests for these fixes: offline ones in `tests/`, and live ones in `tests/e2e/` on gpt-5.4-mini and
+  claude-haiku-5-5, with a real plane where something is sent. Gemini had no live check for this
+  release; its fixes are tested against a local server.
+- `tests/e2e/test_replay_audit_live.py`: each replay fix driven on gpt-5.4-mini and, where the
+  provider matters, claude-haiku-5-5, including a real `fastaiagent ui start --agent` server.
+
 ## [1.114.0] - 2026-12-21 — Repeated runs compared fairly, and a person's labels to check the judge
 
 Running one unchanged agent twice (6 questions, 5 repeats) was reported as "3 regressed, 1

@@ -18,6 +18,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from fastaiagent.trace.top_steps import run_step_sql
 from fastaiagent.ui.deps import get_context, require_session
 
 logger = logging.getLogger(__name__)
@@ -230,7 +231,7 @@ def list_workflows(
         pid_clause = "AND project_id = ?" if ctx.project_id else ""
         if runner_type:
             sql = (
-                "SELECT * FROM spans WHERE parent_span_id IS NULL "
+                f"SELECT * FROM spans WHERE {run_step_sql()} "
                 f"AND name LIKE ? {pid_clause} ORDER BY start_time DESC"
             )
             params: tuple = (
@@ -241,7 +242,7 @@ def list_workflows(
             rows = db.fetchall(sql, params)
         else:
             sql = (
-                "SELECT * FROM spans WHERE parent_span_id IS NULL "
+                f"SELECT * FROM spans WHERE {run_step_sql()} "
                 "AND (name LIKE 'chain.%' OR name LIKE 'swarm.%' "
                 f"OR name LIKE 'supervisor.%') {pid_clause} "
                 "ORDER BY start_time DESC"
@@ -285,13 +286,13 @@ def get_workflow(
     try:
         if ctx.project_id:
             rows = db.fetchall(
-                "SELECT * FROM spans WHERE parent_span_id IS NULL "
+                f"SELECT * FROM spans WHERE {run_step_sql()} "
                 "AND name LIKE ? AND project_id = ?",
                 (f"{runner_type}.%", ctx.project_id),
             )
         else:
             rows = db.fetchall(
-                "SELECT * FROM spans WHERE parent_span_id IS NULL AND name LIKE ?",
+                f"SELECT * FROM spans WHERE {run_step_sql()} AND name LIKE ?",
                 (f"{runner_type}.%",),
             )
         by_wf = _aggregate(rows, _costs(db, ctx, rows))

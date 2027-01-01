@@ -35,6 +35,12 @@ scoped_tools: ContextVar[Any] = ContextVar("fa_scoped_tools", default=None)
 # resolution (override / cached singleton / config.toml).
 scoped_project_id: ContextVar[Any] = ContextVar("fa_scoped_project_id", default=None)
 
+# The project a Local UI limited to one project files its records under while it
+# handles a request (``build_app(project_id=...)``, 1.115.0). A job scope's project
+# wins. Unlike a job's, these records are still sent to the plane by this process:
+# see ``project.note_saved``.
+ui_project_id: ContextVar[str | None] = ContextVar("fa_ui_project_id", default=None)
+
 # Per-job trace-normalize flags. UNSET -> use the storage module globals.
 scoped_normalize: ContextVar[Any] = ContextVar("fa_scoped_normalize", default=UNSET)
 scoped_framework: ContextVar[Any] = ContextVar("fa_scoped_framework", default=UNSET)

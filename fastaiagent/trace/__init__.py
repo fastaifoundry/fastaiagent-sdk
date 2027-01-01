@@ -1,5 +1,10 @@
 """OTel-native tracing with local storage and Agent Replay."""
 
+from fastaiagent.trace._input_parts import (
+    AttachmentRef,
+    get_attachment_resolver,
+    set_attachment_resolver,
+)
 from fastaiagent.trace.otel import add_exporter, get_tracer, reset
 from fastaiagent.trace.otel_capture import disable_otel_capture, enable_otel_capture
 from fastaiagent.trace.provenance import (
@@ -48,4 +53,8 @@ __all__ = [
     "set_redaction_policy",
     "get_redaction_policy",
     "SENSITIVE_ATTR_KEYS",
+    # Replay of multimodal inputs (1.115.0): where the bytes of an input come from.
+    "AttachmentRef",
+    "set_attachment_resolver",
+    "get_attachment_resolver",
 ]

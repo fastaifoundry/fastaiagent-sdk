@@ -7,6 +7,7 @@ import {
   formatTimeAgo,
   formatTokens,
   shortTraceId,
+  traceCostLabel,
 } from "./format";
 
 describe("formatDurationMs", () => {
@@ -166,5 +167,24 @@ describe("shortTraceId", () => {
 
   it("collapses long ids", () => {
     expect(shortTraceId("abcdef0123456789fedcba")).toBe("abcdef01…dcba");
+  });
+});
+
+describe("traceCostLabel", () => {
+  it("marks a sum that misses a model call with no price", () => {
+    const c = traceCostLabel({ total_cost_usd: 0.0000053, cost_known: false });
+    expect(c.text).toBe("≥ $0.000005");
+    expect(c.title).toMatch(/at least this much/);
+  });
+
+  it("leaves a full cost, and a payload without the field, as they were", () => {
+    expect(traceCostLabel({ total_cost_usd: 0.0042, cost_known: true })).toEqual({ text: "$0.0042" });
+    expect(traceCostLabel({ total_cost_usd: 0.0042 })).toEqual({ text: "$0.0042" });
+  });
+
+  it("keeps the dash when there is no cost to show", () => {
+    expect(traceCostLabel({ total_cost_usd: null, cost_known: false })).toEqual({ text: "—" });
+    expect(traceCostLabel({ total_cost_usd: 0, cost_known: false })).toEqual({ text: "—" });
+    expect(traceCostLabel({ total_cost_usd: null, cost_known: true })).toEqual({ text: "—" });
   });
 });

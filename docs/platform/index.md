@@ -81,6 +81,20 @@ export FASTAIAGENT_TARGET=https://<label>-dev.api.fastaiagent.net
 | `export_traces` | `bool` | `True` | `False` connects for policy/scorers/prompts **without** registering a span exporter or claiming OTel's global tracer provider — for a runtime that already owns one. See [Guardrails & evals without the runtime](../integrations/primitives-without-the-runtime.md) |
 | `export_experiments` | `bool \| None` | `None` (off) | Export replay reruns and Local UI Playground calls too. Off by default since 1.89.0: they are experiments, not runs of your agent. Falls back to `FASTAIAGENT_EXPORT_EXPERIMENTS`. See [provenance](../tracing/index.md#where-a-trace-came-from-provenance) |
 
+**Turning traces off later (since 1.115.0).** `connect(export_traces=False)` works after an
+earlier `connect()` too, in a notebook for example. Traces that still wait are sent first;
+from then on every trace stays in `local.db`, and a later `connect()` does not send it. A run
+in progress stops sending at that point, so the plane can show part of it.
+
+This switch is for traces only. Checkpoints, approvals and eval results are still sent.
+Checkpoints can hold prompts: `export_checkpoints=False` turns them off, and
+`export_evals=False` the eval results.
+
+> Before 1.115.0 the earlier `connect()` kept sending traces, prompts included, and the log
+> did not say so. If a program of yours calls `connect()` and then
+> `connect(export_traces=False)`, those traces are on the plane. Calling `disconnect()` in
+> between avoided it.
+
 ## Services
 
 ### Observability (Traces)
@@ -104,28 +118,34 @@ What you see on the platform:
 
 ```python
 trace_store = TraceStore()
-for t in trace_store.list_traces(limit=100):
+for t in trace_store.list_traces(limit=100, exclude_sources=True):  # no replays or eval runs
     trace_data = trace_store.get_trace(t.trace_id)
     trace_data.publish()
 ```
 
+`FASTAIAGENT_TRACE_PAYLOADS=0` and a redaction policy apply here as they do to automatic export
+([details](../tracing/index.md#platform-export)).
+
 ### Prompt Registry
 
-Pull versioned, tested, approved prompts from the platform. Non-engineers manage prompts in the UI. Your SDK agents always use the latest deployed version.
+Pull versioned, tested, approved prompts from the platform. Non-engineers manage prompts in the UI. Your app runs the newest saved version, a fixed version, or the one deployed under a label.
 
 ```python
 registry = PromptRegistry()
 
-# Pull prompt from platform (latest deployed version)
+# Pull prompt from platform (the newest saved version)
 prompt = registry.get("support-prompt")
 
 # Pull specific version
 prompt = registry.get("support-prompt", version=3)
 
-# Use in agent
+# Pull the version deployed in the console: Deploy and Roll back decide what runs (1.115.0)
+prompt = registry.get("support-prompt", label="production")
+
+# Use in agent (the Prompt itself, so each trace names the version that ran)
 agent = Agent(
     name="support",
-    system_prompt=prompt.template,
+    system_prompt=prompt,
     llm=llm,
 )
 
@@ -145,7 +165,7 @@ prompt = registry.get("support-prompt", source="local")      # local only
 prompt = registry.get("support-prompt", source="auto")       # platform if connected, else local (default)
 ```
 
-Platform prompts are cached locally (TTL: 5 minutes). Invalidate with `registry.refresh("support-prompt")`.
+Platform prompts are cached locally (TTL: 5 minutes). Invalidate with `registry.refresh("support-prompt")`. With a label you never get another text in place of the deployed one: see [Run the deployed version](../prompts/index.md#run-the-deployed-version).
 
 ### Evaluation
 
@@ -299,15 +319,16 @@ outage never loses spans:
 1. Every span is written to local SQLite first (the durable source of truth).
    While trace export is on, it is marked un-acked (`synced=0`). A span recorded
    while not connected, or under `connect(export_traces=False)`, is written as
-   handled (`synced=1`): it stays local and a later `connect()` never sends it.
+   kept (`synced=2`): it stays local and a later `connect()` never sends it.
 2. The exporter drains un-acked spans and POSTs them to
    `/public/v1/traces/ingest`. Transient failures (connection errors, timeouts,
    HTTP 5xx) are **retried** with bounded exponential backoff (~3 attempts). A
-   4xx (e.g. a bad key) is **not** retried.
+   4xx (e.g. a bad key) is **not** retried: the spans stay queued for the next
+   export. A batch refused for its content is split instead (below).
 3. Spans are marked acked (`synced=1`) only after a confirmed `2xx`. Anything
-   still un-acked stays buffered and **re-drains on the next export** — when the
-   platform comes back, the backlog flushes automatically. No reconnect hook is
-   needed.
+   still un-acked stays buffered and **re-drains on the next export**: when the
+   next trace is recorded, or on `disconnect()` ([below](#disconnecting)). No
+   reconnect hook is needed.
 
 Re-sending is safe: `/traces/ingest` is **idempotent by `span_id`** (a span
 already stored returns `{"ingested": 0}`), so an outage that overlaps a partial
@@ -315,6 +336,25 @@ send never double-counts.
 
 All of this runs on a background thread — **agent execution is never blocked**
 by the network.
+
+**One bad span does not hold back the rest (since 1.115.0).**
+
+- A batch the plane refuses for its content (HTTP 400, 413 or 422), such as a
+  backlog over its request size limit, is sent in halves until everything it
+  accepts is through.
+- A span it still refuses on its own is not sent again. It stays in `local.db`,
+  `traces prune` keeps it, and one warning names it: `The plane refused 1 span(s):
+  'tool.fetch' (trace 4f2a…, HTTP 413, 52,224 KB). They will not be sent again;
+  they stay in local.db.`
+- If the plane accepts nothing at all, every span stays queued. A wrong key, a
+  missing permission or a rate limit never discards a span.
+- Half an emoji (text another program cut) is sent as `�`, and `NaN` or infinity
+  as text, because JSON cannot carry them. `local.db` keeps the original.
+
+> Upgrade note (1.115.0): before, one such span stopped every later trace for up to
+> 7 days, across restarts, and with half an emoji or `NaN` there was no warning. A
+> process stuck this way sends its waiting spans on the first export after the
+> upgrade. On a plan with a monthly trace limit those traces count.
 
 **Monthly trace limit (since 1.94.0).** A workspace with a monthly trace limit
 (SaaS Free: 10,000 traces a month) answers a full month with `201` and
@@ -357,6 +397,20 @@ below to push one on demand.
 fa.disconnect()
 # Reverts to local-only mode
 ```
+
+**End a script with `disconnect()`.** It first sends every trace, approval, eval result and
+checkpoint that still waits, also from an outage earlier in the run or in an earlier program
+(since 1.115.0). A program that ends without it can leave some of them behind: they stay in
+`local.db` until a later program on the same machine connects, which never happens in a
+one-off container.
+
+When the plane is still down, each is tried once more and then stays queued; nothing is
+lost. That takes about 1.5 seconds, or about 30 when the plane takes the connection but does
+not answer.
+
+> Before 1.115.0 `disconnect()` sent nothing that an earlier try had failed to send. A script
+> that ran during a short outage left its trace behind although the plane was back, without a
+> warning.
 
 ## Error Handling
 

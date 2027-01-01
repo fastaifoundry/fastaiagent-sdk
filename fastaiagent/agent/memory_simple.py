@@ -40,6 +40,7 @@ import warnings
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
+from fastaiagent._internal.serialization import whole_text
 from fastaiagent.agent._memory_tracing import memory_store_span
 from fastaiagent.agent.memory import AgentMemory, ComposableMemory
 from fastaiagent.agent.memory_blocks import (
@@ -630,6 +631,7 @@ class Memory:
             if isinstance(old, int):
                 old_id = old
             else:
+                old = whole_text(old)  # as the fact was stored
                 matches = [
                     f
                     for f in self._store.list_active(
@@ -678,7 +680,7 @@ class Memory:
                 scope=scope,  # type: ignore[arg-type]
                 scope_id=scope_id,
                 project_id=self._project_id,
-                fact=fact,
+                fact=whole_text(fact),  # as it was stored
             )
             h.count = n
         return n

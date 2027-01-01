@@ -153,7 +153,7 @@ async def _run_tool_exec(cmd: dict[str, Any]) -> CommandResult:
     from fastaiagent import job_scope
     from fastaiagent.tool.registry import ToolRegistry
     from fastaiagent.trace.otel import get_tracer
-    from fastaiagent.trace.span import trace_payloads_enabled
+    from fastaiagent.trace.span import trace_id_of, trace_payloads_enabled
 
     tool = ToolRegistry.get(exposed_name)
     if tool is None:
@@ -190,7 +190,7 @@ async def _run_tool_exec(cmd: dict[str, Any]) -> CommandResult:
                 span.set_attribute("tool.error", str(e))
             if trace_payloads_enabled():
                 span.set_attribute("tool.result", str(output))
-            trace_id = format(span.get_span_context().trace_id, "032x")
+            trace_id = trace_id_of(span)
 
         # Keep the reported result JSON-serializable for the results channel.
         try:

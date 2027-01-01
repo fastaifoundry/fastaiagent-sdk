@@ -67,7 +67,9 @@ def test_seed_then_learn_then_replay(isolated_local_db, tmp_path: Path) -> None:
         last_hours=1,
         max_facts_per_trace=10,
     )
-    written = sum(len(r.written_ids) for r in results)
+    # Distinct rows: a fact the model finds in both traces is stored once, and
+    # both results name its row.
+    written = len({row_id for r in results for row_id in r.written_ids})
     # Real LLM may return 0 candidates legitimately; just assert the
     # pipeline ran cleanly and the store table is queryable.
     assert all(r.error is None for r in results), (

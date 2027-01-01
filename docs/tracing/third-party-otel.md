@@ -20,8 +20,8 @@ That single call does two things:
 
 1. **Ordering** — adaptively attaches FastAIAgent's storage processor to
    whatever global `TracerProvider` is active (or claims the slot if none is),
-   so a third-party instrumentor's spans reach the local store regardless of
-   import order.
+   so a third-party instrumentor's spans reach the local store. A library that
+   brings its own provider has to come first: see [Call order](#call-order).
 2. **Display** — turns on a write-time normalizer that maps foreign attribute
    conventions onto the canonical `gen_ai.*` / `runner.type` / `framework` keys
    the Local UI, search index, and cost table read.
@@ -104,17 +104,37 @@ that already has a cost keeps it.
 **Unknown keys pass through untouched** and still appear in the span's
 **Attributes** tab, so nothing is ever lost.
 
+**Why a step failed, since 1.115.0.** Some tracers record no exception and write the
+reason only as the span's status text. It is saved as `otel.status_description`, and
+the Local UI shows it in red on the step. The text is the tracer's own: the OpenAI
+Agents SDK, for example, writes "Error details are redacted" for a failed tool unless
+you give the tool your own `failure_error_function`.
+
 ## Call order
 
-`enable_otel_capture()` is idempotent and robust to import order, but the
-cleanest setup is to call it **once at startup**. If a third-party SDK installs
-its own `TracerProvider` *after* you call it, just call `enable_otel_capture()`
-again — the second call re-attaches and is a safe no-op otherwise.
+Call `enable_otel_capture()` once at startup, **after** any library that sets up its
+own `TracerProvider`:
 
 ```python
-fa.enable_otel_capture()        # win or join the active provider
-SomeInstrumentor().instrument() # if this swaps the global provider...
-fa.enable_otel_capture()        # ...re-attach (idempotent)
+logfire.configure()        # a library with its own provider comes first
+fa.enable_otel_capture()   # joins it
+```
+
+The other way round, that library's spans are not saved. OpenTelemetry keeps the
+provider that was there first ("Overriding of current TracerProvider is not allowed"),
+so calling `enable_otel_capture()` again does not help either. Before 1.115.0 this page
+said it would.
+
+An instrumentor that uses the global provider, such as
+`OpenAIInstrumentor().instrument()`, can come before or after.
+
+If you keep a provider of your own that is not the global one, add the storage
+processor to it yourself:
+
+```python
+from fastaiagent.trace.storage import LocalStorageProcessor
+
+my_provider.add_span_processor(LocalStorageProcessor())
 ```
 
 ## Disabling

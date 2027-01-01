@@ -105,6 +105,9 @@ FASTAIAGENT_ATTRIBUTES = {
     # (e.g. ``"production"``). Stamped on ``llm.*`` spans alongside slug/version
     # so the plane's Prompt Analytics can attribute the call.
     "fastaiagent.prompt.environment": str,
+    # The plane's id of the version, for a prompt fetched by its deploy label: a
+    # branch's version can be deployed, and its number alone names the one on main.
+    "fastaiagent.prompt.version_id": str,
     "fastaiagent.cost.total_usd": float,
     "fastaiagent.thread.id": str,
     # Source-framework attributes, so the Local UI can badge / filter / group
@@ -161,13 +164,25 @@ def mark_span_error(span: Any, exc: BaseException, *, description: str | None = 
 
 
 def set_span_attributes(span: Any, **kwargs: Any) -> None:
-    """Set attributes on a span, filtering out None values."""
+    """Set attributes on a span, filtering out None values.
+
+    A list or a dict is saved as JSON text. Until 1.115.0 a list was saved as
+    Python text (``['a']``), which no JSON tool reads, and a dict was dropped.
+    """
     for key, value in kwargs.items():
         if value is not None:
-            if isinstance(value, list):
-                span.set_attribute(key, str(value))
-            else:
-                span.set_attribute(key, value)
+            if isinstance(value, (list, dict)):
+                value = _json_text(value)
+            span.set_attribute(key, value)
+
+
+def _json_text(value: Any) -> str:
+    """``value`` as JSON, or as Python text when JSON can't hold it. Never raises
+    for that: a step's label must not break the step."""
+    try:
+        return json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError, RecursionError):
+        return str(value)
 
 
 def set_genai_attributes(
@@ -219,7 +234,7 @@ def set_genai_attributes(
     if cache_write_tokens is not None:
         attrs["gen_ai.usage.cache_creation.input_tokens"] = cache_write_tokens
     if finish_reasons is not None:
-        attrs["gen_ai.response.finish_reasons"] = str(finish_reasons)
+        attrs["gen_ai.response.finish_reasons"] = finish_reasons
     if finish_reason is not None:
         attrs["gen_ai.response.finish_reason"] = finish_reason
     if trace_payloads_enabled():

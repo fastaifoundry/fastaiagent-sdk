@@ -597,6 +597,7 @@ class Agent:
                 if system_prompt.slug:
                     self._prompt_provenance["slug"] = system_prompt.slug
                     self._prompt_provenance["environment"] = system_prompt.environment
+                    self._prompt_provenance["version_id"] = system_prompt.version_id
                     if not self.prompt_slug:
                         self.prompt_slug = system_prompt.slug
                 self.system_prompt = system_prompt.template
@@ -1433,7 +1434,7 @@ class Agent:
         as orphan ``llm.*`` roots and the result carried no ``trace_id``.
         """
         from fastaiagent.trace.otel import get_tracer
-        from fastaiagent.trace.span import set_metadata_attributes, trace_id_of
+        from fastaiagent.trace.span import set_metadata_attributes
 
         tracer = get_tracer()
         with tracer.start_as_current_span(f"agent.{self.name}") as span:
@@ -1458,72 +1459,7 @@ class Agent:
                 auto_register_async(self)
             except Exception:
                 pass
-            # Span attributes must be primitives — coerce multimodal input
-            # to a readable text summary.
-            normalized_input_parts: list[ContentPart] = (
-                [input] if isinstance(input, str) else normalize_input(input)
-            )
-            # ``agent.input`` is captured to local.db unconditionally so the
-            # local UI and Replay always have full fidelity. Payload privacy is
-            # enforced at the *export* boundary (security_audit_2 N3, egress
-            # model): see ``export_payloads_enabled()`` and the plane/OTel
-            # exporters, which strip payload attributes when the operator opts
-            # out via ``FASTAIAGENT_TRACE_PAYLOADS=0``.
-            input_text = (
-                input if isinstance(input, str) else _input_summary_text(normalized_input_parts)
-            )
-            span.set_attribute("agent.input", input_text)
-
-            # Persist multimodal attachments (Image/PDF) to the
-            # ``trace_attachments`` table so the UI / Replay can fetch
-            # thumbnails and (optionally) the original bytes.
-            try:
-                from fastaiagent.multimodal.image import Image as _MMImage
-                from fastaiagent.multimodal.pdf import PDF as _MMPDF
-
-                if any(isinstance(p, (_MMImage, _MMPDF)) for p in normalized_input_parts):
-                    from fastaiagent.trace.attachments import save_parts_for_span
-                    from fastaiagent.trace.storage import TraceStore
-
-                    span_ctx = span.get_span_context()
-                    saved = save_parts_for_span(
-                        db=TraceStore.default()._db,
-                        trace_id=trace_id_of(span_ctx),
-                        span_id=format(span_ctx.span_id, "016x"),
-                        parts=normalized_input_parts,
-                        role="input",
-                    )
-                    if saved:
-                        span.set_attribute(
-                            "fastaiagent.input.attachment_ids",
-                            json.dumps([r.attachment_id for r in saved]),
-                        )
-                        span.set_attribute("fastaiagent.input.media_count", len(saved))
-            except Exception:
-                # Trace persistence must never fail the agent run.
-                logger.debug("Failed to persist input attachments", exc_info=True)
-
-            # Reconstruction metadata for ForkedReplay.arerun (always captured —
-            # structural, not payload).
-            span.set_attribute("agent.config", json.dumps(self.config.model_dump()))
-            span.set_attribute("agent.tools", json.dumps([t.to_dict() for t in self.tools]))
-            span.set_attribute(
-                "agent.guardrails", json.dumps([g.to_dict() for g in self.guardrails])
-            )
-            span.set_attribute("agent.llm.provider", self.llm.provider)
-            span.set_attribute("agent.llm.model", self.llm.model)
-            span.set_attribute("agent.llm.config", json.dumps(self.llm.to_dict()))
-
-            # Resolved system prompt — captured locally unconditionally so Replay
-            # can reconstruct the run; stripped at export when payloads are off.
-            try:
-                resolved_prompt = self._resolve_system_prompt(context)
-                if resolved_prompt:
-                    span.set_attribute("agent.system_prompt", resolved_prompt)
-            except Exception:
-                # Callable system_prompt that needs context — best-effort only.
-                logger.debug("Failed to resolve system prompt for trace", exc_info=True)
-
+            self._stamp_run_root(span, input, context)
             self._stamp_agent_id(span)
             try:
                 yield span
@@ -1531,6 +1467,106 @@ class Agent:
                 # A first run registers on a background thread; its id is known
                 # by the end of the run, if not at the start.
                 self._stamp_agent_id(span)
+
+    def _stamp_run_root(
+        self, span: Any, input: AgentInput, context: RunContext[Any] | None
+    ) -> None:
+        """Stamp a run's input and the agent's blueprint on its root span.
+
+        The blueprint is what :meth:`ForkedReplay.arerun` rebuilds the agent
+        from. Shared by :meth:`_open_run_span` and :meth:`astream`: until
+        1.115.0 a streamed root carried only ``agent.input``, so its replay
+        rebuilt a default agent (another model, no prompt, no tools) and still
+        reported a match.
+        """
+        from fastaiagent.trace.span import trace_id_of
+
+        # Span attributes must be primitives — coerce multimodal input
+        # to a readable text summary.
+        normalized_input_parts: list[ContentPart] = (
+            [input] if isinstance(input, str) else normalize_input(input)
+        )
+        # ``agent.input`` is captured to local.db unconditionally so the
+        # local UI and Replay always have full fidelity. Payload privacy is
+        # enforced at the *export* boundary (security_audit_2 N3, egress
+        # model): see ``export_payloads_enabled()`` and the plane/OTel
+        # exporters, which strip payload attributes when the operator opts
+        # out via ``FASTAIAGENT_TRACE_PAYLOADS=0``.
+        input_text = (
+            input if isinstance(input, str) else _input_summary_text(normalized_input_parts)
+        )
+        span.set_attribute("agent.input", input_text)
+
+        # The input's layout (1.115.0): every part in order, text verbatim,
+        # media by fingerprint and origin, so a replay can rebuild the input
+        # instead of sending the text summary above. Not for a plain string,
+        # which ``agent.input`` already holds exactly.
+        layout: list[dict[str, Any]] | None = None
+        if not isinstance(input, str):
+            try:
+                from fastaiagent.trace._input_parts import input_layout
+
+                layout = input_layout(normalized_input_parts)
+            except Exception:
+                logger.debug("Failed to record the input layout", exc_info=True)
+
+        # Persist multimodal attachments (Image/PDF/File) to the
+        # ``trace_attachments`` table so the UI / Replay can fetch
+        # thumbnails and (optionally) the original bytes.
+        try:
+            from fastaiagent.multimodal.file import File as _MMFile
+            from fastaiagent.multimodal.image import Image as _MMImage
+            from fastaiagent.multimodal.pdf import PDF as _MMPDF
+
+            if any(isinstance(p, (_MMImage, _MMPDF, _MMFile)) for p in normalized_input_parts):
+                from fastaiagent.trace.attachments import save_parts_for_span
+                from fastaiagent.trace.storage import TraceStore
+
+                span_ctx = span.get_span_context()
+                saved = save_parts_for_span(
+                    db=TraceStore.default()._db,
+                    trace_id=trace_id_of(span_ctx),
+                    span_id=format(span_ctx.span_id, "016x"),
+                    parts=normalized_input_parts,
+                    role="input",
+                    sha256={i: e["sha256"] for i, e in enumerate(layout or []) if e.get("sha256")},
+                )
+                if saved:
+                    span.set_attribute(
+                        "fastaiagent.input.attachment_ids",
+                        json.dumps([r.attachment_id for r in saved]),
+                    )
+                    span.set_attribute("fastaiagent.input.media_count", len(saved))
+                    for r in saved:
+                        index = r.metadata.get("part_index")
+                        if layout is not None and isinstance(index, int) and index < len(layout):
+                            layout[index]["attachment_id"] = r.attachment_id
+        except Exception:
+            # Trace persistence must never fail the agent run.
+            logger.debug("Failed to persist input attachments", exc_info=True)
+        if layout is not None:
+            from fastaiagent.trace._input_parts import PARTS_ATTR
+
+            span.set_attribute(PARTS_ATTR, json.dumps(layout))
+
+        # Reconstruction metadata for ForkedReplay.arerun (always captured —
+        # structural, not payload).
+        span.set_attribute("agent.config", json.dumps(self.config.model_dump()))
+        span.set_attribute("agent.tools", json.dumps([t.to_dict() for t in self.tools]))
+        span.set_attribute("agent.guardrails", json.dumps([g.to_dict() for g in self.guardrails]))
+        span.set_attribute("agent.llm.provider", self.llm.provider)
+        span.set_attribute("agent.llm.model", self.llm.model)
+        span.set_attribute("agent.llm.config", json.dumps(self.llm.to_dict()))
+
+        # Resolved system prompt — captured locally unconditionally so Replay
+        # can reconstruct the run; stripped at export when payloads are off.
+        try:
+            resolved_prompt = self._resolve_system_prompt(context)
+            if resolved_prompt:
+                span.set_attribute("agent.system_prompt", resolved_prompt)
+        except Exception:
+            # Callable system_prompt that needs context — best-effort only.
+            logger.debug("Failed to resolve system prompt for trace", exc_info=True)
 
     def _stamp_agent_id(self, span: Any) -> None:
         """``agent.id`` — the plane's id for this agent — on its span (1.99.0).
@@ -1948,6 +1984,7 @@ class Agent:
         trace: bool = True,
         execution_id: str | None = None,
         messages: list[Message] | None = None,
+        metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Async streaming execution — yields StreamEvent objects as tokens arrive.
@@ -1972,6 +2009,9 @@ class Agent:
         three come from this span. Pass ``trace=False`` to stream inside a
         workflow that already owns the root span.
 
+        ``metadata`` lands on that span as ``fastaiagent.meta.*``, as in
+        :meth:`arun`. Before 1.115.0 it was accepted and dropped.
+
         Example:
             async for event in agent.astream("Hello"):
                 if isinstance(event, TextDelta):
@@ -1979,7 +2019,8 @@ class Agent:
         """
         from contextlib import nullcontext
 
-        from fastaiagent.trace.otel import get_tracer
+        from fastaiagent.agent._stream_scope import StreamScope, open_root_span
+        from fastaiagent.trace.span import set_metadata_attributes, trace_id_of
 
         exec_id = execution_id or str(uuid.uuid4())
 
@@ -1987,25 +2028,29 @@ class Agent:
             input if isinstance(input, str) else _input_summary_text(normalize_input(input))
         )
 
+        # Not current in the caller's context: ``scope`` below makes it current
+        # for each step (see ``_stream_scope``).
         span_cm = (
-            get_tracer().start_as_current_span(f"agent.{self.name}") if trace else nullcontext(None)
+            open_root_span(f"agent.{self.name}", current=False) if trace else nullcontext(None)
         )
-        # ``stream()`` drives this generator, so the span opened here is current
-        # in the driver's context — the same property the firing collection
-        # relies on. That is what lets ``stream()`` read the run's identity out
-        # of ``_stream_outcome`` below without ``astream`` having to return one.
+        # ``stream()`` drives this generator and sets this dict first: the run's
+        # identity and totals go into it, since ``astream`` returns only events.
         outcome = _stream_outcome.get()
         with span_cm as span:
+            scope = StreamScope(span)
             if span is not None:
                 span.set_attribute("agent.name", self.name)
                 span.set_attribute("fastaiagent.framework", "fastaiagent")
-                span.set_attribute("agent.input", input_text)
+                # The same input and blueprint ``arun`` stamps, so a streamed
+                # run replays as the agent that ran (1.115.0).
+                self._stamp_run_root(span, input, context)
                 span.set_attribute("agent.streamed", True)
                 if self._mw_pipeline:
                     span.set_attribute("fastaiagent.middleware", self._middleware_names())
                 # Same link ``arun`` stamps: the run's checkpoints and any
                 # resume of it are found by this id.
                 span.set_attribute("agent.execution_id", exec_id)
+                set_metadata_attributes(span, metadata)
             # First-run registration, as ``arun`` does (1.99.0). A streamed run
             # never registered: an agent built after ``connect()`` and only ever
             # streamed had no ``agent_id``, so managed governance never gated it.
@@ -2017,7 +2062,7 @@ class Agent:
                 pass
             self._stamp_agent_id(span)
             if span is not None and outcome is not None:
-                outcome["trace_id"] = format(span.get_span_context().trace_id, "032x")
+                outcome["trace_id"] = trace_id_of(span)
             if outcome is not None:
                 outcome["execution_id"] = exec_id
             from fastaiagent.prompt.provenance import (
@@ -2061,19 +2106,21 @@ class Agent:
                     # scope and stop control around each step, never across a
                     # yield: a generator runs in its consumer's context, so a
                     # value held between yields would stamp another stream
-                    # advanced in the same task.
+                    # advanced in the same task. ``scope`` does the same for the
+                    # span and for what ``_astream_inner`` sets.
                     pv_token = set_prompt_provenance(self._prompt_provenance)
                     usage_token = bind_run_cost(run_usage)
                     ctl_token = run_control.bind(control)
                     try:
-                        top = control.root()
-                        if top.reason is None and top.overdue():
-                            top.reason = run_control.TIMEOUT
-                        if top.reason is not None:
-                            # Ends the run where it stands: its run-end marker
-                            # records the stop, as on ``arun``.
-                            await inner.athrow(control.stop_error())
-                        event = await inner.__anext__()
+                        with scope.step():
+                            top = control.root()
+                            if top.reason is None and top.overdue():
+                                top.reason = run_control.TIMEOUT
+                            if top.reason is not None:
+                                # Ends the run where it stands: its run-end marker
+                                # records the stop, as on ``arun``.
+                                await inner.athrow(control.stop_error())
+                            event = await inner.__anext__()
                     except StopAsyncIteration:
                         break
                     finally:
@@ -2082,9 +2129,10 @@ class Agent:
                         reset_prompt_provenance(pv_token)
                     if filters_events and "ctx" in mw_holder:
                         # ``on_stream_event`` (1.91.0, 1A): rewrite or drop.
-                        filtered = await self._mw_pipeline.apply_stream_event(
-                            mw_holder["ctx"], event
-                        )
+                        with scope.step():
+                            filtered = await self._mw_pipeline.apply_stream_event(
+                                mw_holder["ctx"], event
+                            )
                         if filtered is None:
                             continue
                         event = filtered
@@ -2108,7 +2156,10 @@ class Agent:
             finally:
                 if not nested:
                     run_control.remove(control)
-                await inner.aclose()
+                # A stream its consumer left is closed by Python, later and from
+                # another context: the run still ends under its own identity.
+                with scope.step():
+                    await inner.aclose()
 
     async def _astream_inner(
         self,
@@ -2123,8 +2174,10 @@ class Agent:
         _mw_holder: dict[str, MiddlewareContext] | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
-        """The streamed run itself. Split out of :meth:`astream` only so the
-        root span opened there wraps the whole generator body."""
+        """The streamed run itself. Split out of :meth:`astream` so the root span
+        opened there wraps the whole generator body, and so every step of it runs
+        in the run's ``StreamScope``: a context variable set here is there again
+        after a ``yield`` and is undone for the consumer, so nothing is reset."""
         exec_id = execution_id
         for key, value in self.config._llm_kwargs().items():
             kwargs.setdefault(key, value)
@@ -2140,9 +2193,9 @@ class Agent:
         stopped_at_start: StopAgent | None = None
 
         # Expose the RunContext before anything reads memory: a per-user Memory
-        # resolves its user from it while the prompt is built below. It is
-        # reset on every exit, including an input guardrail block.
-        rc_token = set_active_run_context(context)
+        # resolves its user from it while the prompt is built below, and again
+        # when the turn is stored.
+        set_active_run_context(context)
         try:
             # ``before_run`` before the input guardrails, as on ``arun``.
             if mw_ctx is not None:
@@ -2181,7 +2234,6 @@ class Agent:
             # Structured output, as ``output_mode`` asks (1.91.0, 2G).
             self._apply_structured(kwargs)
         except BaseException as exc:
-            reset_active_run_context(rc_token)
             if mw_ctx is not None and not isinstance(exc, StopAgent):
                 await self._mw_pipeline.notify_error(mw_ctx, exc)
             raise
@@ -2189,13 +2241,13 @@ class Agent:
         # Set up execution-scoped ContextVars so interrupt() / @idempotent
         # can find the active execution + checkpointer.
         pause_run_id = self._pause_owner_run_id(exec_id)  # before the rebind below
-        exec_token = _execution_id.set(exec_id)
+        _execution_id.set(exec_id)
         parent_path = _agent_path.get()
         new_path = (
             f"{parent_path}/{self._agent_path_label}" if parent_path else self._agent_path_label
         )
-        ap_token = _agent_path.set(new_path)
-        cache_tokens = bind_cache(exec_id, self._checkpointer)
+        _agent_path.set(new_path)
+        bind_cache(exec_id, self._checkpointer)
         # The run-end marker, as ``arun`` writes it (1.91.0, X1): without it a
         # finished stream left a ``completed`` step as its newest row, looked
         # crashed, and ``aresume`` re-ran it — model and tools again. Only the
@@ -2327,16 +2379,8 @@ class Agent:
                 from fastaiagent.agent._memory_tracing import traced_add
                 from fastaiagent.llm.message import AssistantMessage
 
-                # Re-assert this run's context for the write. A generator runs
-                # in its consumer's context, so another stream advanced in the
-                # same task between our yields may have replaced it — and a
-                # per-user Memory writes to whichever user it resolves now.
-                wr_token = set_active_run_context(context)
-                try:
-                    traced_add(self.memory, UserMessage(input_text))
-                    traced_add(self.memory, AssistantMessage(output))
-                finally:
-                    reset_active_run_context(wr_token)
+                traced_add(self.memory, UserMessage(input_text))
+                traced_add(self.memory, AssistantMessage(output))
 
             if span is not None:
                 span.set_attribute("agent.output", output)
@@ -2418,11 +2462,6 @@ class Agent:
                     reason=run_control.stop_of(exc, stream_control),
                 )
             raise
-        finally:
-            unbind_cache(cache_tokens)
-            _agent_path.reset(ap_token)
-            _execution_id.reset(exec_token)
-            reset_active_run_context(rc_token)
 
     def _stream_loop_end_checkpoint(
         self,
@@ -3189,6 +3228,7 @@ class Agent:
         *,
         context: RunContext[Any] | None = None,
         trace: bool = True,
+        metadata: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AgentResult:
         """Synchronous streaming — collects stream into AgentResult.
@@ -3212,7 +3252,9 @@ class Agent:
             so_token = _stream_outcome.set(outcome)
             rcost_token = start_run_cost()
             try:
-                async for event in self.astream(input, context=context, trace=trace, **kwargs):
+                async for event in self.astream(
+                    input, context=context, trace=trace, metadata=metadata, **kwargs
+                ):
                     if isinstance(event, TextDelta):
                         text_parts.append(event.text)
                 latency = int((time.monotonic() - start) * 1000)

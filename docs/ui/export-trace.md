@@ -45,6 +45,18 @@ fastaiagent export-trace \
 The CLI accepts `--db <path>` to override the default `local.db`
 location. By default it resolves the same DB the UI server uses.
 
+### `export-trace` or `traces export`?
+
+Two commands write a trace as JSON, and the files are not the same:
+
+| | `fastaiagent export-trace` | `fastaiagent traces export` |
+|---|---|---|
+| Use it to | read or share a trace | see exactly what was recorded, or process it in a script |
+| Each step has | its input and output, model, tokens and cost, next to the raw attributes | the raw attributes and events, its status, start and end time |
+| The trace has | totals for tokens and cost, checkpoints, attachments | its name, status, start and end time |
+| Same as | the **Export** button in the Local UI | `TraceStore.export()` in Python |
+| Writes to | a file (`--output`, default `trace.json`) | the terminal |
+
 ## Endpoint
 
 ```
@@ -72,6 +84,7 @@ to filter.
     "duration_ms": 2460,
     "total_tokens": 312,
     "total_cost": 0.0004,
+    "cost_known": true,
     "workflow_type": "agent",
     "runner": "weather-bot",
     "execution_id": "exec-abc",
@@ -115,6 +128,23 @@ When `include_attachments=true` each attachment row also carries
 `attachment_data` (base64-encoded bytes); when `include_checkpoint_state=true`
 each checkpoint row also carries `state_snapshot`, `node_input`,
 `node_output`, and `interrupt_context`.
+
+### When a cost is not known
+
+`cost_known` (1.115.0) is `false` when a model call in the trace has no known
+price, or the provider did not say how many tokens it took. That call is missing
+from `total_cost`, so check it before you add costs up:
+
+| `total_cost` | `cost_known` | Meaning |
+|---|---|---|
+| `0.0004` | `true` | what the trace cost |
+| `0.0004` | `false` | at least this much: another call could not be priced |
+| `0.0` | `false` | no call could be priced. The run was not free |
+| `0.0` | `true` | nothing to pay for, such as a knowledge base search without a model |
+
+A step with no price has `"cost": null` next to its `tokens`. You can
+[give a model a price](cost-tracking.md#updating-prices) yourself. Costs are
+rounded to eight decimals (six before 1.115.0).
 
 ## Single source of truth
 

@@ -40,9 +40,12 @@ class _StubCheckpointer:
 @pytest.fixture
 def patched(monkeypatch):
     drained = {"count": 0}
-    monkeypatch.setattr(
-        replica, "_drain_checkpointer", lambda cp, conn: drained.__setitem__("count", drained["count"] + 1)
-    )
+
+    def count(cp, conn, *_):
+        drained["count"] += 1
+        return True
+
+    monkeypatch.setattr(replica, "_drain_checkpointer", count)
     return drained
 
 

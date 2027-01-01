@@ -123,6 +123,24 @@ shape (a system message, then a user message starting `<<DATA>>` or
 `<<CONTEXT>>`). This needs tracing on during the rerun; with tracing off the
 rerun falls back to one shared queue and logs a warning.
 
+#### A tool's model calls have their own queue (1.115.0)
+
+A tool can call a model too: an agent used as a tool (a sub-agent), or any
+function that calls one. Before 1.115.0 those calls shared the agent's queue.
+A rerun blocks tools by default, so the tool never made them, and the agent was
+served the tool's recorded turns as its own: a support agent whose `ask_expert`
+tool runs an expert agent returned the expert's answer as its final output.
+With the tool allowed to run, the sub-agent took the agent's turns instead, and
+`with_tool_policy("error")` demanded the sub-agent's own tools, which no agent
+in the rerun could be given.
+
+Now everything under a `tool.<name>` span is served from that tool's own
+recordings, keyed by the outermost tool, however deep (a guardrail inside it
+has its own queue too). A blocked or stubbed tool leaves its recordings unused;
+an allowed tool's sub-agent replays its own recorded turns. Policy `error` reads
+only the agent's own turns. The same tracing rule applies: with tracing off the
+rerun falls back to one shared queue and the warning says so.
+
 ## Known fidelity gaps
 
 These are documented limitations to set expectations. Each is tracked
@@ -138,6 +156,36 @@ LLMResponse from that final text — streaming cadence is lost.
 For most regression-test scenarios this is fine: the final answer is
 what you're testing. If you need per-chunk fidelity, file an issue —
 granular streaming capture is on the deferred-follow-up list.
+
+**A streamed run recorded before 1.115.0 does not replay.** Its root span
+held only the input, not the agent's model, prompt or tools, so its rerun was
+a default agent: another model, no prompt, no tools. In live mode it answered
+that it had no access to the tools; in recorded mode it replayed the recorded
+answer and reported a match. Since 1.115.0 a streamed root records the same
+blueprint as `run()`, and an older streamed trace is refused with a
+`ReplayError` that says to run the agent once on 1.115.0 or later.
+
+### Middleware is not in the trace (1.115.0)
+
+A trace records which middleware a run had (`fastaiagent.middleware`), not the
+middleware: its settings and code. Until 1.115.0 a rerun ran without it,
+silently. A `RedactPII` run's live rerun sent the raw email and phone number it
+had redacted to the provider; a `ToolBudget(max_calls=1)` run's rerun made two
+calls. Now a rerun of a run that had middleware is refused before any model
+call, unless you pass it:
+
+```python
+from fastaiagent.agent.middleware import RedactPII
+
+replay.fork_at(0).with_middleware([RedactPII()]).rerun()   # the same middleware
+replay.fork_at(0).with_middleware([]).rerun()              # without it, on purpose
+```
+
+A rerun whose middleware differs from the original's lists `middleware` in
+`fastaiagent.replay.modifications`. The CLI takes `--without-middleware`; the
+Local UI uses the middleware of the agent it was started with, and otherwise
+offers **Rerun without middleware**. The agent's own built-in
+`deferred_tools` does not count: the rebuilt agent adds it again.
 
 ### Tools: a rerun runs only what you supply
 
@@ -181,6 +229,20 @@ Further rules:
 * **`live` needs the function in this process.** In a fresh process a
   function tool has no implementation, so it gets disposition `no_function`
   and returns "No function attached to this tool".
+* **`live` runs the recorded tool, not another of the same name (1.115.0).**
+  The registry keeps the last tool registered under a name, so with two agents
+  in one process that each have a `lookup_order`, one agent's rerun ran the
+  other's. Now a registered tool whose description or parameters differ from
+  the recorded one is blocked, and the model's error result says why: pass the
+  right one with `with_tool_override`. The Local UI uses the tools of the agent
+  it was started with (`fastaiagent ui --agent`) whose name matches the trace.
+  Two tools with the same name, description and parameters cannot be told apart.
+* **A tool that takes a `RunContext` needs one in every mode (1.95.0, 1.115.0).**
+  A trace does not record the run's context, so a rerun that runs such a tool
+  live refuses unless you pass `with_context(...)`. Until 1.115.0 recorded mode
+  with `on_miss="error"` skipped the check: the tool failed on every call and
+  the rerun still reported the original answer. Recorded mode serves the
+  model's turns, never a tool's result.
 * **REST and MCP tools run only when named in `allow`.** Their endpoint was
   rebuilt from the trace, so `with_tool_policy("live")` alone does not call it.
   A REST tool whose auth headers were redacted from the trace is never called:
@@ -277,10 +339,21 @@ leaves the temperature alone, with a warning naming the model. Before, it forced
 `forked.compare(result)` now computes the first divergence by walking
 the original and rerun step lists in parallel. Span names and span
 output attributes are compared step-for-step; the first mismatch wins.
+The fork step plays no part: forking at step 0 or step 3 gives the same
+comparison.
 
 This replaces the v1.13 behavior of hardcoding `diverged_at` to the
 fork point — which was misleading because the actual divergence often
 happens later than where the user asked to fork.
+
+**A model turn that asked for different tool calls differs (1.115.0).** A turn
+that only calls tools has no text, so until 1.115.0 two runs that called
+`lookup_order` with `1042` and with `ORD-1042` compared as identical:
+`diverged_at=None`, no `tool_diffs`. Now the calls are compared by name and
+arguments, as values. Call ids are ignored (OpenAI and Anthropic mint a new
+one for every call, so two runs never share them), and so is the order of the
+calls within a turn. An aligned tool call whose arguments changed is a
+`tool_diff`, with `original_arguments` and `new_arguments`.
 
 **Only the run's own turns are aligned (1.89.0).** That means the root span
 and its direct children, minus `memory.*` spans. A rerun has no memory, so
@@ -293,7 +366,7 @@ indices still point into the full step lists:
 | `diverged_at` / `new_diverged_at` | the first differing turn, as an index into `original_steps` / `new_steps` |
 | `aligned` | `(original_index, new_index)` pairs; `None` where one run had fewer turns |
 | `skipped_steps` / `new_skipped_steps` | steps left out of the alignment (memory, nested spans) |
-| `tool_diffs` | aligned tool calls whose status or result differ, with the rerun's disposition (`blocked`, `stub`, `live`, …) |
+| `tool_diffs` | aligned tool calls whose arguments, status or result differ, with the rerun's disposition (`blocked`, `stub`, `live`, …) |
 | `tools_diverged_at` | the first of those, as an index into `original_steps` |
 
 Tool differences are kept apart from `diverged_at`. A recorded rerun whose

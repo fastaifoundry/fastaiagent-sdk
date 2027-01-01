@@ -1,6 +1,13 @@
 # Agent Replay
 
-Agent Replay lets you load any past execution trace, step through it, inspect each step's input/output/attributes, fork at any point, modify the prompt or input, and rerun from that point. This is the SDK's unique debugging feature — no other framework offers fork-and-rerun.
+Agent Replay lets you load any past execution trace, step through it, inspect each step's input/output/attributes, fork it, change the prompt, input, tools or config, and rerun the agent with your changes, then compare the two runs. This is the SDK's unique debugging feature — no other framework offers fork-and-rerun.
+
+!!! warning "A rerun runs the whole agent again, from the top"
+    The step you fork at is a **label**: it is stamped on the rerun
+    (`fastaiagent.replay.fork_step`) and saved with a regression test
+    (`fork_step`). It is not a resume point. Your changes apply to the whole
+    run, and `compare()` compares the whole run, whichever step you picked.
+    Until 1.115.0 these pages said a rerun ran "from that point".
 
 !!! tip "Start from the mental model"
     [Where a replay has to hold](replay-boundaries.md) explains replay one
@@ -26,20 +33,20 @@ When an agent fails in production — hallucinates, calls the wrong tool, gives 
 
 1. Load the exact trace of the failure
 2. Step through to find the problematic step
-3. Fork at that step (records *where* the divergence will be measured)
-4. Change the prompt, input, tools, or state
+3. Fork the trace (the step you pick is kept on the rerun as a label)
+4. Change the prompt, input, tools, or config
 5. Rerun the agent end-to-end with your modifications applied
 6. Compare the original vs fixed result, scored by `LLMJudge` or `exact_match`
 
-!!! note "v1 limitation — full rerun, not mid-trace resume"
-    The v1 `arerun()` re-executes the agent **from the top** with the
-    modifications applied. The fork step records the divergence anchor
-    used by `compare()`, not a resume point. True mid-trace resume
-    (replaying messages up to a step, then continuing) is a v2
-    concern that requires a stable on-span message-history shape
-    across providers. For most debug workflows the full rerun is what
-    you want anyway — the modified prompt / tool override applies for
-    the whole run, not just the suffix.
+!!! note "Full rerun, not mid-trace resume"
+    `arerun()` re-executes the agent **from the top** with the
+    modifications applied. The fork step is a label, not a resume point,
+    and `compare()` reads every step of both runs, so forking at step 0 or
+    at step 3 gives the same comparison. True mid-trace resume (replaying
+    messages up to a step, then continuing) would need a stable on-span
+    message-history shape across providers. For most debug workflows the
+    full rerun is what you want anyway: the modified prompt or tool
+    override applies for the whole run, not just the suffix.
 
 The Local UI surfaces this in the **Fork and rerun with
 modifications** dialog (renamed in v1.14.1 from "Rerun from this
@@ -159,17 +166,17 @@ print(f"Attributes: {step.attributes}")
 The core debugging workflow — fork at the problem step, fix, rerun:
 
 ```python
-# Step 3 is where the LLM hallucinated
+# Step 3 is where the LLM hallucinated: fork there to label the rerun with it
 forked = replay.fork_at(step=3)
 
-# Modify what you want to fix
+# Modify what you want to fix; it applies to the whole rerun
 forked.modify_prompt("Always cite the exact policy section number. Never guess.")
 forked.modify_input({"query": "refund policy section 4.2"})
 
-# Rerun from that point
+# Rerun the agent from the top with the fix applied
 result = forked.rerun()
 print(f"New output: {result.new_output}")
-print(f"Steps executed: {result.steps_executed}")
+print(f"Spans the rerun wrote: {result.steps_executed}")
 ```
 
 ### How `rerun()` reconstructs the agent
@@ -177,25 +184,64 @@ print(f"Steps executed: {result.steps_executed}")
 `ForkedReplay.rerun()` is a real re-execution, not a stub. Under the hood it:
 
 1. Finds the root `agent.{name}` span in the loaded trace.
-2. Reads the [Agent Reconstruction Attributes](../tracing/index.md#agent-reconstruction-attributes-used-by-replay) off that span — `agent.config`, `agent.tools`, `agent.guardrails`, `agent.llm.config`, `agent.system_prompt`, `agent.input` — and decodes them into the canonical `Agent.from_dict` payload.
-3. Applies your `modify_prompt` / `modify_config` / `modify_input` modifications on top of that payload.
-4. Builds the **tool plan** (1.89.0): your overrides and stubs, the tools you allowed (`with_tool_policy`), and a blocked stand-in for every other tool. An allowed function tool is the callable registered in this process's [`ToolRegistry`](../tools/index.md#toolregistry); tools created with `FunctionTool(name=..., fn=...)` or `@tool` auto-register at construction. See [Fidelity Guarantees](guarantees.md#tools-a-rerun-runs-only-what-you-supply).
-5. Builds a new `Agent` via `Agent.from_dict()` with that plan and calls `agent.arun(new_input)` inside a `replay` provenance scope. A new trace is emitted for the rerun, marked `fastaiagent.source = "replay"` and kept local, and its `trace_id` is returned on `ReplayResult.trace_id` alongside `tool_dispositions`, `blocked_tool_calls` and `exported`.
+2. Reads the [Agent Reconstruction Attributes](../tracing/index.md#agent-reconstruction-attributes-used-by-replay) off that span — `agent.config`, `agent.tools`, `agent.guardrails`, `agent.llm.config`, `agent.system_prompt`, `agent.input` — and decodes them into the canonical `Agent.from_dict` payload. A root without `agent.llm.config` is refused (1.115.0): every `stream()` run recorded before 1.115.0 is one, and its rerun used to be a default agent on another model, with no prompt and no tools.
+3. Applies your `modify_prompt` / `modify_config` / `modify_input` modifications on top of that payload. Without `modify_input`, a multimodal input is rebuilt with its images, PDFs and files (1.115.0, see [Multimodal inputs](#multimodal-inputs)).
+4. Builds the **tool plan** (1.89.0): your overrides and stubs, the tools you allowed (`with_tool_policy`), and a blocked stand-in for every other tool. An allowed function tool is the callable registered in this process's [`ToolRegistry`](../tools/index.md#toolregistry); tools created with `FunctionTool(name=..., fn=...)` or `@tool` auto-register at construction. Since 1.115.0 a registered tool whose description or parameters differ from the recorded one is blocked instead (another agent's tool of the same name), and the Local UI uses the tools of the agent it was started with. See [Fidelity Guarantees](guarantees.md#tools-a-rerun-runs-only-what-you-supply).
+5. Gives the agent the middleware you passed with `with_middleware` (1.115.0). A trace records the names of a run's middleware, not the middleware, so a run that had any is refused until you pass it, or `[]` to rerun without it on purpose.
+6. Builds a new `Agent` via `Agent.from_dict()` with that plan and calls `agent.arun(new_input)` inside a `replay` provenance scope. A new trace is emitted for the rerun, marked `fastaiagent.source = "replay"` and kept local, and its `trace_id` is returned on `ReplayResult.trace_id` alongside `tool_dispositions`, `blocked_tool_calls` and `exported`.
 
-**v1 scope.** The rerun re-executes the agent **from the top** with modifications applied — it does not literally resume the LLM loop at `fork_point` with prior messages pre-seeded. `fork_point` is still recorded and used by `compare()` to mark where divergence logically happened, so downstream tooling sees your intent. Mid-trace resume (replaying captured messages up to `fork_point` then continuing from there) requires a stable per-provider message-history representation and is planned as a follow-up.
+**Scope.** The rerun re-executes the agent **from the top** with modifications applied — it does not resume the LLM loop at `fork_point` with prior messages pre-seeded. `fork_point` is stamped on the rerun's root (`fastaiagent.replay.fork_step`) and passed to `save_as_test(fork_step=...)` as provenance. `compare()` does not use it: it compares every step of both runs.
 
 **What you need for `rerun()` to work:**
 
-- The SDK is at a version that captures `agent.*` reconstruction attributes (`0.1.7+`). Traces from older versions can still be loaded and stepped through, but `rerun()` will fail to reconstruct the agent — re-run the agent once on the new SDK to capture a rerun-capable trace.
-- For a tool to really run, you supply it (`with_tool_override` / `with_tool_stub`) or allow it (`with_tool_policy("live", allow=[...])`). An allowed function tool must be registered in the [`ToolRegistry`](../tools/index.md#toolregistry) of the replay process; importing the module that defines it is usually enough. Without either, the tool is blocked and the rerun still completes.
-- `FASTAIAGENT_TRACE_PAYLOADS=0` was not set when the original trace was captured, *if* you want the resolved system prompt to round-trip. When payloads were off, modifications still work but the reconstructed agent uses whatever prompt your code supplies via `modify_prompt()`.
+- The trace was recorded by a version that stamps the agent's blueprint on the root span: `0.1.7+` for `run()`, **1.115.0+ for `stream()` / `astream()`**. Older traces can still be loaded and stepped through, but `rerun()` refuses them — re-run the agent once on the new SDK to capture a rerun-capable trace.
+- For a tool to really run, you supply it (`with_tool_override` / `with_tool_stub`) or allow it (`with_tool_policy("live", allow=[...])`). An allowed function tool must be registered in the [`ToolRegistry`](../tools/index.md#toolregistry) of the replay process, with the description and parameters it had in the run; importing the module that defines it is usually enough. Without either, the tool is blocked and the rerun still completes.
+- A run that had [middleware](../agents/middleware.md) needs it back: `with_middleware([...])`, or `with_middleware([])` to rerun without (1.115.0).
+- A [guardrail](../guardrails/index.md) written as a Python function (`fn=`) runs again only in the Local UI, started with the agent that has it: `fastaiagent ui --agent app.py:my_agent` (1.115.0). A trace stores a guardrail's settings, not its function. Without the function the check cannot run, so it blocks the rerun, unless it has `on_error="allow"` or `blocking=False`. The built-in checks without settings (`no_pii()`, `no_secrets()`, …) and every other type come back by themselves.
+- A multimodal input's bytes can be found again: its file path, your [attachment resolver](#multimodal-inputs), or the copy the SDK kept with `trace_full_images` on (1.115.0).
+- A trace loaded from the control plane (`Replay.from_platform()`) was sent with its content. With `FASTAIAGENT_TRACE_PAYLOADS=0` the plane has no prompt or input, so pass both: `modify_prompt()` and `modify_input()`. A trace in your own `local.db` always has them; that setting only controls what is sent.
+
+### Multimodal inputs
+
+Since 1.115.0 a run's root records the layout of a multimodal input
+(`agent.input.parts`): every part in order, text verbatim, and for each image,
+PDF or file its type, size, sha256 fingerprint and where it came from. The
+bytes are not in the trace. A rerun rebuilds the input by finding each part's
+bytes, in this order, and checks them against the fingerprint:
+
+1. your **attachment resolver**, for bytes your app passed in and keeps
+   somewhere it can read again;
+2. the part's `source_path` (`Image.from_file`, `PDF.from_file`, `File.from_path`);
+3. the copy the SDK kept, when the run had
+   [`trace_full_images`](../multimodal/index.md) on;
+4. its `source_url`, when it is HTTP(S) (fetched with the same guards as `from_url`).
+
+```python
+import fastaiagent
+
+def from_uploads(ref):  # ref: fastaiagent.trace.AttachmentRef
+    if ref.source_url and ref.source_url.startswith("uploads/"):
+        return uploads_bucket.read(ref.source_url)
+    return None  # let the replay try the next place
+
+fastaiagent.trace.set_attachment_resolver(from_uploads)
+```
+
+If no place has bytes that match, the rerun refuses before calling the model and
+says which part, what it tried and how to fix it; a file that changed since the
+run is never sent as the original. Pass the input yourself with `modify_input`
+to skip all of this. A multimodal run recorded before 1.115.0 has no layout and
+is refused unless you do: those reruns sent the model the text summary
+(`"[image:image/png:780b]"`), and it answered that it could see no image.
 
 ### Available Modifications
 
 | Method | What it changes |
 |--------|----------------|
-| `modify_prompt(new_prompt)` | System prompt for the LLM call at the fork point |
-| `modify_input(new_input)` | Input data passed to the step |
+| `modify_prompt(new_prompt)` | System prompt, for the whole rerun |
+| `modify_input(new_input)` | The run's input, for the whole rerun (any shape `Agent.run` takes) |
+| `with_middleware([...])` | The middleware the rerun runs with; `[]` to rerun without on purpose. Required when the original run had middleware (1.115.0) |
+| `with_context(RunContext(...))` | The `RunContext` passed to tools that take one; required when such a tool runs (1.95.0) |
 | `modify_config(**kwargs)` | `AgentConfig` fields (`temperature`, `max_tokens`, `max_iterations` ...). Any other key raises `TypeError` (1.111.0; before, it was dropped, so `modify_config(model=...)` reran on the recorded model) |
 | `with_determinism(mode, on_miss=)` | How the model is called: `live`, `recorded`, `deterministic` |
 | `with_tool_override(name, fn_or_tool)` | Replace one tool; never registered globally |
@@ -239,11 +285,11 @@ print(f"Diverged at step: {comparison.diverged_at}")
 |-------|------|-------------|
 | `original_steps` | `list[ReplayStep]` | Steps from the original trace |
 | `new_steps` | `list[ReplayStep]` | Steps from the rerun (if available) |
-| `diverged_at` | `int \| None` | Index into `original_steps` of the first aligned turn that differs |
+| `diverged_at` | `int \| None` | Index into `original_steps` of the first aligned turn that differs: in span name, in output, or (1.115.0) in the tool calls a model turn asked for, by name and arguments. Call ids are ignored (providers mint new ones every run), and so is their order within a turn |
 | `new_diverged_at` | `int \| None` | The same divergence, as an index into `new_steps` (1.89.0) |
 | `aligned` | `list[tuple[int \| None, int \| None]]` | `(original, new)` index pairs of the turns compared: the root and its direct children, minus `memory.*` (1.89.0) |
 | `skipped_steps` / `new_skipped_steps` | `list[int]` | Steps left out of the alignment (1.89.0) |
-| `tool_diffs` | `list[ToolDiff]` | Aligned tool calls whose status or result changed, with the rerun's disposition (1.89.0) |
+| `tool_diffs` | `list[ToolDiff]` | Aligned tool calls whose arguments, status or result changed, with the rerun's disposition (1.89.0). Each carries `original_arguments` / `new_arguments` (1.115.0) |
 | `tools_diverged_at` | `int \| None` | Index into `original_steps` of the first of those (1.89.0) |
 | `compare_status` | `"ok" \| "rerun_failed"` | `rerun_failed` when the rerun's trace couldn't be loaded |
 
@@ -253,7 +299,7 @@ print(f"Diverged at step: {comparison.diverged_at}")
 |-------|------|-------------|
 | `original_output` | `Any` | Output from the original execution |
 | `new_output` | `Any` | Output from the rerun |
-| `steps_executed` | `int` | Number of steps executed in the rerun |
+| `steps_executed` | `int` | Spans the rerun wrote to its own trace; `0` with tracing off. Until 1.115.0 it was the number of original steps after the fork step, so a fork at the last step reported 1 while the rerun ran them all |
 | `trace_id` | `str \| None` | Trace ID of the rerun |
 | `source_trace_id` | `str \| None` | Trace ID of the trace it replays (1.89.0) |
 | `determinism` | `str` | The determinism mode it ran under (1.89.0) |
@@ -359,17 +405,32 @@ http://127.0.0.1:7842/traces/<trace_id>/replay
 ```
 
 Click any span in the timeline → **Fork here** → pick one of the four
-tabs (Prompt / Input / Tools / LLM params) → edit → **Rerun
-from this step**. The right pane fills with the forked run's spans as
-they arrive.
+tabs (Prompt / Input / Tools / LLM params) → edit → **Rerun with
+modifications**. The agent reruns from the top; the span you clicked is
+kept on the rerun as a label.
 
 The dialog also sets the determinism mode, and on the **Tools** tab, what
 the rerun does with each of the agent's tools: **Block** (the default),
-**Stub** with a value you type, or **Live**. Live is disabled for a tool the
-UI process has no function for, and for a REST tool whose credentials were
-redacted from the trace. After the rerun, chips show what happened to each
-tool, a warning lists blocked calls, and a note says the rerun is local-only:
-not counted in Analytics and not exported.
+**Stub** with a value you type, or **Live**. Live runs the tool of the agent
+the UI was started with (`fastaiagent ui --agent …`) when its name matches the
+trace's agent (1.115.0; before, another agent's tool of the same name could
+run). Live is disabled for a tool the UI process has no function for, for a
+registered tool that is not the recorded one, and for a REST tool whose
+credentials were redacted from the trace.
+
+When the original run had middleware, the UI's registered agent supplies its
+own. Without one, the dialog says the rerun cannot have it and offers
+**Rerun without middleware**; unticked, the rerun is refused (1.115.0).
+It supplies the functions of its own guardrails in the same way.
+
+When a rerun fails, the message says why (1.115.0): the guardrail that
+blocked it and its reason, or what the model provider answered, such as a
+missing API key or a setting the model refuses. The dialog stays open, so
+you can change something and try again.
+
+After the rerun, chips show what happened to each tool, a warning lists
+blocked calls, and a note says the rerun is local-only: not counted in
+Analytics and not exported.
 
 Below, a **Rerun complete** card appears with three pieces:
 
@@ -385,7 +446,8 @@ Below, a **Rerun complete** card appears with three pieces:
    expands inline, showing exactly what changed on that step.
 
 A **Tool calls that changed** panel lists `tool_diffs`: each aligned tool
-call whose status or result differs, with the rerun's disposition.
+call whose arguments, status or result differs, with both runs' arguments and
+the rerun's disposition.
 
 The diff respects your current theme (light/dark). **Save as
 regression test** appends the case to
@@ -405,11 +467,11 @@ The replay page itself and the fork dialog are captured separately:
 
 1. From any trace on `/traces`, click **Open in Replay** (or navigate
    directly to `/traces/<id>/replay`).
-2. Click the span you want to branch from. The inspector on the right
-   shows its inputs, outputs, attributes, and events.
+2. Click the span you want to label the rerun with. The inspector on the
+   right shows its inputs, outputs, attributes, and events.
 3. Click **Fork here**. Pick the tab for the field you want to change
    (Prompt / Input / Tools / LLM params).
-4. Edit the field. Click **Rerun from this step**. The UI fires three
+4. Edit the field. Click **Rerun with modifications**. The UI fires three
    sequential requests behind the scenes: `POST /api/replay/<id>/fork`
    → `PATCH /api/replay/forks/<fork_id>` → `POST /api/replay/forks/<fork_id>/rerun`.
 5. When the rerun lands, the page auto-fetches the comparison and
@@ -433,6 +495,12 @@ fastaiagent replay show <trace_id>
 
 # Inspect a specific step
 fastaiagent replay inspect <trace_id> 3
+
+# Rerun it (tools blocked unless --stub / --allow-tool); see --help
+fastaiagent replay fork <trace_id> --prompt "Be specific." --mode recorded
+
+# A run that had middleware: the CLI cannot rebuild it, so say so (1.115.0)
+fastaiagent replay fork <trace_id> --without-middleware
 ```
 
 Example:
@@ -485,7 +553,7 @@ for step in replay.step_through():
     print(f"[{step.step}] {step.span_name}: {step.attributes}")
 # Step 3: LLM hallucinated the refund policy ← found it
 
-# 4. Fork and fix
+# 4. Fork and fix (the fix applies to the whole rerun; step 3 is its label)
 forked = replay.fork_at(step=3)
 forked.modify_prompt("Always cite exact policy section numbers from the docs.")
 

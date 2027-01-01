@@ -81,9 +81,12 @@ def logout(response: Response) -> dict[str, str]:
 def status_endpoint(request: Request) -> StatusResponse:
     ctx = get_context(request)
     pid = ctx.project_id
+    # What the header shows: the scoped project, else the ``--project-name``
+    # label. The label is returned only to a signed-in caller.
+    shown = pid or ctx.project_name
     if ctx.no_auth:
         return StatusResponse(
-            authenticated=True, username="anonymous", no_auth=True, project_id=pid
+            authenticated=True, username="anonymous", no_auth=True, project_id=shown
         )
     auth = ctx.auth()
     if auth is None:
@@ -98,7 +101,7 @@ def status_endpoint(request: Request) -> StatusResponse:
             authenticated=True,
             username=payload.get("username", auth.username),
             no_auth=False,
-            project_id=pid,
+            project_id=shown,
         )
     return StatusResponse(
         authenticated=False, username=None, no_auth=False, project_id=pid

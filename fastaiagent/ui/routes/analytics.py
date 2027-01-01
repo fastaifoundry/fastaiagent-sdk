@@ -15,10 +15,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from fastaiagent.trace.top_steps import run_status, run_step_sql, start_missing
 from fastaiagent.ui.attrs import attr, trace_cost_usd
 from fastaiagent.ui.deps import get_context, require_session
 from fastaiagent.ui.experiments import experiments_summary, split_experiments
-from fastaiagent.ui.pricing import compute_cost_usd
+from fastaiagent.ui.trace_cost import estimated_cost
 
 logger = logging.getLogger(__name__)
 
@@ -35,14 +36,7 @@ def _span_cost(attrs: dict[str, Any]) -> float:
     reported = trace_cost_usd(attrs)
     if reported is not None:
         return reported
-    return (
-        compute_cost_usd(
-            attrs.get("gen_ai.request.model"),
-            attrs.get("gen_ai.usage.input_tokens"),
-            attrs.get("gen_ai.usage.output_tokens"),
-        )
-        or 0.0
-    )
+    return estimated_cost(attrs) or 0.0
 
 
 def _bucket_key(ts: str, granularity: str) -> str | None:
@@ -89,16 +83,16 @@ def analytics(
         since = datetime.now(tz=timezone.utc) - timedelta(hours=hours)
         if ctx.project_id:
             rows = db.fetchall(
-                """SELECT trace_id, parent_span_id, name, start_time, end_time,
-                          status, attributes
+                f"""SELECT trace_id, span_id, parent_span_id, name, start_time, end_time,
+                          status, attributes, {run_step_sql()} AS is_run_step
                    FROM spans
                    WHERE start_time >= ? AND project_id = ?""",
                 (since.isoformat(), ctx.project_id),
             )
         else:
             rows = db.fetchall(
-                """SELECT trace_id, parent_span_id, name, start_time, end_time,
-                          status, attributes
+                f"""SELECT trace_id, span_id, parent_span_id, name, start_time, end_time,
+                          status, attributes, {run_step_sql()} AS is_run_step
                    FROM spans
                    WHERE start_time >= ?""",
                 (since.isoformat(),),
@@ -110,7 +104,9 @@ def analytics(
             rows, include_experiments=include_experiments
         )
 
-        # Roots define a trace for this aggregation (one duration per trace).
+        # A trace is counted once, from its root, or from its top steps when the
+        # root is not stored (1.115.0); it used not to be counted then.
+        run_rows: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = defaultdict(list)
         trace_stats: dict[str, dict[str, Any]] = {}
         # Per-span LLM cost goes into both global and per-agent buckets.
         series: dict[str, dict[str, Any]] = defaultdict(
@@ -126,7 +122,6 @@ def analytics(
             except json.JSONDecodeError:
                 attrs = {}
 
-            is_root = not row.get("parent_span_id")
             bucket = _bucket_key(row["start_time"], granularity)
             if bucket is None:
                 continue
@@ -135,47 +130,45 @@ def analytics(
             span_cost = _row_span_cost(attrs)
             series[bucket]["cost_usd"] += span_cost
 
-            if is_root:
-                start = row.get("start_time")
-                end = row.get("end_time")
-                dur_ms = None
-                if start and end:
-                    try:
-                        dur_ms = (
-                            datetime.fromisoformat(end) - datetime.fromisoformat(start)
-                        ).total_seconds() * 1000.0
-                    except (ValueError, TypeError):
-                        logger.debug("Failed to compute analytics span duration", exc_info=True)
-
-                trace_stats[row["trace_id"]] = {
-                    "duration_ms": dur_ms,
-                    "status": row.get("status") or "OK",
-                    "agent_name": attr(attrs, "agent.name"),
-                    "bucket": bucket,
-                }
-
-                if dur_ms is not None:
-                    series[bucket]["durations_ms"].append(dur_ms)
-                series[bucket]["total"] += 1
-                # Only OTel ERROR is an error. UNSET (the default for a
-                # successful span that never set a status) and OK are both
-                # non-errors — matching the trace-detail page, which renders
-                # UNSET as OK. ``!= "OK"`` previously flagged every clean run.
-                if row.get("status") == "ERROR":
-                    series[bucket]["errors"] += 1
-
-                agent = attr(attrs, "agent.name")
-                if agent:
-                    agent_totals[agent]["run_count"] += 1
-                    if dur_ms is not None:
-                        agent_totals[agent]["total_duration_ms"] += dur_ms
-                    if row.get("status") == "ERROR":
-                        agent_totals[agent]["errors"] += 1
+            if row["is_run_step"]:
+                run_rows[row["trace_id"]].append((row, attrs))
 
             # Per-agent cost still picks up from every span.
             cost_agent = attr(attrs, "agent.name")
             if cost_agent and span_cost:
                 agent_totals[cost_agent]["total_cost_usd"] += span_cost
+
+        for trace_id, steps in run_rows.items():
+            steps.sort(key=lambda step: step[0]["start_time"])
+            runs = [row for row, _ in steps]
+            bucket = _bucket_key(runs[0]["start_time"], granularity) or ""
+            # How long a run took is not known when it was killed part-way.
+            dur_ms = (
+                None
+                if start_missing(runs)
+                else _span_ms(runs[0]["start_time"], max(r.get("end_time") or "" for r in runs))
+            )
+            # Only OTel ERROR is an error. UNSET (the default for a
+            # successful span that never set a status) and OK are both
+            # non-errors — matching the trace-detail page, which renders
+            # UNSET as OK. ``!= "OK"`` previously flagged every clean run.
+            trace_status = run_status(runs)
+            trace_stats[trace_id] = {"duration_ms": dur_ms, "status": trace_status}
+            if dur_ms is not None:
+                series[bucket]["durations_ms"].append(dur_ms)
+            series[bucket]["total"] += 1
+            if trace_status == "ERROR":
+                series[bucket]["errors"] += 1
+
+            for row, attrs in steps:
+                agent = attr(attrs, "agent.name")
+                if agent:
+                    agent_totals[agent]["run_count"] += 1
+                    agent_ms = _span_ms(row["start_time"], row.get("end_time"))
+                    if agent_ms is not None:
+                        agent_totals[agent]["total_duration_ms"] += agent_ms
+                    if row.get("status") == "ERROR":
+                        agent_totals[agent]["errors"] += 1
 
         # Assemble time-series.
         points: list[dict[str, Any]] = []
@@ -263,19 +256,23 @@ def analytics(
         db.close()
 
 
+def _span_ms(start: str | None, end: str | None) -> float | None:
+    if not start or not end:
+        return None
+    try:
+        delta = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+    except (ValueError, TypeError):
+        logger.debug("Failed to compute analytics span duration", exc_info=True)
+        return None
+    return delta.total_seconds() * 1000.0
+
+
 def _row_span_cost(attrs: dict[str, Any]) -> float:
     """One span's cost: reported, else computed from its model and tokens."""
     reported = trace_cost_usd(attrs)
     if reported is not None:
         return reported
-    return (
-        compute_cost_usd(
-            attrs.get("gen_ai.request.model"),
-            attrs.get("gen_ai.usage.input_tokens"),
-            attrs.get("gen_ai.usage.output_tokens"),
-        )
-        or 0.0
-    )
+    return estimated_cost(attrs) or 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -330,16 +327,16 @@ def cost_breakdown(
         since = datetime.now(tz=timezone.utc) - timedelta(hours=_period_to_hours(period))
         if ctx.project_id:
             rows = db.fetchall(
-                """SELECT trace_id, parent_span_id, name, start_time, end_time,
-                          status, attributes
+                f"""SELECT trace_id, span_id, parent_span_id, name, start_time, end_time,
+                          status, attributes, {run_step_sql()} AS is_run_step
                    FROM spans
                    WHERE start_time >= ? AND project_id = ?""",
                 (since.isoformat(), ctx.project_id),
             )
         else:
             rows = db.fetchall(
-                """SELECT trace_id, parent_span_id, name, start_time, end_time,
-                          status, attributes
+                f"""SELECT trace_id, span_id, parent_span_id, name, start_time, end_time,
+                          status, attributes, {run_step_sql()} AS is_run_step
                    FROM spans
                    WHERE start_time >= ?""",
                 (since.isoformat(),),
@@ -422,7 +419,7 @@ def _by_agent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not agent_name:
             continue
         bucket = runs[agent_name]
-        if not row.get("parent_span_id"):
+        if row["is_run_step"]:
             # root agent span — count one run
             bucket["runs"] += 1
         bucket["tokens"] += int(attrs.get("gen_ai.usage.input_tokens") or 0) + int(

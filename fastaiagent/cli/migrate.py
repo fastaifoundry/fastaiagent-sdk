@@ -42,8 +42,8 @@ def migrate_command(
     """Copy legacy storage (traces.db, checkpoints.db, .prompts/) into local.db.
 
     Each source is imported once; later runs skip it (``--force`` imports it
-    again). Imported traces and checkpoints are stored as already sent, so they
-    are never pushed to a connected plane. Legacy files are left in place;
+    again). Imported traces and checkpoints are never pushed to a connected
+    plane, and ``traces prune`` keeps the traces. Legacy files are left in place;
     delete them yourself once you're satisfied with the migration report.
     """
     from fastaiagent.ui.migration import migrate_to_local_db

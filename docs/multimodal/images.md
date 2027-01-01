@@ -102,3 +102,8 @@ assert restored == img
 
 This is what makes `Image` work inside [Chain state](../chains/index.md)
 and the Replay fork dialog.
+
+`Image.from_file` records the path it read (`source_path`, *1.115.0*), as
+`PDF.from_file` and `File.from_path` already did. `to_dict()` includes it only
+when set. A [replay](../replay/index.md#multimodal-inputs) reads the image back
+from that path, after checking it still has the bytes the run sent.

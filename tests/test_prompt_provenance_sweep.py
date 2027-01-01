@@ -4,7 +4,8 @@ An agent built from a registry ``Prompt`` stamps ``fastaiagent.prompt.*`` on eac
 ``llm.*`` span however it runs: ``run``/``arun``, ``stream``/``astream``,
 ``aresume`` and ``afork``. A local registry prompt stamps ``name`` + ``version``
 (the Local UI's prompt lineage reads ``prompt.name``); a control-plane prompt
-adds ``slug`` + ``environment`` (Prompt Analytics). Before 1.87.0 only ``arun``
+adds ``slug`` (Prompt Analytics), and one fetched by its deploy label also
+``environment`` + ``version_id`` (1.115.0). Before 1.87.0 only ``arun``
 stamped, and only for control-plane prompts, so the lineage panel on the Local
 UI's Prompts page was always empty.
 
@@ -34,7 +35,9 @@ PROMPT_KEYS = (
     "fastaiagent.prompt.version",
     "fastaiagent.prompt.slug",
     "fastaiagent.prompt.environment",
+    "fastaiagent.prompt.version_id",
 )
+KINDS = ["local", "platform", "deployed", "plain"]
 
 
 class _Collector(SpanExporter):
@@ -70,21 +73,25 @@ def _system_prompt(kind: str, tmp_path: Path) -> tuple[Any, dict[str, Any]]:
             "fastaiagent.prompt.name": "ticket-triage",
             "fastaiagent.prompt.version": 2,
         }
-    if kind == "platform":
+    if kind in ("platform", "deployed"):
         prompt = Prompt(
             name="acme",
             template="You are support.",
             version=7,
             slug="acme-support-system",
             source="platform",
-            environment="production",
+            environment="production" if kind == "deployed" else None,
+            version_id="id-of-7" if kind == "deployed" else None,
         )
-        return prompt, {
+        expected = {
             "fastaiagent.prompt.name": "acme",
             "fastaiagent.prompt.slug": "acme-support-system",
             "fastaiagent.prompt.version": 7,
-            "fastaiagent.prompt.environment": "production",
         }
+        if kind == "deployed":
+            expected["fastaiagent.prompt.environment"] = "production"
+            expected["fastaiagent.prompt.version_id"] = "id-of-7"
+        return prompt, expected
     return "You triage tickets.", {}
 
 
@@ -140,7 +147,7 @@ def _paused_agent(system_prompt: Any, tmp_path: Path) -> fa.Agent:
 PATHS = {"run": _run, "arun": _arun, "stream": _stream, "astream": _astream}
 
 
-@pytest.mark.parametrize("kind", ["local", "platform", "plain"])
+@pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("path", sorted(PATHS))
 def test_llm_span_carries_the_registry_prompt(
     kind: str, path: str, tmp_path: Path, collector: _Collector
@@ -153,6 +160,25 @@ def test_llm_span_carries_the_registry_prompt(
     llm = collector.llm()
     assert llm, "the run produced an llm span"
     assert _prompt_attrs(llm[-1]) == expected
+
+
+@pytest.mark.parametrize("kind", ["local", "platform", "deployed"])
+def test_a_filled_copy_of_a_prompt_with_variables_keeps_the_link(
+    kind: str, tmp_path: Path, collector: _Collector
+) -> None:
+    """The way the docs show: the model gets the filled text, the span names the prompt."""
+    prompt, expected = _system_prompt(kind, tmp_path)
+    prompt = prompt.model_copy(update={"template": "You support {{product}}."})
+    filled = prompt.model_copy(update={"template": prompt.format(product="Acme")})
+    agent = fa.Agent(
+        name="prov-filled",
+        system_prompt=filled,
+        llm=FunctionModel(lambda messages: str(messages[0].content)),
+    )
+
+    assert agent.run("hello").output == "You support Acme."
+    assert _prompt_attrs(collector.llm()[-1]) == expected
+    assert prompt.template == "You support {{product}}."  # the one the registry keeps
 
 
 @pytest.mark.parametrize("kind", ["local", "platform"])
@@ -174,7 +200,7 @@ def test_a_root_span_from_trace_attributes_carries_what_an_agent_stamps(
     assert _prompt_attrs(root[-1]) == expected
 
 
-@pytest.mark.parametrize("kind", ["local", "platform", "plain"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_resumed_run_carries_the_registry_prompt(
     kind: str, tmp_path: Path, collector: _Collector
 ) -> None:
@@ -192,7 +218,7 @@ def test_resumed_run_carries_the_registry_prompt(
     assert _prompt_attrs(llm[-1]) == expected
 
 
-@pytest.mark.parametrize("kind", ["local", "platform", "plain"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_forked_run_carries_the_registry_prompt(
     kind: str, tmp_path: Path, collector: _Collector
 ) -> None:
@@ -303,7 +329,7 @@ def _team(topology: str, member: fa.Agent) -> Any:
     return fa.Swarm(name="prov-swarm", agents=[entry, member], entrypoint="entry")
 
 
-@pytest.mark.parametrize("kind", ["local", "platform", "plain"])
+@pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("path", sorted(PATHS))
 @pytest.mark.parametrize("topology", ["supervisor", "swarm"])
 def test_a_team_member_carries_its_registry_prompt(

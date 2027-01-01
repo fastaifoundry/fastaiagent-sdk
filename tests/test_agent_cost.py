@@ -46,9 +46,17 @@ _CALLS = {"n": 0}
 class _StubHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler's API
         length = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(length)
+        asked = json.loads(self.rfile.read(length))
         idx = min(_CALLS["n"], len(_REPLIES) - 1)
         _CALLS["n"] += 1
+        message = {"role": "assistant", "content": _REPLIES[idx]}
+        if asked.get("stream"):
+            chunk = {
+                "choices": [{"index": 0, "delta": message, "finish_reason": "stop"}],
+                "usage": dict(_USAGE),
+            }
+            self._send(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n", "text/event-stream")
+            return
         body = {
             "id": "chatcmpl-stub",
             "object": "chat.completion",
@@ -57,15 +65,19 @@ class _StubHandler(BaseHTTPRequestHandler):
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": _REPLIES[idx]},
+                    "message": message,
                     "finish_reason": "stop",
                 }
             ],
             "usage": dict(_USAGE),
+            "message": message,  # where Ollama has it
         }
-        raw = json.dumps(body).encode()
+        self._send(json.dumps(body), "application/json")
+
+    def _send(self, body: str, content_type: str) -> None:
+        raw = body.encode()
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -247,10 +259,9 @@ def test_streamed_run_reports_cost(stub) -> None:
     0.0 alongside them would be a third number that lies."""
     llm = stub()
     result = Agent(name="cost-stream", llm=llm).stream("hi")
-    # The stub is non-streaming, so LLMClient falls back to a normal completion.
-    assert result.cost == pytest.approx(COST_PER_CALL, rel=1e-6) or result.cost == 0.0
-    if result.cost:
-        assert result.cost_known is True
+    assert result.output == "reply"
+    assert result.cost == pytest.approx(COST_PER_CALL, rel=1e-6)
+    assert result.cost_known is True
 
 
 # ---------------------------------------------------------------------------
@@ -440,10 +451,8 @@ def test_cost_limit_does_not_refuse_a_self_hosted_run(stub) -> None:
         llm=stub(model="llama3", provider="ollama"),
         guardrails=[cost_limit(max_usd=0.01)],
     )
-    # The assertion is that the gate does not refuse the run. The stub speaks
-    # OpenAI's wire format, so the ollama transport reads no text out of it —
-    # irrelevant here, and asserting on the text would test the stub instead.
     result = agent.run("hi")
+    assert result.output == "reply"
     assert result.cost_known is True
     assert result.cost == 0.0
 

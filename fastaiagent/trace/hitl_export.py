@@ -15,7 +15,10 @@ This mirrors the proven trace outbox (:mod:`fastaiagent.trace.platform_export`):
   raise into the agent hot path.
 * :meth:`HitlEventExporter.export` drains ``synced=0`` rows, POSTs them to
   ``/public/v1/hitl/events`` with bounded retry, and marks them ``synced=1``
-  **only after a confirmed 2xx**. Un-acked rows stay buffered and re-drain.
+  **only after a confirmed 2xx**. Un-acked rows stay buffered and re-drain. An
+  event the plane refuses inside a 2xx is set aside and named in a warning; one
+  that makes the whole batch fail stays queued, and the others are sent without
+  it (1.115.0, :mod:`fastaiagent._internal.outbox`).
 
 The server is **idempotent by ``event_id``** (the SDK-generated row PK), so
 at-least-once re-send returns ``{"ingested": 0}`` for duplicates and never
@@ -39,7 +42,9 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from pydantic import BaseModel
 
 from fastaiagent._internal.config import get_config
+from fastaiagent._internal.outbox import Answer, not_named_yet, send_batch, warn_not_stored
 from fastaiagent._internal.storage import SQLiteHelper
+from fastaiagent.trace.storage import SYNC_ACKED, SYNC_KEPT
 
 if TYPE_CHECKING:
     from fastaiagent.client import _Connection
@@ -71,7 +76,10 @@ class HitlEvent(BaseModel):
     context: dict[str, Any] | None = None
 
     def to_wire(self) -> dict[str, Any]:
-        return self.model_dump(mode="json")
+        from fastaiagent._internal.serialization import json_sendable
+
+        wire: dict[str, Any] = json_sendable(self.model_dump(mode="json"), zero_bytes=False)
+        return wire
 
 
 _HITL_SCHEMA = """
@@ -177,11 +185,13 @@ class HitlEventStore:
 
     def fetch_unsynced(self, limit: int, project_id: str | None = None) -> list[HitlEvent]:
         """Return up to ``limit`` un-acked events (``synced=0``), oldest first."""
+        from fastaiagent._internal.project import own_records_sql
+
         if project_id is not None:
+            own, params = own_records_sql("hitl_events", "event_id", project_id)
             rows = self._db.fetchall(
-                "SELECT * FROM hitl_events WHERE synced = 0 AND project_id = ? "
-                "ORDER BY created_at LIMIT ?",
-                (project_id, limit),
+                f"SELECT * FROM hitl_events WHERE synced = 0 AND {own} ORDER BY created_at LIMIT ?",
+                (*params, limit),
             )
         else:
             rows = self._db.fetchall(
@@ -192,15 +202,25 @@ class HitlEventStore:
 
     def mark_synced(self, event_ids: list[str]) -> None:
         """Mark events as no longer re-send candidates (acked *or* abandoned)."""
+        self._set_synced(event_ids, SYNC_ACKED)
+
+    def mark_kept(self, event_ids: list[str]) -> None:
+        """Set aside events the plane refused: not sent again, and not marked as sent."""
+        self._set_synced(event_ids, SYNC_KEPT)
+
+    def _set_synced(self, event_ids: list[str], state: int) -> None:
+        from fastaiagent._internal.project import forget_saved
+
         for start in range(0, len(event_ids), 500):
             chunk = event_ids[start : start + 500]
             if not chunk:
                 continue
             placeholders = ",".join("?" * len(chunk))
             self._db.execute(
-                f"UPDATE hitl_events SET synced = 1 WHERE event_id IN ({placeholders})",
-                tuple(chunk),
+                f"UPDATE hitl_events SET synced = ? WHERE event_id IN ({placeholders})",
+                (state, *chunk),
             )
+        forget_saved("hitl_events", event_ids)
 
     def count_unsynced(self, project_id: str | None = None) -> int:
         """Count un-acked (``synced=0``) events, optionally scoped to a project."""
@@ -260,6 +280,30 @@ class HitlEventStore:
         self._db.close()
 
 
+def _json_object(resp: Any) -> dict[str, Any]:
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _refusals(events: list[dict[str, Any]], body: dict[str, Any]) -> dict[str, str]:
+    """``{event_id: reason}`` for the ``events`` a 2xx says the plane did not store."""
+    sent = {e["event_id"] for e in events}
+    named = body.get("rejections")
+    out: dict[str, str] = {}
+    for item in named if isinstance(named, list) else []:
+        event_id = item.get("event_id") if isinstance(item, dict) else None
+        if isinstance(event_id, str) and event_id in sent:
+            out[event_id] = str(item.get("reason") or "no reason given")[:300]
+    return out
+
+
+def _label(event: dict[str, Any]) -> str:
+    return f"{event['event_type']!r} of run {event['run_id']}"
+
+
 class HitlEventExporter(SpanExporter):
     """Drains the local HITL outbox to the plane with retry + idempotent re-send.
 
@@ -307,6 +351,13 @@ class HitlEventExporter(SpanExporter):
             self._store = HitlEventStore()
         return self._store
 
+    def waiting(self) -> set[str]:
+        """The events the next :meth:`export` would send."""
+        from fastaiagent._internal.project import safe_get_project_id
+
+        pending = self._get_store().fetch_unsynced(self._DRAIN_LIMIT, safe_get_project_id())
+        return {e.event_id for e in pending}
+
     def export(self, spans: Sequence[ReadableSpan] = ()) -> SpanExportResult:
         """Drain buffered HITL events from local SQLite and push them."""
         from fastaiagent.client import _connection
@@ -322,9 +373,7 @@ class HitlEventExporter(SpanExporter):
 
             pending = store.fetch_unsynced(limit=self._DRAIN_LIMIT, project_id=pid)
             if pending:
-                wire = [e.to_wire() for e in pending]
-                if self._post_with_retry(_connection, wire):
-                    store.mark_synced([e.event_id for e in pending])
+                self._send(_connection, store, [e.to_wire() for e in pending])
 
             dropped = store.enforce_buffer_bound(
                 self._MAX_UNSYNCED, self._MAX_AGE_DAYS, project_id=pid
@@ -342,8 +391,43 @@ class HitlEventExporter(SpanExporter):
         # Always SUCCESS — the durable buffer owns retry, not the OTel processor.
         return SpanExportResult.SUCCESS
 
-    def _post_with_retry(self, conn: _Connection, wire: list[dict[str, Any]]) -> bool:
-        """POST ``wire`` to ``/public/v1/hitl/events``. Return True on 2xx.
+    def _send(self, conn: _Connection, store: HitlEventStore, wire: list[dict[str, Any]]) -> None:
+        """Send ``wire`` and take what the plane stored off the queue."""
+
+        def post(items: list[dict[str, Any]], attempts: int | None = None) -> Answer:
+            return self._post_with_retry(conn, items, attempts)
+
+        def accepted(items: list[dict[str, Any]], body: dict[str, Any]) -> None:
+            # The plane checks each event on its own and answers 201 even when it
+            # refused one, naming it here. Reading only the status marked such an
+            # event as sent, so a resolution could be missing there without a word.
+            refused = _refusals(items, body)
+            store.mark_synced([e["event_id"] for e in items if e["event_id"] not in refused])
+            store.mark_kept(list(refused))
+            # Two drains can run at once and both hear of the same refusal.
+            new = not_named_yet(list(refused))
+            if new:
+                named = [e for e in items if e["event_id"] in new]
+                logger.warning(
+                    "The plane refused %d approval event(s): %s%s. They will not be sent "
+                    "again; they stay in local.db.",
+                    len(named),
+                    "; ".join(f"{_label(e)}: {refused[e['event_id']]}" for e in named[:5]),
+                    f"; and {len(named) - 5} more" if len(named) > 5 else "",
+                )
+
+        failed = send_batch(post, wire, accepted)
+        warn_not_stored(
+            logger,
+            "approval event(s)",
+            [(e["event_id"], _label(e), code) for e, code in failed],
+            self._MAX_AGE_DAYS,
+        )
+
+    def _post_with_retry(
+        self, conn: _Connection, wire: list[dict[str, Any]], attempts: int | None = None
+    ) -> Answer:
+        """POST ``wire`` to ``/public/v1/hitl/events`` and say what came back.
 
         Retries connection errors, timeouts, and HTTP 5xx with exponential
         backoff. Does **not** retry 4xx — a 403 (domain not entitled to
@@ -356,15 +440,20 @@ class HitlEventExporter(SpanExporter):
 
         url = f"{conn.target}/public/v1/hitl/events"
         payload = {"events": wire}
+        attempts = attempts or self._MAX_ATTEMPTS
+        answer = Answer(None)
 
-        for attempt in range(self._MAX_ATTEMPTS):
+        for attempt in range(attempts):
             try:
                 with httpx.Client(timeout=self._TIMEOUT, verify=True) as client:
                     resp = client.post(url, json=payload, headers=conn.headers)
                 code = resp.status_code
                 if 200 <= code < 300:
-                    return True
+                    return Answer(code, _json_object(resp))
+                answer = Answer(code)
                 if 400 <= code < 500:
+                    if answer.may_be_an_item:
+                        return answer  # _send finds the event and names it
                     logger.warning(
                         "Platform rejected %d HITL events with HTTP %d — not "
                         "retrying; left buffered for the bound to age out "
@@ -372,28 +461,29 @@ class HitlEventExporter(SpanExporter):
                         len(wire),
                         code,
                     )
-                    return False
+                    return answer
                 # 5xx → transient; fall through to backoff + retry.
                 logger.debug(
                     "HITL export HTTP %d (attempt %d/%d)",
                     code,
                     attempt + 1,
-                    self._MAX_ATTEMPTS,
+                    attempts,
                 )
             except Exception as exc:
                 if not is_transport_error(exc):  # raw httpcore too (1.91.0)
                     raise
+                answer = Answer(None)
                 logger.debug(
                     "HITL export transient error (attempt %d/%d)",
                     attempt + 1,
-                    self._MAX_ATTEMPTS,
+                    attempts,
                     exc_info=True,
                 )
 
-            if attempt < self._MAX_ATTEMPTS - 1:
+            if attempt < attempts - 1:
                 time.sleep(self._BACKOFF_BASE * (2**attempt))
 
-        return False
+        return answer
 
     def shutdown(self) -> None:
         if self._store is not None:
@@ -458,7 +548,7 @@ def _emit(
         if not _connection.is_connected:
             return
 
-        from fastaiagent._internal.project import safe_get_project_id
+        from fastaiagent._internal.project import note_saved, safe_get_project_id, ui_project
 
         event = HitlEvent(
             event_id=str(uuid.uuid4()),
@@ -481,6 +571,8 @@ def _emit(
         # Short-lived store for the insert (own per-thread connection); the drain
         # uses the exporter singleton's cached store — keeps close() ownership clean.
         store = HitlEventStore()
+        if ui_project() is not None:
+            note_saved("hitl_events", event.event_id)
         try:
             store.record(event, project_id=pid)
         finally:

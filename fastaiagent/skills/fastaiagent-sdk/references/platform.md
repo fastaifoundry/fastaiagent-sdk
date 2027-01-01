@@ -132,7 +132,7 @@ CLI (`fastaiagent push`, `fastaiagent auth status|env`): the helper `_load_saved
 fastaiagent.PromptRegistry(store=, path=)
 fastaiagent.PromptRegistry.register(name, template, fragments=, metadata=, version=, project_id=, created_by=)
 fastaiagent.PromptRegistry.register_fragment(name, content)
-fastaiagent.PromptRegistry.get(slug, version=, source=)
+fastaiagent.PromptRegistry.get(slug, version=, source=, label=)
 fastaiagent.PromptRegistry.load(name, version=, alias=, resolve_fragments=)
 fastaiagent.PromptRegistry.set_alias(name, version, alias)
 fastaiagent.PromptRegistry.publish(slug, content, variables=)
@@ -154,11 +154,12 @@ print(reg.load("greeting", alias="production").version)
 ```
 
 - Placeholders are `{{var}}`; fragments are `{{@fragment}}`. `Prompt.format(**kwargs)` is plain string replacement: a missing variable is left in the output as `{{var}}` with NO error — check `prompt.variables` yourself.
-- `get(slug, version=None, source="auto")`: `"auto"` uses the platform when connected, else local; `"platform"` raises `PromptNotFoundError` if absent; `"local"` never touches the network. A platform fetch that fails for another reason silently falls back to the local registry under `"auto"`. Platform results are cached 5 minutes per `(slug, version)`; `reg.refresh(slug)` drops the cache.
-- `load()` is local only and takes `alias=` (e.g. `"production"`). `get()` has no alias argument.
+- `get(slug, version=None, source="auto")`: `"auto"` uses the platform when connected, else local; `"platform"` raises `PromptNotFoundError` if absent; `"local"` never touches the network. A platform fetch that fails for another reason silently falls back to the local registry under `"auto"`. Platform results are cached 5 minutes per `(slug, version)`; `reg.refresh(slug)` drops the cache. Without `label=` the platform sends the newest SAVED version, deployed or not.
+- `get(slug, label="production")` (1.115.0) gives the version DEPLOYED in the console (labels: `production`, `staging`, `development`), or raises: nothing deployed is `PromptNotFoundError`, and a local prompt is never used instead. Not with `version=` or `source="local"`. An agent keeps the text it was created with, so call `get()` per request on one shared registry to pick up a deploy or rollback within 5 minutes; once at startup means a restart. If the platform is down, the last fetched text stays in use with a warning.
+- `load()` is local only and takes `alias=` (e.g. `"production"`), the local counterpart of `label=`. `get()` has no alias argument.
 - Versions are immutable. `register()` without `version=` adds the next version; re-registering an existing `version=` with a different template raises `ValueError`.
 - `publish(slug, content)` pushes to the platform and raises `PlatformNotConnectedError` when not connected.
-- Pass the `Prompt` object itself as `Agent(system_prompt=prompt)` (not `prompt.format()`, which drops the lineage) and the run stamps `fastaiagent.prompt.*` attributes on its LLM span. Around a foreign framework call, use `fa.trace_context("name", **prompt.trace_attributes())`.
+- Pass the `Prompt` object itself as `Agent(system_prompt=prompt)` (not `prompt.format()`, which drops the lineage) and the run stamps `fastaiagent.prompt.*` attributes on its LLM span. With `{{var}}` placeholders, pass a filled copy, which keeps the lineage: `prompt.model_copy(update={"template": prompt.format(name="World")})`. Around a foreign framework call, use `fa.trace_context("name", **prompt.trace_attributes())`.
 - The registry lives in the local DB (see Tracing); `PromptRegistry(path=...)` points it elsewhere.
 
 ## Tracing
@@ -202,7 +203,7 @@ print(result.trace_id, len(store.list_traces(last_hours=1)))
 - `add_exporter(exporter)` adds any OTel `SpanExporter` (Jaeger, Datadog, ...); it is wrapped so payloads are filtered per the settings above.
 - `enable_otel_capture()` is the one opt-in call to capture and render spans from third-party OTel/OpenInference instrumentors (including other agent frameworks) in the local store and UI. Call it once at startup; idempotent. It does nothing if `FASTAIAGENT_TRACE_ENABLED` is off. `disable_otel_capture()` only stops normalisation; an attached processor stays attached.
 - Other egress switches (all default on, all fail closed when unparseable): `FASTAIAGENT_EXPORT_EVALS`, `FASTAIAGENT_EXPORT_CHECKPOINTS`. `FASTAIAGENT_EXPORT_EXPERIMENTS` defaults off (replay reruns and Playground calls stay local). `connect()` logs the resolved posture once at INFO.
-- Unsent spans buffer in `local.db` while the plane is unreachable and drain later. `fastaiagent traces prune` deletes only spans the plane already has.
+- Unsent spans buffer in `local.db` while the plane is unreachable and drain later. `fastaiagent traces prune` deletes only spans the plane already has. Spans dropped from the re-send queue (over 10,000 waiting, or 7 days) stay; `fastaiagent traces purge --older-than-days N` deletes every trace that old, sent or not.
 
 ## Registering agents (`push`)
 
@@ -258,8 +259,8 @@ Run `fastaiagent <command> --help` for flags. Entry point: `fastaiagent` (also `
 | `export-trace --trace-id ID [-o FILE]` | Export one trace as a self-contained JSON file from local SQLite (default `trace.json`). |
 | `traces list` / `export` | List recent traces / export a trace. |
 | `traces prune` | Delete spans the plane already has, to reclaim space. |
-| `traces scrub-secrets` | Remove credentials from spans stored by an older SDK. |
-| `traces purge` | Delete trace data from `local.db`. |
+| `traces scrub-secrets` | Remove credentials from spans stored by an older SDK. Reports how many were already sent and how many may have been: rotate the key in both cases, unless the project never connected. |
+| `traces purge` | Delete traces from `local.db` (all, or `--older-than-days N`). Images and files stay unless you pass `--attachments`. Rebuilds the file so deleted text cannot be read in it (1.115.0); stop agents first above about 500 MB. |
 | `replay show` / `inspect` / `fork` | Show replay steps / inspect one step / fork a trace at a step, modify, rerun. |
 | `eval run` | Run an evaluation and gate on it (non-zero exit for CI; 3 = invalid run). |
 | `eval compare` | Compare two persisted eval runs, baseline first. |

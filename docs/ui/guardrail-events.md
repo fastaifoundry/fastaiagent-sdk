@@ -51,8 +51,9 @@ the Trace Detail page's *Scores* card), you land on a three-panel layout:
 | **2 — Which rule ran** | Name, type, position, and how it was configured: action → what it did (`action_taken`) → its effect on the run, with `*` when they differ; severity, the floor badge, blocking or observe-only, `on_error`, origin (local or plane), latency and attempt. Then the evidence for its type: content-safety scores against thresholds, groundedness score and unsupported claims, schema violations, the judge's prompt and reply, the regex pattern, PII and secret kinds and counts (never the values), and all recorded metadata as a fallback. |
 | **3 — What happened to the run** | Read from the effect: the run stopped here (and why, when a rewrite or re-ask was refused); the payload was rewritten (a **before / after** diff); the model was re-asked (see the next attempt); a `warn` recorded and continued; an observe-only rule enforced nothing (its diff labelled *would have produced, not applied*); or the check could not run, and `on_error` let the content through unchecked or blocked it. |
 
-A **Mask secrets** switch applies the installed read-mode redaction policy to the
-judged text and the diff, as on Trace Detail.
+A **Mask secrets** switch applies the installed read-mode redaction policy to every
+text on the page: the judged text, the message, the diff and other metadata, and the
+surrounding spans. Before 1.115.0 it had no effect here.
 
 !!! note "The `errored` outcome"
     A model-judged guardrail whose LLM call fails is logged with an `errored`

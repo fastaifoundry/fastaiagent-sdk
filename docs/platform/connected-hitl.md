@@ -84,6 +84,22 @@ The agent hot path is never blocked: the local write is fast and the network
 POST runs on a background thread. **When not connected, reporting is a strict
 no-op** — nothing is written and nothing is sent.
 
+**One bad event does not hold back the rest (since 1.115.0).**
+
+- An event the plane refuses, such as one with a `resolver` over 200 characters, is not
+  marked as sent. It is not sent again, it stays in `local.db`, and one warning gives the
+  plane's reason: `The plane refused 1 approval event(s): 'resolved' of run r-1: resolver
+  is 300 characters; the column holds 200.` Before, the SDK did not read that answer, so
+  the plane never learned of the approval and nothing said so.
+- When a whole batch fails (HTTP 400, 413, 422 or 5xx), its events are sent one by one,
+  in order. One that still fails stays queued and is named in a warning; the others go
+  through.
+- After a 5xx the SDK first sends an empty batch. When that fails too, the plane is down:
+  it stops there and every event waits. A wrong key, a missing permission or a rate limit
+  never drops an event.
+- A zero byte is sent as `�`; `local.db` keeps the original. Half an emoji in a reason or
+  an approver's name is `�` in both.
+
 **Bounded buffer.** The re-send queue is capped (~100,000 un-acked events or
 ~30 days — gentler than traces, since HITL events are rare and
 audit-significant). Beyond that the oldest are dropped from the *re-send queue*

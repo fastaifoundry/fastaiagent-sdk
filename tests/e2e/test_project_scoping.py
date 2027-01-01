@@ -362,7 +362,11 @@ ENDPOINT_PROBES: list[tuple[str, str]] = [
     ("/api/evals", "run-A"),
     ("/api/evals/trend", "run-A"),
     ("/api/evals/run-A", "run-A"),
-    ("/api/guardrails", "rule-A"),
+    ("/api/guardrail-events", "rule-A"),
+    ("/api/guardrail-events/ev-A", "rule-A"),
+    ("/api/traces/trace-A/export", "agent-A"),
+    ("/api/replay/trace-A", "agent-A"),
+    ("/api/prompts/prompt-A/versions/1", "prompt-A"),
     ("/api/pending-interrupts", "exec-A"),
     ("/api/executions/exec-A", "exec-A"),
     ("/api/executions/exec-A/idempotency-cache", "fn-A"),
@@ -379,8 +383,13 @@ def test_no_endpoint_leaks_other_projects_data(
     """
     db_path = tmp_path / "local.db"
     _seed_full_two_projects(db_path)
-    beta = _client_for("project-beta", db_path)
+    # The owner first: an address that does not exist answers 404 to everyone, and
+    # one here (``/api/guardrails``) passed that way until 1.115.0.
+    owner = _client_for("project-alpha", db_path).get(path)
+    assert owner.status_code == 200, f"{path}: {owner.status_code} for its owner"
+    assert alpha_marker in owner.text, f"{path} never shows {alpha_marker!r}: it checks nothing"
 
+    beta = _client_for("project-beta", db_path)
     resp = beta.request("GET", path)
     if resp.status_code == 404:
         return  # 404 across projects is the strongest isolation

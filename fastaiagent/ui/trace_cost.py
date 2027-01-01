@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from fastaiagent.trace.top_steps import run_root
 from fastaiagent.ui.attrs import attr
 
 _CHUNK = 500
@@ -36,6 +37,10 @@ class TraceRollup:
     tokens: int | None
     duration_ms: float | None
     """The root span's wall-clock duration."""
+    unpriced: bool = False
+    """A model call has no price, or no token counts to price, so ``cost_usd``
+    misses it (1.115.0). Not the opposite of ``cost_known``: a trace that called
+    no model is neither."""
 
 
 def _attrs(raw: Any) -> dict[str, Any]:
@@ -57,10 +62,25 @@ def _num(value: Any) -> float | None:
         return None
 
 
-def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
-    """Roll up one trace. ``spans`` are rows with ``attributes`` (JSON or dict),
-    ``parent_span_id``, ``start_time`` and ``end_time``."""
+def estimated_cost(a: dict[str, Any]) -> float | None:
+    """A call without a saved cost, priced from its model and tokens. The part of
+    the prompt read from or written to the cache has its own rate (1.115.0)."""
     from fastaiagent.ui.pricing import compute_cost_usd
+
+    return compute_cost_usd(
+        a.get("gen_ai.request.model"),
+        _num(a.get("gen_ai.usage.input_tokens")),
+        _num(a.get("gen_ai.usage.output_tokens")),
+        cached_tokens=_num(a.get("gen_ai.usage.cache_read.input_tokens")),
+        cache_write_tokens=_num(a.get("gen_ai.usage.cache_creation.input_tokens")),
+    )
+
+
+def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
+    """Roll up one trace. ``spans`` are rows in start order with ``attributes``
+    (JSON or dict), ``span_id``, ``parent_span_id``, ``name``, ``start_time`` and
+    ``end_time``."""
+    spans = list(spans)
 
     leaf_cost = 0.0
     leaf_priced = 0
@@ -83,25 +103,29 @@ def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
             leaf_cost += span_cost
             leaf_priced += 1
         elif tin is not None or tout is not None:
-            estimated = compute_cost_usd(a.get("gen_ai.request.model"), tin or 0, tout or 0)
+            estimated = estimated_cost(a)
             if estimated is not None:
                 leaf_cost += estimated
                 leaf_priced += 1
             elif (tin or 0) + (tout or 0) > 0:
                 unpriced_calls += 1
+        elif a.get("gen_ai.response.finish_reason") and a.get("replay.mode") != "recorded":
+            # The model answered and the provider sent no token counts (1.115.0).
+            unpriced_calls += 1
         rt = _num(attr(a, "agent.tokens_used"))
         if rt is not None:
             rollup_tokens = (rollup_tokens or 0) + int(rt)
         rc = _num(attr(a, "agent.cost_usd"))
         if rc is not None:
             rollup_cost = (rollup_cost or 0.0) + rc
-        if not sp.get("parent_span_id"):
-            try:
-                start = datetime.fromisoformat(sp["start_time"])
-                end = datetime.fromisoformat(sp["end_time"])
-                duration_ms = (end - start).total_seconds() * 1000
-            except (KeyError, TypeError, ValueError):
-                pass
+    root = run_root(spans)
+    if root is not None:
+        try:
+            start = datetime.fromisoformat(root["start_time"])
+            end = datetime.fromisoformat(root["end_time"])
+            duration_ms = (end - start).total_seconds() * 1000
+        except (KeyError, TypeError, ValueError):
+            pass
 
     if leaf_priced:
         cost: float | None = leaf_cost
@@ -112,23 +136,19 @@ def rollup_spans(spans: Iterable[dict[str, Any]]) -> TraceRollup:
         cost, known = None, False
     tokens = leaf_tokens if leaf_token_spans else rollup_tokens
     return TraceRollup(
-        cost_usd=cost, cost_known=known, tokens=tokens or None, duration_ms=duration_ms
+        cost_usd=cost,
+        cost_known=known,
+        tokens=tokens or None,
+        duration_ms=duration_ms,
+        unpriced=unpriced_calls > 0 and not known,
     )
 
 
 def span_cost(attributes: Any) -> float | None:
     """One span's own cost: reported, else priced from its model and tokens."""
-    from fastaiagent.ui.pricing import compute_cost_usd
-
     a = _attrs(attributes)
     reported = _num(attr(a, "cost.total_usd"))
-    if reported is not None:
-        return reported
-    tin = _num(a.get("gen_ai.usage.input_tokens"))
-    tout = _num(a.get("gen_ai.usage.output_tokens"))
-    if tin is None and tout is None:
-        return None
-    return compute_cost_usd(a.get("gen_ai.request.model"), tin or 0, tout or 0)
+    return reported if reported is not None else estimated_cost(a)
 
 
 def costs_by_anchor(
@@ -181,8 +201,9 @@ def trace_rollups(
     for i in range(0, len(ids), _CHUNK):
         chunk = ids[i : i + _CHUNK]
         rows = db.fetchall(
-            f"""SELECT trace_id, parent_span_id, attributes, start_time, end_time
-                FROM spans WHERE trace_id IN ({",".join("?" * len(chunk))}) {pid_extra}""",
+            f"""SELECT trace_id, span_id, parent_span_id, name, attributes, start_time, end_time
+                FROM spans WHERE trace_id IN ({",".join("?" * len(chunk))}) {pid_extra}
+                ORDER BY start_time""",
             (*chunk, *pid_params),
         )
         by_trace: dict[str, list[dict[str, Any]]] = {}

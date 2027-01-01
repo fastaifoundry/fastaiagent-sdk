@@ -161,7 +161,7 @@ takes `position=` to move it.
 | `no_hallucination(reference, threshold=0.7)` | Alias of `grounded()` — same check, the name you reach for | `output` |
 | `banned_topics([...])` | Content falling under any banned topic (blocklist). `on_error="allow"` | `output` |
 | `allowed_topics([...])` | Content *outside* the given topics (allowlist gate). `on_error="block"` | `output` |
-| `cost_limit(max_usd=0.10)` | The run's accumulated LLM spend so far. Blocks over budget; **raises** (so `on_error` decides) when the model has no rate in the pricing table, because an unpriced run is not a free one. Until 1.67.0 this always passed. | `output` |
+| `cost_limit(max_usd=0.10)` | The run's accumulated LLM spend so far. Blocks over budget; **raises** (so `on_error` decides) when the run cannot be priced (a model with no rate, or a server that sends no token counts), because an unpriced run is not a free one. Until 1.67.0 this always passed. | `output` |
 | `allowed_domains(["api.example.com"])` | URL domains in tool calls | `tool_call` |
 | `responsible_ai(...)` | Not one guardrail — returns a **list** to spread into `guardrails=[...]`. See [Responsible AI](../guardrails/responsible-ai.md) | (several) |
 
@@ -256,6 +256,14 @@ model's sampling rules: a model that only accepts the default temperature (the
 OpenAI reasoning models, the newest Claude models) returns its own error, the
 same as when the value is set on the `LLMClient`.
 
+`max_tokens` also counts the text a model writes into a tool call, such as the body of an email. If
+the limit cuts a reply off in the middle of a tool call, no tool of that reply runs and the run
+raises `LLMError`: "The reply was cut off at the token limit in the middle of a call to the tool
+'send_email' … Raise max_tokens, or have the tool take less text per call." It is the same for
+`run()` and `stream()` on every provider. A plain text answer that reaches the limit is returned as
+far as it got. (*Since 1.115.0*; before, the tool could run with its default values in place of the
+missing arguments.)
+
 `tool_choice` is sent only when it is not `"auto"`, so an agent on the default
 sends exactly the request it always did. `"required"` forces a tool call on the
 **first** turn only — a model forced on every turn could never answer — and
@@ -293,8 +301,8 @@ agent = Agent(
 | Limit | What happens when it is reached |
 |---|---|
 | `timeout_seconds` | `arun` / `run` / `aresume` stop at once, inside a model or tool call, and raise `AgentTimeoutError`. `astream` stops inside a tool call, and during a model call at the next streamed chunk. A synchronous tool that blocks the event loop (`time.sleep`, a blocking client) cannot be interrupted, so the stop lands when it returns: no later tool of that turn runs and no further model call or `before_model` hook happens (since 1.93.0; before, the turn's remaining tools still ran). An `async` tool stops at once. |
-| `max_total_tokens` | Before the next model call, the run ends normally: `status="completed"`, `stop_reason="max_total_tokens"`. No exception. |
-| `max_cost_usd` | The same, with `stop_reason="max_cost_usd"`. A run whose spend cannot be priced (a model with no rate) cannot be held to it: the check raises `RunLimitError` rather than letting the run go unbudgeted. |
+| `max_total_tokens` | Before the next model call, the run ends normally: `status="completed"`, `stop_reason="max_total_tokens"`. No exception. It counts the tokens the provider reports, so it never stops a run on a server that reports none: use `max_iterations` or `timeout_seconds` there. |
+| `max_cost_usd` | The same, with `stop_reason="max_cost_usd"`. A run whose spend cannot be priced (a model with no rate, or a server that sends no token counts) cannot be held to it: the check raises `RunLimitError` rather than letting the run go unbudgeted. Before 1.115.0 a streamed run on a server that sends no token counts was let through. |
 
 The caps read the run's running total, the same one `AgentResult.cost` and the
 `cost_limit` guardrail read, so they never disagree. They are checked before every

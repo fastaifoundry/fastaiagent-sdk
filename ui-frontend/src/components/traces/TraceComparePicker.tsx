@@ -14,9 +14,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useTraces } from "@/hooks/use-traces";
 import {
-  formatCost,
   formatDurationMs,
   shortTraceId,
+  traceCostLabel,
 } from "@/lib/format";
 import type { TraceRow } from "@/lib/types";
 import { Timestamp } from "@/components/shared/Timestamp";
@@ -103,7 +103,7 @@ export function TraceComparePicker({ pinnedTraceId, triggerLabel }: Props) {
                     </div>
                     <div className="flex shrink-0 items-center gap-3 text-[11px] font-mono tabular-nums text-muted-foreground">
                       <span>{formatDurationMs(row.duration_ms)}</span>
-                      <span>{formatCost(row.total_cost_usd)}</span>
+                      <span title={traceCostLabel(row).title}>{traceCostLabel(row).text}</span>
                     </div>
                   </button>
                 </li>

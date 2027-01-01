@@ -70,11 +70,14 @@ async def demo():
     # A rerun blocks every tool unless you allow it (1.89.0). Under "block" the
     # read-only lookups named in ``allow`` run again and create_ticket stays
     # blocked, so the rerun cannot open a real ticket. The tools take a
-    # RunContext[Deps], which a trace does not record: pass it (1.95.0).
+    # RunContext[Deps], which a trace does not record: pass it (1.95.0). Nor
+    # does it record the agent's middleware objects, only their names: pass
+    # the agent's own (1.115.0), or the rerun is refused.
     forked = (
         replay.fork_at(fork_step)
         .with_tool_policy("block", allow=["search_kb", "lookup_account", "check_order_status"])
         .with_context(ctx)
+        .with_middleware(agent.middleware)
         .modify_input("Can you look up the account for bob@startup.io and tell me the plan?")
     )
     try:

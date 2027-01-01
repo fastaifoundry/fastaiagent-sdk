@@ -43,6 +43,18 @@ def attr(attrs: dict[str, Any] | None, key: str) -> Any:
     return None
 
 
+def attr_equals_sql(keys: tuple[str, ...], *, like: str, column: str = "attributes") -> str:
+    """SQL, binding one ``?``: one of ``keys`` holds exactly that value (1.115.0).
+
+    The thread page and a prompt's page matched the JSON as text. ``_`` stood for any
+    character there, so ``user_1`` also found ``user-1``; upper and lower case were the same;
+    and a name that JSON escapes (``müller``) was never found. ``like`` is a ``LIKE`` pattern
+    that every key fits: it spares reading the JSON of the other steps.
+    """
+    values = ", ".join(f"json_extract({column}, '$.\"{key}\"')" for key in keys)
+    return f"CASE WHEN {column} LIKE '{like}' AND json_valid({column}) THEN ? IN ({values}) END"
+
+
 def trace_cost_usd(attrs: dict[str, Any] | None) -> float | None:
     """Best-effort cost lookup across every attribute variant.
 

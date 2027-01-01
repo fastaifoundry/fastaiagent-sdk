@@ -192,11 +192,15 @@ def _build_app(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-    from fastaiagent._internal.fastapi_compat import sdk_app_kwargs
+    from fastaiagent._internal.fastapi_compat import WholeTextJSONResponse, sdk_app_kwargs
 
     # FastAPI's own request tracing off: an agent run is traced by the SDK; a
     # second, FastAPI-made span per request would land beside it (FastAPI >= 0.143).
-    app = FastAPI(title=f"fastaiagent {target.name}", **sdk_app_kwargs())
+    app = FastAPI(
+        title=f"fastaiagent {target.name}",
+        default_response_class=WholeTextJSONResponse,
+        **sdk_app_kwargs(),
+    )
 
     class _LimitBody:
         """Refuse an oversized body by ``Content-Length``. A plain ASGI

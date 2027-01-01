@@ -272,6 +272,11 @@ def test_reasoning_tokens_are_billed_at_the_output_rate() -> None:
         ("gpt-6-luna", 300_000, 0.20, 0.75),  # > 272k
         ("gpt-6-luna", 200_000, 0.10, 0.50),
         ("gpt-5.5", 300_000, 10.00, 45.00),
+        ("gpt-6.3-astra", 300_000, 16.00, 60.00),
+        ("gpt-6.2-astra", 300_000, 16.00, 60.00),
+        ("gpt-6.2-sol", 300_000, 4.00, 15.00),
+        ("gpt-6.1-terra", 300_000, 2.00, 7.50),
+        ("gpt-5.6-sol", 300_000, 10.00, 45.00),
         ("claude-haiku-5-5", 150_000, 0.50, 2.50),  # > 100k
         ("claude-haiku-5-5", 90_000, 0.10, 0.50),
         ("gemini-3.1-pro-preview", 250_000, 4.00, 18.00),  # > 200k
@@ -288,23 +293,41 @@ def test_a_long_prompt_is_priced_at_the_long_context_tier(model, prompt, in_rate
 @pytest.mark.parametrize(
     ("model", "inp", "out"),
     [
+        ("gpt-6.3-astra", 8.00, 40.00),
+        ("gpt-6.3-astra-healthcare", 8.00, 40.00),
+        ("gpt-6.2-astra", 8.00, 40.00),
+        ("gpt-6.2-sol", 2.00, 10.00),
+        ("gpt-6.1-terra", 1.00, 5.00),
+        ("chat-latest", 5.00, 30.00),
         ("gpt-6-astra", 10.00, 50.00),
         ("gpt-6.1-sol", 2.00, 10.00),
         ("gpt-6-sol", 2.00, 10.00),
         ("gpt-6-luna", 0.10, 0.50),
+        ("gpt-5.6-sol", 5.00, 30.00),
         ("gpt-5.6-terra", 2.00, 12.00),
         ("gpt-5.5", 5.00, 30.00),
+        ("gpt-5.5-cyber-preview", 12.50, 75.00),
         ("gpt-5.4-mini", 0.75, 4.50),
         ("gpt-5.2", 1.75, 14.00),
         ("gpt-5.1", 1.25, 10.00),
         ("gpt-5-2025-08-07", 1.25, 10.00),
+        ("claude-opus-5", 5.00, 25.00),
         ("claude-opus-5-5", 4.00, 20.00),
+        ("claude-opus-5-6", 4.00, 20.00),
         ("claude-sonnet-5-5", 2.00, 10.00),
+        ("claude-sonnet-5-6", 2.00, 10.00),
         ("claude-sonnet-5", 2.00, 10.00),
         ("claude-haiku-5-5", 0.10, 0.50),
         ("claude-fable-5-1", 10.00, 50.00),
+        ("claude-fable-5-2", 8.00, 40.00),
+        ("claude-mythos-5-2", 8.00, 40.00),
         ("claude-opus-4-8", 5.00, 25.00),
         ("claude-opus-4-20250514", 15.00, 75.00),
+        # Another name for Opus 4, and a version with its own row.
+        ("claude-opus-4-0", 15.00, 75.00),
+        ("claude-opus-4-1-20250805", 15.00, 75.00),
+        ("claude-opus-4-5-20251101", 5.00, 25.00),
+        ("claude-opus-5@20260101", 5.00, 25.00),
     ],
 )
 def test_current_list_prices(model, inp, out) -> None:
@@ -313,7 +336,46 @@ def test_current_list_prices(model, inp, out) -> None:
     assert compute_cost_usd(model, 0, M) == pytest.approx(out)
 
 
-@pytest.mark.parametrize("model", ["gpt-5.7-sol", "gpt-5.9", "gemini-3.9-flash"])
+@pytest.mark.parametrize(
+    ("model", "read", "write"),
+    [
+        ("gpt-6.3-astra", 0.40, 10.00),
+        ("gpt-6.2-astra", 0.40, 10.00),
+        ("gpt-6.2-sol", 0.10, 2.50),
+        ("gpt-6.1-terra", 0.05, 1.25),
+        ("gpt-5.6-sol", 0.50, 6.25),
+        ("chat-latest", 0.50, 5.00),  # no write charge: the input rate
+        ("claude-opus-5-6", 0.20, 5.00),
+        ("claude-sonnet-5-6", 0.10, 2.50),
+        ("claude-fable-5-2", 0.20, 10.00),
+    ],
+)
+def test_the_newest_models_have_their_own_cache_rates(model, read, write) -> None:
+    """Claude 5.6 and 5.2 were priced as the model before them: a cached Opus 5.6 prompt at
+    2.5 times its price (1.115.0)."""
+    n = STANDARD
+    usage = {"prompt_tokens": n, "completion_tokens": 0}
+    assert usage_cost(model, usage | {"cached_tokens": n})[0] == pytest.approx(read * n / M)
+    assert usage_cost(model, usage | {"cache_write_tokens": n})[0] == pytest.approx(write * n / M)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-5.7-sol",
+        "gpt-5.9",
+        "gemini-3.9-flash",
+        # Claude writes a later version with a hyphen; a price for the one before
+        # it was used for these (1.115.0).
+        "claude-opus-5-7",
+        "claude-opus-5-7-20270301",
+        "claude-sonnet-5-10",
+        "claude-haiku-5-6",
+        "claude-fable-5-3",
+        # Billed per minute, not per token.
+        "gpt-live-1.2",
+    ],
+)
 def test_a_later_version_is_unpriced_not_mispriced(model) -> None:
     assert compute_cost_usd(model, M, M) is None
     assert usage_cost(model, {"prompt_tokens": 10, "completion_tokens": 5}) == (0.0, False)

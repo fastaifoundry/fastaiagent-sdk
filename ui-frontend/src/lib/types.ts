@@ -31,6 +31,8 @@ export interface TraceRow {
   agent_name: string | null;
   thread_id: string | null;
   total_cost_usd: number | null;
+  /** False: a model call has no price, so the cost misses it (1.115.0). */
+  cost_known?: boolean;
   total_tokens: number | null;
   runner_type: RunnerType;
   runner_name: string | null;
@@ -48,6 +50,9 @@ export interface TraceRow {
   favorited?: boolean;
   // Has a non-blank note: what curate_from_traces(filter="noted") reads (1.89.0).
   noted?: boolean;
+  // The step that started the run is not stored and what is stored is not a
+  // whole run (1.115.0), so `status` is not a sure OK.
+  start_missing?: boolean;
 }
 
 /** A trace's note (1.89.0). An empty note is no note: saving one deletes it. */
@@ -104,11 +109,15 @@ export interface TraceDetail {
   trace_id: string;
   name: string;
   status: string;
+  /** See `TraceRow.start_missing` (1.115.0). */
+  start_missing?: boolean;
   start_time: string;
   end_time: string;
   agent_name: string | null;
   thread_id: string | null;
   total_cost_usd: number | null;
+  /** See `TraceRow.cost_known` (1.115.0). */
+  cost_known?: boolean;
   total_tokens: number | null;
   span_count: number;
   runner_type: RunnerType;
@@ -150,17 +159,36 @@ export interface ReplayToolChoice {
   tool_type: string;
   origin: string | null;
   replay_class: string | null;
-  /** This process has the function (a registered runner's tool, or the registry). */
+  /**
+   * The rerun has the function: the registered agent's own tool (``ui --agent``),
+   * else a registry tool that matches the recorded one.
+   */
   live_available: boolean;
+  /**
+   * 1.115.0: why Live is unavailable although a tool of this name exists (it is
+   * not the recorded tool). Optional so an older server's payload type-checks.
+   */
+  live_unavailable_reason?: string | null;
   /** A REST/MCP tool whose endpoint the trace recorded; Live calls it for real. */
   endpoint_from_trace: boolean;
   /** Its auth headers were redacted, so a live call from the trace can't authenticate. */
   credentials_redacted: boolean;
 }
 
+/**
+ * 1.115.0: the middleware the original run had, by name, and whether this UI's
+ * registered agent supplies it. A trace does not record middleware objects, so
+ * when nothing supplies it the rerun needs "Rerun without middleware".
+ */
+export interface ReplayMiddleware {
+  recorded: string[];
+  supplied: boolean;
+}
+
 export interface ReplayPayload {
   steps: ReplayStep[];
   tools?: ReplayToolChoice[];
+  middleware?: ReplayMiddleware;
 }
 
 export interface RerunResult {
@@ -190,6 +218,9 @@ export interface ToolDiff {
   original_result: unknown;
   new_result: unknown;
   disposition: ToolDisposition | string | null;
+  /** 1.115.0: the arguments each run called the tool with; a change is a diff. */
+  original_arguments?: unknown;
+  new_arguments?: unknown;
 }
 
 export interface ComparisonResult {
@@ -256,6 +287,8 @@ export interface CompareAlignmentRow {
   span_b: CompareSpanSummary | null;
   match: CompareMatchKind;
   delta_ms: number | null;
+  /** The output differs, also when ``match`` is slower or faster (1.115.0). */
+  output_changed?: boolean | null;
 }
 
 export interface CompareTraceHalf {

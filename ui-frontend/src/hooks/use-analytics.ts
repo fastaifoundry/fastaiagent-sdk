@@ -17,10 +17,12 @@ export function useAnalytics(windowHours: number = 168, granularity: "hour" | "d
   });
 }
 
-export function useTraceScores(traceId: string | undefined) {
+export function useTraceScores(traceId: string | undefined, redact: boolean = false) {
+  // ``?redact=true``: see ``useTrace``.
+  const suffix = redact ? "?redact=true" : "";
   return useQuery({
-    queryKey: ["trace-scores", traceId],
-    queryFn: () => api.get<TraceScores>(`/traces/${traceId}/scores`),
+    queryKey: ["trace-scores", traceId, redact],
+    queryFn: () => api.get<TraceScores>(`/traces/${traceId}/scores${suffix}`),
     enabled: !!traceId,
   });
 }
@@ -28,7 +30,7 @@ export function useTraceScores(traceId: string | undefined) {
 export function useThread(threadId: string | undefined) {
   return useQuery({
     queryKey: ["thread", threadId],
-    queryFn: () => api.get<ThreadDetail>(`/threads/${threadId}`),
+    queryFn: () => api.get<ThreadDetail>(`/threads/${encodeURIComponent(threadId!)}`),
     enabled: !!threadId,
   });
 }

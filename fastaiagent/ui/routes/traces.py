@@ -10,9 +10,25 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
+from fastaiagent._internal.storage import saved_text_patterns
 from fastaiagent.trace.normalize import _SPAN_KIND_MAP
 from fastaiagent.trace.provenance import non_production_filter
-from fastaiagent.ui.deps import get_context, project_filter, require_session
+from fastaiagent.trace.top_steps import (
+    START_MISSING_SQL,
+    TRACE_STATUS_SQL,
+    run_status,
+    run_step_sql,
+    run_steps,
+    start_missing,
+    top_steps,
+)
+from fastaiagent.ui.attrs import attr_equals_sql
+from fastaiagent.ui.deps import (
+    get_context,
+    project_filter,
+    require_session,
+    trace_in_project,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +46,9 @@ class TraceRow(BaseModel):
     agent_name: str | None = None
     thread_id: str | None = None
     total_cost_usd: float | None = None
+    # False: a model call has no price, so ``total_cost_usd`` misses it, or is
+    # null when no call has one (1.115.0). The UI puts "≥" before the sum.
+    cost_known: bool = True
     total_tokens: int | None = None
     runner_type: str = "agent"
     runner_name: str | None = None
@@ -51,6 +70,11 @@ class TraceRow(BaseModel):
     # Whether this trace has a (non-blank) note in ``trace_notes`` (1.89.0).
     # Noted traces are what ``curate_from_traces(filter="noted")`` reads.
     noted: bool = False
+    # The step that started the run is not stored and what is stored is not a
+    # whole run (1.115.0): it was killed or is still going, or a single step ran
+    # inside an app's own request span. ``status`` says nothing sure then, so the
+    # UI shows "Start not saved" in place of a green OK.
+    start_missing: bool = False
 
 
 class TracesPage(BaseModel):
@@ -109,8 +133,6 @@ def _summarize_trace(spans: list[dict[str, Any]]) -> dict[str, Any]:
     thread_id: str | None = None
     start_time = ""
     end_time = ""
-    root_name = ""
-    status = "OK"
     from fastaiagent.ui.attrs import attr
 
     runner_type: str | None = None
@@ -170,9 +192,6 @@ def _summarize_trace(spans: list[dict[str, Any]]) -> dict[str, Any]:
             start_time = sp.get("start_time", "")
         if sp.get("end_time", "") > end_time:
             end_time = sp["end_time"]
-        if not sp.get("parent_span_id") and not root_name:
-            root_name = sp.get("name") or ""
-            status = sp.get("status") or status
     # Per-call spans are the truth; the root's agent.tokens_used roll-up is
     # used only when no span carries per-call numbers. Both used to be added,
     # so every agent trace reported twice its tokens (1.89.0).
@@ -183,11 +202,13 @@ def _summarize_trace(spans: list[dict[str, Any]]) -> dict[str, Any]:
         "agent_name": agent_name,
         "thread_id": thread_id,
         "total_cost_usd": rollup.cost_usd or None,
+        "cost_known": not rollup.unpriced,
         "total_tokens": rollup.tokens,
         "start_time": start_time,
         "end_time": end_time,
-        "root_name": root_name,
-        "status": status,
+        "root_name": next((s["name"] for s in run_steps(spans) if s.get("name")), ""),
+        "status": run_status(spans),
+        "start_missing": start_missing(spans),
         "runner_type": runner_type or "agent",
         "runner_name": runner_name or agent_name,
         "framework": framework,
@@ -250,6 +271,9 @@ def _any_span_attr_equals(keys: tuple[str, ...]) -> str:
 def _attr_variants(key: str) -> tuple[str, ...]:
     """The prefix variants :func:`fastaiagent.ui.attrs.attr` reads."""
     return (f"fastaiagent.{key}", key, f"fastai.{key}")
+
+
+_THREAD_KEYS = _attr_variants("thread.id") + _attr_variants("agent.thread_id")
 
 
 def _spans_by_trace(
@@ -371,12 +395,15 @@ def list_traces(
             # The trace's status is its root span's (1.89.0). Matching any span
             # listed a run that completed after a ``warn`` guardrail (an ERROR
             # guardrail span) as failing. ``OK`` includes ``UNSET``, as the
-            # status badge renders it.
+            # status badge renders it, and leaves out what the badge calls
+            # "Start not saved" (1.115.0).
             wanted = ("OK", "UNSET") if trace_status == "OK" else (trace_status,)
+            is_wanted = f"{TRACE_STATUS_SQL} IN ({','.join('?' * len(wanted))})"
+            if trace_status == "OK":
+                is_wanted += f" AND NOT {START_MISSING_SQL}"
             clauses.append(
-                "EXISTS (SELECT 1 FROM spans AS root WHERE root.trace_id = spans.trace_id "
-                "AND (root.parent_span_id IS NULL OR root.parent_span_id = '') "
-                f"AND root.status IN ({','.join('?' * len(wanted))}))"
+                "spans.trace_id IN (SELECT spans.trace_id FROM spans "
+                f"GROUP BY spans.trace_id HAVING {is_wanted})"
             )
             params.extend(wanted)
         if framework:
@@ -385,13 +412,13 @@ def list_traces(
             # JSON1 (``json_extract``) is in every modern SQLite build;
             # fall back to LIKE on the raw JSON blob when it isn't
             # available (e.g. very old SQLite). The EXISTS sub-query
-            # only checks root spans (``parent_span_id IS NULL``) since
-            # that's where the integration handlers stamp the attribute.
+            # only checks the root span (or the top steps, without one)
+            # since that's where the integration handlers stamp the attribute.
             clauses.append(
-                """EXISTS (
+                f"""EXISTS (
                     SELECT 1 FROM spans root
                     WHERE root.trace_id = spans.trace_id
-                      AND root.parent_span_id IS NULL
+                      AND {run_step_sql("root")}
                       AND (
                           json_extract(root.attributes,
                                        '$."fastaiagent.framework"') = ?
@@ -428,9 +455,8 @@ def list_traces(
             clauses.append(_any_span_attr_equals(keys))
             params.extend([agent] * len(keys))
         if thread_id:
-            keys = _attr_variants("thread.id") + _attr_variants("agent.thread_id")
-            clauses.append(_any_span_attr_equals(keys))
-            params.extend([thread_id] * len(keys))
+            clauses.append(_any_span_attr_equals(_THREAD_KEYS))
+            params.extend([thread_id] * len(_THREAD_KEYS))
 
         # Search path. Prefer FTS5 (v6+) — it's an index lookup, scales
         # to millions of spans. Fall back to LIKE on the JSON blob for
@@ -443,11 +469,14 @@ def list_traces(
                 clauses.append("span_fts MATCH ?")
                 params.append(fts_query)
             else:
-                clauses.append(
-                    "(spans.name LIKE ? OR spans.attributes LIKE ? OR spans.events LIKE ?)"
+                patterns = saved_text_patterns(q)
+                one_of = " OR ".join(
+                    f"spans.{column} LIKE ? ESCAPE '\\'"
+                    for column in ("name", "attributes", "events")
+                    for _ in patterns
                 )
-                like = f"%{q}%"
-                params.extend([like, like, like])
+                clauses.append(f"({one_of})")
+                params.extend(patterns * 3)
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         # ``is_fav`` (0/1) lets favorited traces float to the top across all
@@ -546,6 +575,7 @@ def list_traces(
                         agent_name=summary["agent_name"],
                         thread_id=summary["thread_id"],
                         total_cost_usd=summary["total_cost_usd"],
+                        cost_known=summary["cost_known"],
                         total_tokens=summary["total_tokens"],
                         runner_type=summary["runner_type"],
                         runner_name=summary["runner_name"],
@@ -553,6 +583,7 @@ def list_traces(
                         source=summary["source"],
                         favorited=bool(row["is_fav"]),
                         noted=bool(row["is_noted"]),
+                        start_missing=summary["start_missing"],
                     )
                 )
         total = matched if summary_filtered else len(trace_rows)
@@ -570,7 +601,7 @@ def list_threads(request: Request, _user: str = Depends(require_session)) -> dic
         from fastaiagent.ui.attrs import attr
 
         rows = db.fetchall(
-            f"SELECT trace_id, attributes FROM spans WHERE parent_span_id IS NULL {pid_clause}",
+            f"SELECT trace_id, attributes FROM spans WHERE {run_step_sql()} {pid_clause}",
             tuple(pid_params),
         )
         groups: dict[str, list[str]] = {}
@@ -579,34 +610,80 @@ def list_threads(request: Request, _user: str = Depends(require_session)) -> dic
             tid = attr(attrs, "thread.id") or attr(attrs, "agent.thread_id")
             if not tid:
                 continue
-            groups.setdefault(tid, []).append(row["trace_id"])
+            ids = groups.setdefault(tid, [])
+            if row["trace_id"] not in ids:
+                ids.append(row["trace_id"])
         return {"threads": [{"thread_id": k, "trace_ids": v} for k, v in groups.items()]}
     finally:
         db.close()
+
+
+#: Outputs beside ``trace.replay._OUTPUT_ATTR_KEYS``: a failed tool, a Decisions
+#: API answer, a Playground run, recalled memory, and the two names of a trace
+#: imported from another framework.
+_MORE_OUTPUT_KEYS = (
+    "tool.error",
+    "decision.answers",
+    "playground.output",
+    "memory.snippets",
+    "gen_ai.response.text",
+    "gen_ai.completion",
+)
 
 
 def _span_duration_ms(span: SpanRow) -> int | None:
     return _ms(span.start_time, span.end_time)
 
 
+def _without_call_ids(value: Any) -> Any:
+    """``value`` without tool-call ids. A chain's output lists its tool calls."""
+    if isinstance(value, dict):
+        return {k: _without_call_ids(v) for k, v in value.items() if k != "tool_call_id"}
+    if isinstance(value, list):
+        return [_without_call_ids(v) for v in value]
+    return value
+
+
 def _span_output_signature(span: SpanRow) -> str:
-    """Stable hashable representation of a span's "output" for diffing.
+    """What a span produced, as text that is equal for equal results.
 
-    The SDK doesn't have a single canonical output column — different span
-    types stash their output under different attribute keys. Combine the
-    most common ones plus the span's events so we catch tool-call diffs
-    too.
+    The names are the ones the SDK writes (``trace.replay._OUTPUT_ATTR_KEYS``).
+    Until 1.115.0 this read only ``gen_ai.response.text``, ``gen_ai.completion``,
+    ``tool.output`` and ``output``, which our own spans do not have, so two
+    different answers compared as ``same``. What differs in every run is left
+    out: tool-call ids, and of an error its time, traceback and request id.
     """
+    from fastaiagent.trace.replay import (
+        _OUTPUT_ATTR_KEYS,
+        _called_tools,
+        _canonical,
+        _loads_if_json,
+    )
     from fastaiagent.ui.attrs import attr
+    from fastaiagent.ui.llm_errors import without_request_ids
 
-    pieces: list[str] = []
-    for key in ("gen_ai.response.text", "gen_ai.completion", "tool.output", "output"):
-        v = attr(span.attributes, key)
-        if v is not None:
-            pieces.append(f"{key}={json.dumps(v, sort_keys=True, default=str)}")
-    pieces.append(f"events={json.dumps(span.events, sort_keys=True, default=str)}")
-    pieces.append(f"status={span.status}")
-    return "|".join(pieces)
+    values = {key: attr(span.attributes, key) for key in {*_OUTPUT_ATTR_KEYS, *_MORE_OUTPUT_KEYS}}
+    calls = values.pop("gen_ai.response.tool_calls", None)
+    produced = {
+        key: _without_call_ids(_loads_if_json(v))
+        for key, v in values.items()
+        if v not in (None, "")
+    }
+    if calls:
+        produced["tool_calls"] = _called_tools({"gen_ai.response.tool_calls": calls})
+    events = [
+        (
+            event.get("name"),
+            {
+                key: without_request_ids(v) if isinstance(v, str) else v
+                for key, v in dict(event.get("attributes") or {}).items()
+                if key != "exception.stacktrace"
+            },
+        )
+        for event in span.events
+        if isinstance(event, dict)
+    ]
+    return _canonical({"produced": produced, "events": events, "status": span.status})
 
 
 def _classify_match(
@@ -614,23 +691,24 @@ def _classify_match(
     span_b: SpanRow,
     duration_a: int | None,
     duration_b: int | None,
-) -> tuple[str, int | None]:
-    """Return ``(match, delta_ms)`` for two same-named spans.
+) -> tuple[str, int | None, bool]:
+    """Return ``(match, delta_ms, output_changed)`` for two same-named spans.
 
     ``match`` is one of ``same``, ``slower``, ``faster``, ``different_output``.
     A duration delta beats an output diff when both apply because latency
-    regressions usually want eyeballs first.
+    regressions usually want eyeballs first. ``output_changed`` says whether the
+    output differs either way (1.115.0): real model calls often differ by more
+    than 20% in time, and that alone hid a different answer.
     """
+    output_changed = _span_output_signature(span_a) != _span_output_signature(span_b)
     delta: int | None = None
     if duration_a is not None and duration_b is not None:
         delta = duration_b - duration_a
         larger = max(abs(duration_a), abs(duration_b), 1)
         significant = abs(delta) > 500 or abs(delta) / larger > 0.20
         if significant:
-            return ("slower" if delta > 0 else "faster"), delta
-    if _span_output_signature(span_a) != _span_output_signature(span_b):
-        return "different_output", delta
-    return "same", delta
+            return ("slower" if delta > 0 else "faster"), delta, output_changed
+    return ("different_output" if output_changed else "same"), delta, output_changed
 
 
 def _span_summary_dict(span: SpanRow, duration_ms: int | None) -> dict[str, Any]:
@@ -688,11 +766,14 @@ def _align_spans(spans_a: list[SpanRow], spans_b: list[SpanRow]) -> list[dict[st
                     "span_b": None,
                     "match": "new_in_a",
                     "delta_ms": None,
+                    "output_changed": None,
                 }
             )
             continue
         duration_b = _span_duration_ms(match_b)
-        match_kind, delta_ms = _classify_match(span_a, match_b, duration_a, duration_b)
+        match_kind, delta_ms, output_changed = _classify_match(
+            span_a, match_b, duration_a, duration_b
+        )
         rows.append(
             {
                 "index": len(rows),
@@ -700,6 +781,7 @@ def _align_spans(spans_a: list[SpanRow], spans_b: list[SpanRow]) -> list[dict[st
                 "span_b": _span_summary_dict(match_b, duration_b),
                 "match": match_kind,
                 "delta_ms": delta_ms,
+                "output_changed": output_changed,
             }
         )
     # Trail B-only spans in original B order so a "new tool call appended at
@@ -715,6 +797,7 @@ def _align_spans(spans_a: list[SpanRow], spans_b: list[SpanRow]) -> list[dict[st
                 "span_b": _span_summary_dict(span_b, duration_b),
                 "match": "new_in_b",
                 "delta_ms": None,
+                "output_changed": None,
             }
         )
     return rows
@@ -820,6 +903,7 @@ def compare_traces(
 def get_trace_scores(
     request: Request,
     trace_id: str,
+    redact: bool = Query(False, description="Apply read-mode redaction (see /traces/{id})."),
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
     """Return every score-ish artifact that points at this trace.
@@ -891,6 +975,15 @@ def get_trace_scores(
                 row["per_criterion"] = json.loads(row.get("per_criterion") or "[]")
             except json.JSONDecodeError:
                 row["per_criterion"] = []
+        if redact:
+            from fastaiagent.trace.redaction import _read_redact_fields
+
+            _read_redact_fields(guardrail_rows, ("message", "final_reason"))
+            _read_redact_fields(
+                (*eval_rows, *scoring_rows),
+                ("input", "expected_output", "actual_output", "per_scorer"),
+            )
+            _read_redact_fields(sim_rows, ("per_criterion", "error"))
         return {
             "trace_id": trace_id,
             "guardrail_events": guardrail_rows,
@@ -902,7 +995,7 @@ def get_trace_scores(
         db.close()
 
 
-@router.get("/threads/{thread_id}")
+@router.get("/threads/{thread_id:path}")
 def get_thread(
     request: Request,
     thread_id: str,
@@ -913,21 +1006,13 @@ def get_thread(
     db = ctx.db()
     pid_clause, pid_params = project_filter(ctx)
     try:
-        # Accept every prefix variant so traces from older SDK releases still
-        # surface here. Three LIKEs rather than one regex — SQLite LIKE is
-        # cheap on the small tables this tool targets.
+        # Every prefix variant, so traces from older SDK releases still surface
+        # here, compared exactly, as the Traces list's thread filter does. The
+        # ``_`` in the pattern also fits the dot of ``thread.id``.
+        same_thread = attr_equals_sql(_THREAD_KEYS, like='%thread_id"%')
         trace_rows = db.fetchall(
-            f"""SELECT DISTINCT trace_id
-               FROM spans
-               WHERE (attributes LIKE ?
-                  OR attributes LIKE ?
-                  OR attributes LIKE ?) {pid_clause}""",
-            (
-                f'%"fastaiagent.thread.id": "{thread_id}"%',
-                f'%"thread.id": "{thread_id}"%',
-                f'%"agent.thread_id": "{thread_id}"%',
-                *pid_params,
-            ),
+            f"SELECT DISTINCT trace_id FROM spans WHERE {same_thread} {pid_clause}",
+            (thread_id, *pid_params),
         )
         out: list[dict[str, Any]] = []
         for row in trace_rows:
@@ -944,6 +1029,7 @@ def get_thread(
                     "start_time": summary["start_time"],
                     "end_time": summary["end_time"] or None,
                     "status": summary["status"],
+                    "start_missing": summary["start_missing"],
                     "span_count": len(spans),
                     "duration_ms": duration,
                     "agent_name": summary["agent_name"],
@@ -961,7 +1047,7 @@ def get_thread(
 
 
 def _maybe_redact_span(span: SpanRow, redact: bool) -> SpanRow:
-    """Apply read-mode redaction to a span's attributes if requested.
+    """Apply read-mode redaction to a span's attributes and error text if requested.
 
     No-op when ``redact=False`` or no policy is installed. When the
     installed policy's ``mode`` is ``"capture"`` (only), this call still
@@ -970,9 +1056,10 @@ def _maybe_redact_span(span: SpanRow, redact: bool) -> SpanRow:
     """
     if not redact:
         return span
-    from fastaiagent.trace.redaction import _read_redact
+    from fastaiagent.trace.redaction import _read_redact, _read_redact_events
 
     span.attributes = _read_redact(span.attributes)
+    span.events = _read_redact_events(span.events)
     return span
 
 
@@ -1014,11 +1101,13 @@ def get_trace(
             "trace_id": trace_id,
             "name": summary["root_name"] or trace_id,
             "status": summary["status"],
+            "start_missing": summary["start_missing"],
             "start_time": summary["start_time"],
             "end_time": summary["end_time"],
             "agent_name": summary["agent_name"],
             "thread_id": summary["thread_id"],
             "total_cost_usd": summary["total_cost_usd"],
+            "cost_known": summary["cost_known"],
             "total_tokens": summary["total_tokens"],
             "span_count": len(spans),
             "runner_type": summary["runner_type"],
@@ -1056,22 +1145,11 @@ def get_spans(
         )
         if not rows:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
-        if redact:
-            # Apply read-mode redaction by walking the parsed rows once
-            # before the tree builder sees them.
-            from fastaiagent.trace.redaction import _read_redact
-
-            for r in rows:
-                raw = r.get("attributes")
-                if not raw:
-                    continue
-                try:
-                    parsed = json.loads(raw) if isinstance(raw, str) else dict(raw)
-                except (json.JSONDecodeError, TypeError):
-                    continue
-                redacted = _read_redact(parsed)
-                r["attributes"] = json.dumps(redacted, default=str)
-        return {"tree": _build_tree(rows, _guardrail_verdicts(db, trace_id)).model_dump()}
+        verdicts = _guardrail_verdicts(db, trace_id)
+        first, *others = _build_trees(rows, verdicts, redact=redact)
+        # ``other_trees`` (1.115.0): the steps whose parent is not stored, after
+        # the first. Empty for a trace with its root. They used to be left out.
+        return {"tree": first.model_dump(), "other_trees": [t.model_dump() for t in others]}
     finally:
         db.close()
 
@@ -1107,7 +1185,7 @@ def list_span_attachments(
                     "media_type": r.media_type,
                     "size_bytes": r.size_bytes,
                     "metadata": r.metadata,
-                    "has_full_data": r.full_data is not None,
+                    "has_full_data": r.has_original(),
                     "created_at": r.created_at,
                 }
                 for r in records
@@ -1150,13 +1228,14 @@ def get_span_attachment(
                 f"Attachment '{attachment_id}' not found on span '{span_id}'",
             )
         if full:
-            if record.full_data is None:
+            original = record.original_bytes()
+            if original is None:
                 raise HTTPException(
                     status.HTTP_404_NOT_FOUND,
                     "full_data not stored — set fastaiagent.config.trace_full_images = True "
                     "(or FASTAIAGENT_TRACE_FULL_IMAGES=1) before the run",
                 )
-            return Response(content=record.full_data, media_type=record.media_type)
+            return Response(content=original, media_type=record.media_type)
         if record.thumbnail is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no thumbnail for this attachment")
         return Response(content=record.thumbnail, media_type="image/jpeg")
@@ -1193,6 +1272,8 @@ def export_trace(
     ctx = get_context(request)
     db = ctx.db()
     try:
+        if not trace_in_project(db, ctx, trace_id):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         try:
             payload = build_export_payload(
                 db,
@@ -1225,26 +1306,8 @@ class BulkDeleteRequest(BaseModel):
     trace_ids: list[str]
 
 
-def _trace_in_project(db: Any, ctx: Any, trace_id: str) -> bool:
-    """True if ``trace_id`` has at least one span in the caller's project.
-
-    security_audit_2 N9: ``trace_notes`` / ``trace_favorites`` carry no
-    ``project_id`` column, so the trace's ownership is authoritative on the
-    ``spans`` table (which does). When ``ctx.project_id`` is empty (legacy DB /
-    test fixtures) ``project_filter`` yields no clause, preserving the previous
-    "act on any trace" behavior — so this is not a breaking change for
-    single-project installs.
-    """
-    clause, extra = project_filter(ctx)
-    row = db.fetchone(
-        f"SELECT 1 AS present FROM spans WHERE trace_id = ? {clause} LIMIT 1",
-        (trace_id, *extra),
-    )
-    return row is not None
-
-
 def _delete_traces(db: Any, trace_ids: list[str], ctx: Any | None = None) -> int:
-    """Delete spans, notes, favorites, and guardrail rows for the given traces.
+    """Delete spans, notes, favorites, attachments and guardrail rows for the given traces.
 
     Only traces belonging to ``ctx``'s project are deleted (N9). ``ctx=None``
     keeps the legacy unscoped behavior for any non-UI caller.
@@ -1254,7 +1317,7 @@ def _delete_traces(db: Any, trace_ids: list[str], ctx: Any | None = None) -> int
     if not trace_ids:
         return 0
     clause, extra = project_filter(ctx) if ctx is not None else ("", ())
-    deleted = 0
+    deleted: list[str] = []
     for tid in trace_ids:
         before = db.fetchone(
             f"SELECT COUNT(*) AS n FROM spans WHERE trace_id = ? {clause}",
@@ -1268,13 +1331,18 @@ def _delete_traces(db: Any, trace_ids: list[str], ctx: Any | None = None) -> int
         db.execute("DELETE FROM guardrail_events WHERE trace_id = ?", (tid,))
         # Detach eval cases but keep the run — evals aren't owned by traces.
         db.execute("UPDATE eval_cases SET trace_id = NULL WHERE trace_id = ?", (tid,))
-        deleted += 1
+        deleted.append(tid)
     if deleted:
+        # Until 1.115.0 a deleted trace's images stayed, and still opened.
+        from fastaiagent.trace.attachments import delete_attachments_of
+
+        delete_attachments_of(db, deleted)
         # Judged payloads no remaining event refers to (1.89.0).
         from fastaiagent.ui.events import gc_guardrail_payloads
 
         gc_guardrail_payloads(db)
-    return deleted
+        db.erase_deleted()
+    return len(deleted)
 
 
 @router.delete("/traces/{trace_id}")
@@ -1348,7 +1416,7 @@ def set_note(
     db = ctx.db()
     try:
         # N9: only annotate a trace owned by the caller's project.
-        if not _trace_in_project(db, ctx, trace_id):
+        if not trace_in_project(db, ctx, trace_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         if not body.note.strip():
             # Saving an empty note used to store an empty row, which
@@ -1380,7 +1448,7 @@ def delete_note(
     db = ctx.db()
     try:
         # N9: only touch a trace owned by the caller's project.
-        if not _trace_in_project(db, ctx, trace_id):
+        if not trace_in_project(db, ctx, trace_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         had_note = _read_note(db, trace_id) is not None
         db.execute("DELETE FROM trace_notes WHERE trace_id = ?", (trace_id,))
@@ -1399,7 +1467,7 @@ def toggle_favorite(
     db = ctx.db()
     try:
         # N9: only (un)favorite a trace owned by the caller's project.
-        if not _trace_in_project(db, ctx, trace_id):
+        if not trace_in_project(db, ctx, trace_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Trace '{trace_id}' not found")
         existing = db.fetchone(
             "SELECT trace_id FROM trace_favorites WHERE trace_id = ?",
@@ -1468,18 +1536,16 @@ def _enrich(spans: list[SpanRow], verdicts: dict[str, dict[str, Any]]) -> list[S
     return spans
 
 
-def _build_tree(
-    rows: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]] | None = None
-) -> SpanTreeNode:
-    spans = _enrich([_row_to_span(r) for r in rows], verdicts or {})
+def _build_trees(
+    rows: list[dict[str, Any]],
+    verdicts: dict[str, dict[str, Any]] | None = None,
+    *,
+    redact: bool = False,
+) -> list[SpanTreeNode]:
+    """One tree per top step, in start order; a trace with its root has one."""
+    spans = _enrich([_maybe_redact_span(_row_to_span(r), redact) for r in rows], verdicts or {})
     by_id = {s.span_id: SpanTreeNode(span=s, children=[]) for s in spans}
-    root: SpanTreeNode | None = None
     for span in spans:
-        node = by_id[span.span_id]
         if span.parent_span_id and span.parent_span_id in by_id:
-            by_id[span.parent_span_id].children.append(node)
-        else:
-            root = root or node
-    if root is None:
-        root = next(iter(by_id.values()))
-    return root
+            by_id[span.parent_span_id].children.append(by_id[span.span_id])
+    return [by_id[s.span_id] for s in top_steps(spans)] or [next(iter(by_id.values()))]

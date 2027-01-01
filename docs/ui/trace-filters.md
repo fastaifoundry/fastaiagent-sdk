@@ -22,39 +22,47 @@ links survive refresh and sharing.
 
 ## Full-text search
 
-The search box used to LIKE-match the trace name and the raw span JSON
-blob. Sprint 3 routes it through a dedicated `span_fts` virtual table
-that indexes an extracted **input** and **output** field per span.
+Type any word of a run. The box looks in the step names and in what the trace
+page shows as each step's **Input** and **Output**:
 
-The keys it pulls from cover what native `Agent.run()` spans actually
-write *and* the canonical keys foreign-OTel normalization produces
-(`COALESCE` picks the first present, per span):
+- the question, the reply and the messages of every agent and model call,
+  including a model you call directly
+- what a chain, swarm or supervisor was given and what it returned
+- a tool's arguments, result and error
+- a knowledge base query, memory snippets, a Playground prompt and reply, and
+  a decision's questions and answers
 
-- **Input** — `gen_ai.prompt`, `agent.input`, `gen_ai.request.messages`,
-  `tool.args` (and the `fastaiagent.*` namespaced variant).
-- **Output** — `gen_ai.response.text`, `agent.output`,
-  `gen_ai.response.tool_calls`, `tool.result` (with `gen_ai.completion`
-  and the `fastaiagent.*` variant as fallbacks).
+How it matches:
 
-> **Schema v10 widened this.** v6 indexed only `gen_ai.prompt` /
-> `gen_ai.response.text` — keys native spans never populate — so the box
-> effectively matched span names only. v10 rebuilds the triggers and the
-> index content over the wider key set, so a search matches the agent and
-> tool inputs/outputs a run actually recorded. Existing DBs pick it up on
-> the next `init_local_db` (i.e. next `fastaiagent ui` start).
+- **Whole words.** "teapot" finds "Where is my teapot?"; "teapo" does not. The
+  same goes for a Chinese or Japanese word inside a longer sentence, because
+  those have no spaces.
+- **All the words, in the same step.** Their order does not matter.
+- **Any language, ignoring case and accents.** "theiere" finds "Théière".
 
-The migration creates the table, three triggers (insert / update /
-delete) keep it in sync as new spans land, and a one-shot
-`INSERT … SELECT` backfills any pre-existing rows. Result: a search for
-*"refund policy"* on a 1k-span DB returns in well under a second; the
-test suite enforces a < 1.5 s budget at that scale as a regression
-guard.
+It does not look in an agent's settings, such as its tool list, nor in the error
+text of a failed run. To find part of a word, or text anywhere in a step's
+attributes, use
+[`TraceStore().search("teapo")`](../tracing/index.md#querying-traces) in Python.
 
-Multiple tokens AND together (FTS5 default). Apostrophes, asterisks,
-and quote characters are escaped so user input can't break the query
-parser. If the SQLite build was compiled without FTS5 (rare), the
-endpoint falls back to the LIKE-on-JSON path automatically — no
-configuration toggle.
+*Since 1.115.0.* Before, the box missed a direct model call's reply, a knowledge
+base query, the input of a chain with no agent and a tool's error. In model
+messages and tool arguments it also missed a word after a line break or with a
+letter outside English.
+
+### The index
+
+Each step's name and text are kept in an SQLite full-text index (`span_fts`) in
+`local.db`, updated as steps are saved, so a search takes well under a second on
+100,000 steps. Without FTS5 in your SQLite (rare), the box searches the stored
+text instead; there is nothing to set.
+
+Upgrading to 1.115.0 rebuilds the index once, the first time the SDK or
+`fastaiagent ui` opens the file, so traces you already have are found too. That
+takes under a second for most files and about 15 seconds per GB. A program on
+1.115.0 that starts meanwhile waits for it. One that is still running an older
+version waits 5 seconds and then loses the steps it saves, so with a `local.db`
+over 300 MB, stop your running agents before you upgrade.
 
 ## Date range picker
 
@@ -73,6 +81,10 @@ timestamps. **Clear range** in the picker drops both. Powered by
 whose root ended OK or UNSET (1.89.0). It used to match any span, so a run that
 completed after a `warn` guardrail, whose guardrail span is ERROR, was listed
 as failing. Home's *failing traces* count reads the root the same way.
+
+A trace whose root is not saved is ERROR if any of its top steps failed. One
+marked **Start not saved** is in neither list, because how it ended is not known
+(1.115.0). See [When the first step is not saved](index.md#when-the-first-step-is-not-saved).
 
 ## Duration and cost range filters
 

@@ -23,8 +23,10 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from fastaiagent._internal.config import get_config
+from fastaiagent._internal.scope import ui_project_id
 from fastaiagent.ui.auth import (
     SESSION_COOKIE_NAME,
     _request_is_secure,
@@ -236,6 +238,30 @@ class _HostValidationMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class _ProjectScopeMiddleware:
+    """File what a request saves under the project the UI is limited to (1.115.0).
+
+    A rerun, a Playground call, an evaluation or a resumed run was filed under the
+    project of the folder the server was started in, so a UI limited to another one
+    did not show what had just been started in it. Plain ASGI and not
+    ``BaseHTTPMiddleware``, so a streamed reply is inside the scope to its end.
+    """
+
+    def __init__(self, app: ASGIApp, project_id: str) -> None:
+        self.app = app
+        self.project_id = project_id
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        token = ui_project_id.set(self.project_id)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            ui_project_id.reset(token)
+
+
 def _static_dir() -> Path | None:
     """Locate the bundled frontend static assets, if present."""
     # First: packaged location inside the wheel (fastaiagent/ui/static).
@@ -283,6 +309,7 @@ def build_app(
     no_auth: bool = False,
     runners: Iterable[Any] | None = None,
     project_id: str | None = None,
+    project_name: str | None = None,
 ) -> FastAPI:
     """Create a FastAPI app bound to a specific local.db and auth.json.
 
@@ -299,13 +326,19 @@ def build_app(
     ``fastaiagent ui`` CLI does not currently set it, so CLI-launched UIs
     run unscoped even though writers persist a resolved project id.
     Endpoints filter SQL by this id so multiple projects can share the
-    same DB (Postgres) without cross-contamination.
+    same DB (Postgres) without cross-contamination. What is started in the UI
+    (a rerun, a Playground call, an evaluation, a resumed run) is filed under
+    this id too, whichever folder the server runs in (1.115.0); your program's
+    own runs are not affected.
+
+    ``project_name`` (optional) is a label shown in the header, set by
+    ``fastaiagent ui --project-name``. It filters nothing. When ``project_id``
+    is also given, the header shows that instead.
     """
     resolved_db = db_path or get_config().local_db_path
     resolved_auth = auth_path or default_auth_path()
-    # Default to unscoped (project_id="") so test fixtures that don't seed
-    # project_id keep working. The ``fastaiagent ui`` CLI explicitly sets
-    # this via ProjectConfig so real users get isolation by default.
+    # Default to unscoped (project_id=""): the UI shows everything in the
+    # database it opens. An embedder opts into filtering by passing an id.
     resolved_project_id = project_id if project_id is not None else ""
 
     # Eagerly ensure the schema exists so every route can assume it's there.
@@ -336,12 +369,17 @@ def build_app(
                 )
             runner_map[str(name)] = r
 
-    from fastaiagent._internal.fastapi_compat import sdk_app_kwargs
+    from fastaiagent._internal.fastapi_compat import WholeTextJSONResponse, sdk_app_kwargs
 
     # FastAPI's own request tracing off: the UI must not record its own API
     # calls into the trace store it is showing (FastAPI >= 0.143).
     app = FastAPI(
-        title="FastAIAgent", version="0.1", docs_url=None, redoc_url=None, **sdk_app_kwargs()
+        title="FastAIAgent",
+        version="0.1",
+        docs_url=None,
+        redoc_url=None,
+        default_response_class=WholeTextJSONResponse,
+        **sdk_app_kwargs(),
     )
     app.state.context = AppContext(
         db_path=resolved_db,
@@ -349,7 +387,10 @@ def build_app(
         no_auth=no_auth,
         runners=runner_map,
         project_id=resolved_project_id,
+        project_name=project_name,
     )
+    if resolved_project_id:
+        app.add_middleware(_ProjectScopeMiddleware, project_id=resolved_project_id)
     # security_review_1.md M3 — defence-in-depth security headers.
     # The Local UI is single-user same-origin, so the policy is tight:
     # no cross-origin frames, no MIME sniffing, no referrer leakage,

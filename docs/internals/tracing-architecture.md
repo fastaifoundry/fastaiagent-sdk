@@ -74,6 +74,20 @@ it **drains the `synced=0` rows from SQLite**, POSTs them, and marks them
   (connection/timeout/5xx) are retried with bounded backoff on the bg thread;
   4xx is not retried. `export()` always returns `SUCCESS` — the buffer, not the
   OTel processor, owns retry.
+- **One bad span does not block the queue (1.115.0).** A batch refused with 400, 413
+  or 422 is halved until the span at fault is alone. That span is set to `synced=2`
+  (kept, not sent again), but only once the plane has accepted another span in the
+  same drain. Until then the fault could be the connection's. `to_wire()` replaces
+  what JSON cannot carry (a lone surrogate, `NaN`, infinity). The other three queues
+  keep the same promise in their own way. Checkpoints are halved and quarantined
+  (`checkpointers/platform_replica.py`). Approval events and eval runs are sent one by
+  one, in order, and one that fails stays queued (`_internal/outbox.py`).
+- **Half an emoji is replaced where text leaves Python (1.115.0).** `whole_text()`
+  (`_internal/serialization.py`) turns a lone surrogate into `U+FFFD` in the finished
+  body of every model request, in a value for a SQLite `TEXT` column
+  (`_internal/storage.py`) and in a Local UI answer that fails without it
+  (`WholeTextJSONResponse`). Span attributes are JSON, which escapes it, so `local.db`
+  keeps the original. A new provider's request builder must call it too.
 - **Single representation.** The platform receives exactly what SQLite holds
   (same capture-mode redaction/normalization), since both sinks read the same
   stored row.
@@ -361,39 +375,41 @@ Headers: `X-API-Key: {api_key}`, `Content-Type: application/json`, `User-Agent: 
 
 ### Flush and disconnect
 
-`fa.disconnect()` calls `_platform_processor.force_flush(timeout_millis=5000)` to drain any remaining batched spans, then `shutdown()` to stop the background thread.
+`fa.disconnect()` calls `_platform_processor.shutdown()`, which exports the batch it holds and stops the background thread. That alone is not enough: the processor exports only when it holds a new span, and one export sends at most 500. So `send_all()` (`_internal/outbox.py`, 1.115.0) then exports until `waiting()` is empty, or until all that waits has just been tried. Approval events and eval runs go through the same function on their own threads, at the same time, so a plane that hangs is waited for once. Checkpoints follow with their own loop.
 
 ---
 
 ## Payload Gating
 
-**File:** `fastaiagent/trace/span.py`
+**Files:** `fastaiagent/trace/redaction.py`, `fastaiagent/trace/span.py`
 
-```python
-def trace_payloads_enabled() -> bool:
-    return os.environ.get("FASTAIAGENT_TRACE_PAYLOADS", "1") != "0"
-```
+`local.db` always holds the full span. `FASTAIAGENT_TRACE_PAYLOADS=0` holds content back when a span
+is **sent**. Default: on (content is sent).
 
-Default: **on** (payloads captured). Set `FASTAIAGENT_TRACE_PAYLOADS=0` to disable.
+### What's held back
 
-### What's gated vs what's always captured
-
-| Category | Always captured | Payload-gated (skipped when `=0`) |
+| Category | Always sent | Held back when `=0` |
 |----------|----------------|-----------------------------------|
-| Agent | name, input, output, tokens, latency, config, tools, guardrails, llm.provider, llm.model, llm.config | system_prompt |
+| Agent | name, tokens, latency, config, tools, guardrails, llm.provider, llm.model, llm.config | input, output, system_prompt |
 | LLM | system, model, temperature, max_tokens, input/output tokens, finish_reason | request.messages, request.tools, response.content, response.tool_calls |
-| Tool | name, status, error | args, result |
+| Tool | name, status | args, result, error |
 
-The check is called at the point where the attribute would be set, not at storage time. So the decision is baked into the span before it reaches either sink. Once a span is stored without payloads, there's no way to recover them retroactively.
+The full list is `SENSITIVE_ATTR_KEYS` in `trace/redaction.py`. Exception text on span events is held
+back too (`SENSITIVE_EVENT_ATTR_KEYS`).
 
-### Where the check is called
+### Where the filter runs
 
-| File | Method | Gated attributes |
-|------|--------|-----------------|
-| `agent/agent.py` | `_arun_traced()` | `agent.system_prompt` |
-| `llm/client.py` | `acomplete()` | `gen_ai.request.messages`, `gen_ai.request.tools` |
-| `llm/client.py` | `_acomplete_with_retries()` | `gen_ai.response.content`, `gen_ai.response.tool_calls` |
-| `agent/executor.py` | `_invoke_tool_with_span()` | `tool.args`, `tool.result` |
+| Way out | Filter |
+|------|--------|
+| Automatic export to the plane (`PlatformSpanExporter`) | `platform_export.to_wire()` |
+| `TraceData.publish()` (since 1.115.0) | `platform_export.to_wire()` |
+| `add_exporter()` | `apply_export_policy()`, the event filter and `_filtered_status()` in `trace/otel.py` |
+
+Each also applies an installed `RedactionPolicy`. A new way out must use one of these.
+
+A policy masks in two more places: the write to `local.db` (`_capture_redact`, `_capture_redact_events`)
+and the Local UI's `?redact=true` (`_read_redact`, `_read_redact_events`, and `_read_redact_fields` for
+rows that are not spans). A page with the "Mask secrets" switch must pass it to every request it makes.
 
 ---
 
@@ -432,7 +448,7 @@ When `ForkedReplay.arerun()` is called:
 4. `Agent.from_dict(agent_dict)` reconstructs the agent
 5. `agent.arun(new_input)` re-executes — producing a NEW trace with its own spans
 
-The key insight: **the quality of the replay depends entirely on the quality of the stored span attributes**. If `FASTAIAGENT_TRACE_PAYLOADS=0` was set when the trace was recorded, the system prompt won't round-trip (but all structural metadata still will, so the agent can still be reconstructed — it just gets an empty system prompt unless the user overrides via `modify_prompt()`).
+The key insight: **the quality of the replay depends entirely on the quality of the stored span attributes**. A trace in `local.db` has everything. One loaded with `Replay.from_platform()` that was sent with `FASTAIAGENT_TRACE_PAYLOADS=0` has no prompt or input: the agent is rebuilt from its structure, and the user passes `modify_prompt()` and `modify_input()`.
 
 ---
 

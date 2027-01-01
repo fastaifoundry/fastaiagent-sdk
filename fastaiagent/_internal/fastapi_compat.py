@@ -1,5 +1,8 @@
 """FastAPI construction for the SDK's own servers (the Local UI, ``agent serve``).
 
+Both answer with :class:`WholeTextJSONResponse` (1.115.0): a trace, a run's state or
+an eval case with half an emoji in it made the page that shows it answer 500.
+
 FastAPI 0.143 traces every request by default and sends the spans to the
 *global* OpenTelemetry tracer provider — which is fastaiagent's own once the SDK
 has traced anything. The Local UI therefore recorded each of its own API calls
@@ -16,6 +19,10 @@ from __future__ import annotations
 import inspect
 from typing import Any
 
+from starlette.responses import JSONResponse
+
+from fastaiagent._internal.serialization import json_sendable
+
 #: Every FastAPI telemetry signal off.
 _TELEMETRY_OFF: dict[str, Any] = {
     "tracing": False,
@@ -23,6 +30,16 @@ _TELEMETRY_OFF: dict[str, Any] = {
     "logs": False,
     "operation_spans": False,
 }
+
+
+class WholeTextJSONResponse(JSONResponse):
+    """A JSON answer that replaces what JSON cannot carry instead of failing on it."""
+
+    def render(self, content: Any) -> bytes:
+        try:
+            return super().render(content)
+        except ValueError:  # UnicodeEncodeError is one
+            return super().render(json_sendable(content))
 
 
 def sdk_app_kwargs() -> dict[str, Any]:

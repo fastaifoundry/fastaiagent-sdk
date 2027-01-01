@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from fastaiagent._internal.errors import FragmentNotFoundError, PromptNotFoundError
 from fastaiagent.prompt.registry import PromptRegistry
+from fastaiagent.ui.attrs import attr_equals_sql
 from fastaiagent.ui.deps import get_context, project_filter, require_session
 
 router = APIRouter(prefix="/api/prompts", tags=["prompts"])
@@ -17,6 +18,26 @@ router = APIRouter(prefix="/api/prompts", tags=["prompts"])
 def _registry(request: Request) -> PromptRegistry:
     ctx = get_context(request)
     return PromptRegistry(path=ctx.db_path)
+
+
+def _require_own_prompt(ctx: Any, slug: str, *, new_ok: bool = False) -> None:
+    """404 for a prompt another project owns, whether or not it exists.
+
+    Every address that takes a slug calls it (1.115.0). Only the prompt page did:
+    a UI limited to one project could read another's versions, edit its prompt
+    and move its aliases. ``new_ok`` lets a slug that is not used yet through.
+    """
+    if not ctx.project_id:
+        return
+    db = ctx.db()
+    try:
+        row = db.fetchone("SELECT project_id FROM prompts WHERE slug = ?", (slug,))
+    finally:
+        db.close()
+    if row is None and new_ok:
+        return
+    if row is None or row["project_id"] != ctx.project_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Prompt '{slug}' not found")
 
 
 @router.get("")
@@ -92,19 +113,7 @@ def get_prompt(
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
     ctx = get_context(request)
-    if ctx.project_id:
-        # 404 cross-project lookups before opening the registry to avoid
-        # confirming the slug exists in another project.
-        db = ctx.db()
-        try:
-            row = db.fetchone(
-                "SELECT 1 FROM prompts WHERE slug = ? AND project_id = ? LIMIT 1",
-                (slug, ctx.project_id),
-            )
-        finally:
-            db.close()
-        if row is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Prompt '{slug}' not found")
+    _require_own_prompt(ctx, slug)
     reg = _registry(request)
     try:
         payload = _version_payload(reg, slug, None)
@@ -216,6 +225,7 @@ def get_version(
     version: str,
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
+    _require_own_prompt(get_context(request), slug)
     reg = _registry(request)
     try:
         return _version_payload(reg, slug, int(version))
@@ -231,6 +241,7 @@ def diff_versions(
     b: int,
     _user: str = Depends(require_session),
 ) -> dict[str, Any]:
+    _require_own_prompt(get_context(request), slug)
     reg = _registry(request)
     try:
         side_a = reg.load(slug, version=a, resolve_fragments=False)
@@ -283,6 +294,7 @@ def set_alias(
             status.HTTP_403_FORBIDDEN,
             "This registry is external. Set aliases from the environment that owns it.",
         )
+    _require_own_prompt(get_context(request), slug)
     try:
         reg.set_alias(slug, body.version, alias)
     except PromptNotFoundError as e:
@@ -303,6 +315,7 @@ def delete_alias(
             status.HTTP_403_FORBIDDEN,
             "This registry is external. Remove aliases from the environment that owns it.",
         )
+    _require_own_prompt(get_context(request), slug)
     if not reg.delete_alias(slug, alias):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Alias '{alias}' not found for '{slug}'")
     return {"slug": slug, "aliases": reg.aliases(slug)}
@@ -333,6 +346,7 @@ def update_prompt(
             "This registry is external. Edit prompts via code or from the "
             "environment that owns this path.",
         )
+    _require_own_prompt(ctx, slug, new_ok=True)
     # Stamp the new version with the *active* project so the UI's
     # project-scoped reads see it. Without this, ``safe_get_project_id()``
     # fallback inside the storage layer can write a different project id
@@ -405,25 +419,19 @@ def lineage(
     pid_clause, pid_params = project_filter(ctx)
     pid_clause_spans, _ = project_filter(ctx, alias="spans")
     try:
-        likes = (
-            f'%"fastaiagent.prompt.name": "{slug}"%',
-            f'%"prompt.name": "{slug}"%',
-            f'%"fastai.prompt.name": "{slug}"%',
+        # Compared exactly, as the prompts list counts them (see above).
+        same_prompt = attr_equals_sql(
+            _PROMPT_NAME_KEYS, like='%prompt.name"%', column="spans.attributes"
         )
         trace_rows = db.fetchall(
-            f"""SELECT DISTINCT trace_id FROM spans
-               WHERE (attributes LIKE ?
-                  OR attributes LIKE ?
-                  OR attributes LIKE ?) {pid_clause}""",
-            (*likes, *pid_params),
+            f"SELECT DISTINCT trace_id FROM spans WHERE {same_prompt} {pid_clause}",
+            (slug, *pid_params),
         )
         eval_rows = db.fetchall(
             f"""SELECT DISTINCT run_id FROM eval_cases
                JOIN spans ON eval_cases.trace_id = spans.trace_id
-               WHERE (spans.attributes LIKE ?
-                  OR spans.attributes LIKE ?
-                  OR spans.attributes LIKE ?) {pid_clause_spans}""",
-            (*likes, *pid_params),
+               WHERE {same_prompt} {pid_clause_spans}""",
+            (slug, *pid_params),
         )
         return {
             "trace_ids": [r["trace_id"] for r in trace_rows],

@@ -113,9 +113,13 @@ class StreamDone:
     :class:`LLMResponse` (OpenAI ``length``, Anthropic ``max_tokens`` mapped
     the same way as a non-streamed call); ``""`` when the provider sent none.
     A streamed reply cut off at the token limit used to look complete.
+
+    ``unfinished_calls`` (1.115.0) are the tool calls that started and got no
+    :class:`ToolCallEnd`, because their arguments did not arrive whole.
     """
 
     finish_reason: str = ""
+    unfinished_calls: list[ToolCallStart] = field(default_factory=list)
 
 
 @dataclass

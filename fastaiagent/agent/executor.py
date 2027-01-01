@@ -19,6 +19,11 @@ from fastaiagent.checkpointers.protocol import Checkpointer, PendingInterrupt
 from fastaiagent.guardrail.executor import GuardrailOutcome, execute_guardrails
 from fastaiagent.guardrail.guardrail import GuardrailPosition
 from fastaiagent.llm.client import LLMResponse
+from fastaiagent.llm.finish import (
+    UnfinishedToolCallError,
+    normalize_finish_reason,
+    unfinished_call_error,
+)
 from fastaiagent.llm.message import (
     AssistantMessage,
     Message,
@@ -400,7 +405,10 @@ def _coerce_tool_output_to_message_content(
     if isinstance(output, BaseModel):
         # Covers tools that return a Pydantic model (e.g. via ``output_type``
         # validation) — emit clean JSON rather than a Python repr.
-        text = output.model_dump_json()
+        try:
+            text = output.model_dump_json()
+        except ValueError:  # half an emoji (1.115.0): escaped, as in a dict
+            text = json.dumps(output.model_dump(mode="json"))
         return text, text
     text = json.dumps(output, default=str)
     return text, text
@@ -822,7 +830,7 @@ def _final_answer(calls: list[ToolCall], final_tool: str | None) -> str | None:
     if final_tool is None:
         return None
     for call in calls:
-        if call.name == final_tool:
+        if call.name == final_tool and call._unfinished is None:
             return json.dumps(call.arguments)
     return None
 
@@ -850,6 +858,71 @@ def _wraps_model(mw_pipeline: _MiddlewarePipeline | None, mw_ctx: MiddlewareCont
     return bool(mw_pipeline) and mw_ctx is not None and mw_pipeline.overrides("wrap_model")  # type: ignore[union-attr]
 
 
+async def _model_reply(
+    client: Any,
+    messages: list[Message],
+    tools: list[dict[str, Any]] | None,
+    turn_kwargs: dict[str, Any],
+) -> LLMResponse:
+    """One non-streamed model call. Raises when the token limit cut the reply off in
+    the middle of a tool call (1.115.0): told about it, the model repeats the call and
+    is cut off again. A call with broken JSON comes back marked, to be answered."""
+    try:
+        response: LLMResponse = await client.acomplete(messages, tools=tools, **turn_kwargs)
+    except UnfinishedToolCallError as e:
+        if e.cut_off or e.response is None:
+            raise
+        response = e.response
+    for call in response.tool_calls:
+        if call._unfinished is not None and call._unfinished.cut_off:
+            raise call._unfinished
+    return response
+
+
+def _unfinished_calls(done: StreamDone | None) -> list[ToolCall]:
+    """:func:`_model_reply`'s rule for a streamed reply: raises for a call the token
+    limit cut off, and returns the calls with broken JSON, marked."""
+    finish = done.finish_reason if done is not None else ""
+    if done is None or normalize_finish_reason(finish) in ("refusal", "content_filter"):
+        return []  # the provider stopped the reply; it ends the run, as before
+    calls = []
+    for start in done.unfinished_calls:
+        error = unfinished_call_error(start.tool_name, finish)
+        if error.cut_off:
+            raise error
+        call = ToolCall(id=start.call_id, name=start.tool_name)
+        call._unfinished = error
+        calls.append(call)
+    return calls
+
+
+def _answer_unfinished(
+    calls: list[ToolCall],
+    messages: list[Message],
+    records: list[dict[str, Any]] | None = None,
+    iteration: int = 0,
+) -> list[ToolCall]:
+    """Tell the model which calls did not run, and return the ones to run (1.115.0)."""
+    to_run = []
+    for tc in calls:
+        if tc._unfinished is None:
+            to_run.append(tc)
+            continue
+        error = f"Error: {tc._unfinished}"
+        messages.append(ToolMessage(content=error, tool_call_id=tc.id))
+        if records is not None:
+            records.append(
+                {
+                    "iteration": iteration,
+                    "tool_name": tc.name,
+                    "arguments": tc.arguments,
+                    "tool_call_id": tc.id,
+                    "error": error,
+                }
+            )
+    return to_run
+
+
 async def _complete_turn(
     llm: Any,
     messages: list[Message],
@@ -864,17 +937,13 @@ async def _complete_turn(
     ``ctx.tools`` when it runs, so a ``wrap_model`` that changes them is heard."""
     if not _wraps_model(mw_pipeline, mw_ctx):
         offered = tool_defs if mw_ctx is None else _tool_defs(mw_ctx.tools)
-        plain: LLMResponse = await _turn_model(llm, mw_ctx).acomplete(
-            messages, tools=offered, **turn_kwargs
-        )
-        return plain
+        return await _model_reply(_turn_model(llm, mw_ctx), messages, offered, turn_kwargs)
     assert mw_pipeline is not None and mw_ctx is not None
 
     async def _terminal(msgs: list[Message]) -> LLMResponse:
-        wrapped: LLMResponse = await _turn_model(llm, mw_ctx).acomplete(
-            msgs, tools=_tool_defs(mw_ctx.tools), **turn_kwargs
+        return await _model_reply(
+            _turn_model(llm, mw_ctx), msgs, _tool_defs(mw_ctx.tools), turn_kwargs
         )
-        return wrapped
 
     return await mw_pipeline.call_model(mw_ctx, messages, _terminal)
 
@@ -909,12 +978,14 @@ async def _streamed_turn(
         calls: list[ToolCall] = []
         prompt_tokens = completion_tokens = 0
         finish = ""
+        done: StreamDone | None = None
         provider_calls: list[ProviderToolCall] = []
         provider_content: ProviderContent | None = None
         async for event in _turn_model(llm, mw_ctx).astream(
             msgs, tools=_tool_defs(mw_ctx.tools), **turn_kwargs
         ):
             if isinstance(event, StreamDone):
+                done = event
                 finish = event.finish_reason or finish
                 continue  # the loop emits one StreamDone for the whole run
             if isinstance(event, ProviderTurn):
@@ -941,6 +1012,7 @@ async def _streamed_turn(
                 prompt_tokens += event.prompt_tokens
                 completion_tokens += event.completion_tokens
             await queue.put(event)
+        calls += _unfinished_calls(done)
         return LLMResponse(
             content=text or None,
             tool_calls=calls,
@@ -1278,6 +1350,7 @@ async def execute_tool_loop(
                 provider_content=response.provider_content,
             )
         )
+        to_run = _answer_unfinished(response.tool_calls, messages, all_tool_calls, iteration)
 
         # Execute the turn's tool calls concurrently when it's provably safe —
         # no per-tool checkpointing, middleware, or managed governance in play
@@ -1285,7 +1358,7 @@ async def execute_tool_loop(
         # re-ordered by index so message history stays deterministic.
         if _parallel_ok(
             parallel_tools,
-            len(response.tool_calls),
+            len(to_run),
             checkpointer=checkpointer,
             mw_pipeline=mw_pipeline,
             agent_id=agent_id,
@@ -1301,16 +1374,14 @@ async def execute_tool_loop(
                     _in_parallel_turn.set(True)
                     return await _run_plain_tool_call(idx, tc, _it)
 
-            results = await asyncio.gather(
-                *[_guarded(i, tc) for i, tc in enumerate(response.tool_calls)]
-            )
+            results = await asyncio.gather(*[_guarded(i, tc) for i, tc in enumerate(to_run)])
             for _, tool_msg, record in sorted(results, key=lambda r: r[0]):
                 messages.append(tool_msg)
                 all_tool_calls.append(record)
             continue
 
         # Execute each tool call
-        for idx, tc in enumerate(response.tool_calls):
+        for idx, tc in enumerate(to_run):
             check_stopped()  # a cancel during the previous (sync) tool
             tool_call_record = {
                 "iteration": iteration,
@@ -1567,6 +1638,7 @@ async def stream_tool_loop(
         wrapped: LLMResponse | None = None
         provider_turn: ProviderTurn | None = None
         stream_finish = ""
+        done: StreamDone | None = None
 
         if _wraps_model(mw_pipeline, mw_ctx):
             # Through the ``wrap_model`` onion; the deltas still stream live.
@@ -1618,8 +1690,10 @@ async def stream_tool_loop(
                     # Recorded below; never passed on (1.91.0, 2D).
                     provider_turn = event
                 elif isinstance(event, StreamDone):
+                    done = event
                     stream_finish = event.finish_reason
                 # Don't yield StreamDone here — we may have more iterations
+            pending_tool_calls += _unfinished_calls(done)
         if wrapped is not None:
             provider_turn = ProviderTurn(
                 calls=list(wrapped.provider_tool_calls), content=wrapped.provider_content
@@ -1703,6 +1777,7 @@ async def stream_tool_loop(
                 provider_content=provider_content,
             )
         )
+        pending_tool_calls = _answer_unfinished(pending_tool_calls, messages)
 
         # Concurrent execution when it's provably safe (see execute_tool_loop).
         # ToolCallStart/End events were already yielded during streaming, so

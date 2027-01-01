@@ -13,15 +13,22 @@ import weakref
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any
+from dataclasses import astuple
+from typing import Any, NoReturn
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from fastaiagent._internal.async_utils import run_sync
 from fastaiagent._internal.config import get_config
 from fastaiagent._internal.errors import LLMError, LLMProviderError, LLMRateLimitError
 from fastaiagent._internal.scrub import CREDENTIAL_HEADERS, RedactedHeaders
+from fastaiagent._internal.serialization import whole_text
 from fastaiagent.llm.decisions import DecisionResult
+from fastaiagent.llm.finish import (
+    UnfinishedToolCallError,
+    is_truncated,
+    unfinished_call_error,
+)
 from fastaiagent.llm.message import (
     Message,
     MessageRole,
@@ -365,6 +372,32 @@ _CONTEXT_OVERFLOW_PHRASES = (
 )
 
 
+#: The HTTP status of an error a provider sends inside an HTTP 200, by the name it gives it.
+_REPLY_ERROR_STATUS = {
+    "invalid_request_error": 400,
+    "authentication_error": 401,
+    "billing_error": 402,
+    "permission_error": 403,
+    "not_found_error": 404,
+    "rate_limit_error": 429,
+    "rate_limit_exceeded": 429,
+    "timeout_error": 504,
+    "overloaded_error": 529,
+}
+
+
+def _reply_error_status(error: Any) -> int:
+    """The status the error would have had as an HTTP answer; 500 if it does not say."""
+    details = error if isinstance(error, dict) else {}
+    for status in (details.get("status_code"), details.get("code")):
+        if isinstance(status, int) and 400 <= status < 600:
+            return status
+    for name in (details.get("type"), details.get("code")):
+        if str(name) in _REPLY_ERROR_STATUS:
+            return _REPLY_ERROR_STATUS[str(name)]
+    return 500
+
+
 def _is_context_overflow(error: LLMProviderError) -> bool:
     """The request was too long for the model (a 400 every provider words
     differently)."""
@@ -429,6 +462,23 @@ class LLMResponse(BaseModel):
     #: The turn verbatim, when a provider-run tool ran in it — the agent loop
     #: puts it on the assistant message so it goes back unchanged.
     provider_content: ProviderContent | None = None
+    #: A tool call whose JSON does not parse: ``acomplete`` raises this (1.115.0).
+    _unreadable: UnfinishedToolCallError | None = PrivateAttr(default=None)
+
+
+def _call_arguments(raw: Any, tool: str, finish_reason: str | None) -> dict[str, Any]:
+    """A tool call's arguments from the JSON text a provider sent. Raises if they did
+    not arrive whole (1.115.0): read as ``{}``, the tool ran with its default values.
+    No text is a call without arguments, unless the reply was cut off right there.
+    ``finish_reason`` is the reply's for its last call, the one a limit can cut off."""
+    if raw or not is_truncated(finish_reason):
+        try:
+            args = _json.loads(raw or "{}") if isinstance(raw or "", str) else raw
+        except ValueError:
+            args = None
+        if isinstance(args, dict):
+            return args
+    raise unfinished_call_error(tool, finish_reason)
 
 
 def _usage(
@@ -997,13 +1047,10 @@ class LLMClient:
                         resp.status_code,
                         resp.headers,
                     )
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data: "):
-                        continue
-                    payload = line[6:]
-                    if payload.strip() == "[DONE]":
-                        break
-                    yield self._json_chunk(payload, f"{self._wire_name()} API")
+                api = f"{self._wire_name()} API"
+                async for line in self._sse_lines(resp, api):
+                    if line.startswith("data: "):
+                        yield self._json_chunk(line[6:], api)
 
     def _wire_name(self) -> str:
         """Who an OpenAI-compatible error came from (1.93.0): a Groq or other
@@ -1413,6 +1460,9 @@ class LLMClient:
                 )
                 if cost_known:
                     set_fastaiagent_attributes(span, **{"cost.total_usd": cost})
+                if response._unreadable is not None:
+                    response._unreadable.response = response
+                    raise response._unreadable
                 return response
             except Exception as e:
                 # A 429 / 5xx, or a transport failure in either spelling (raw
@@ -1568,9 +1618,12 @@ class LLMClient:
         # The fees a provider-run tool adds (1.91.0, 2D) — a stream reports them
         # on ``ProviderTurn``, just before its ``Usage``.
         tool_fees: dict[str, Any] = {}
+        open_calls: dict[str, ToolCallStart] = {}
 
+        started = False
         try:
             for attempt in range(self.max_retries + 1):
+                counted = False
                 try:
                     async with self._slot():
                         async for event in fn(messages, tools, **kwargs):
@@ -1593,6 +1646,7 @@ class LLMClient:
                                     **tool_fees,
                                 }
                                 record_run_cost(self.model, usage_seen, provider=self.provider)
+                                counted = True
                             elif isinstance(event, ProviderTurn):
                                 if event.tool_requests:
                                     tool_fees["tool_requests"] = dict(event.tool_requests)
@@ -1602,7 +1656,10 @@ class LLMClient:
                                 text_parts.append(event.text)
                             elif isinstance(event, ReasoningDelta):
                                 reasoning_parts.append(event.text)
+                            elif isinstance(event, ToolCallStart):
+                                open_calls[event.call_id] = event
                             elif isinstance(event, ToolCallEnd):
+                                open_calls.pop(event.call_id, None)
                                 streamed_tool_calls.append(
                                     {
                                         "id": event.call_id,
@@ -1612,17 +1669,20 @@ class LLMClient:
                                 )
                             elif isinstance(event, StreamDone):
                                 finish_seen = event.finish_reason
+                                event.unfinished_calls = list(open_calls.values())
+                            started = True
                             yield event
+                    if not counted:
+                        # The server sent no token counts, so what the run spent is
+                        # not known, as ``acomplete`` says (1.115.0). Not counted, the
+                        # run read as free and every cost limit let it through.
+                        record_run_cost(self.model, None, provider=self.provider)
                     return
                 except Exception as e:
-                    if attempt < self.max_retries and self._retryable(e):
-                        # A retried attempt re-streams from the top, so drop what
-                        # the failed one produced rather than concatenating two
-                        # partial answers into the span.
-                        text_parts.clear()
-                        reasoning_parts.clear()
-                        streamed_tool_calls.clear()
-                        tool_fees.clear()
+                    # A retry streams from the top. Once the caller holds part of the
+                    # reply it would get that part twice, so then the error is raised,
+                    # the rule ``fallbacks`` follow too (1.115.0).
+                    if not started and attempt < self.max_retries and self._retryable(e):
                         await asyncio.sleep(self._delay_for(attempt, e))
                         continue
                     raise
@@ -1965,6 +2025,7 @@ class LLMClient:
 
     async def _post_decision(self, body: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
         """POST the request; returns the JSON body and OpenAI's ``x-request-id``."""
+        body = whole_text(body)
         if self._openai_client is not None:
             return await self._decide_via_openai_client(body)
 
@@ -2242,7 +2303,8 @@ class LLMClient:
         if reasoning is not None:
             body["reasoning_effort"] = reasoning
 
-        return body, self._openai_auth(body, kwargs)
+        headers = self._openai_auth(body, kwargs)
+        return whole_text(body), headers
 
     def _openai_auth(self, body: dict[str, Any], kwargs: dict[str, Any]) -> dict[str, str]:
         """Headers for an OpenAI-compatible request, with the pass-through options
@@ -2291,13 +2353,13 @@ class LLMClient:
         return values
 
     def _json_body(self, resp: Any, api: str) -> Any:
-        """``resp.json()``, or an :class:`LLMProviderError` when the body is not JSON.
+        """``resp.json()``, or an :class:`LLMProviderError` when it is not a JSON object.
 
         A 200 with an HTML page (a proxy, a wrong ``base_url``) raised a bare
         ``JSONDecodeError`` that escaped ``except LLMError`` (1.95.0).
         """
         try:
-            return resp.json()
+            body = resp.json()
         except ValueError as e:
             raise self._provider_error(
                 f"{api} returned a body that is not JSON (HTTP {resp.status_code})",
@@ -2305,15 +2367,77 @@ class LLMClient:
                 resp.status_code,
                 resp.headers,
             ) from e
+        if not isinstance(body, dict):
+            self._no_answer(body, api)
+        return body
 
     def _json_chunk(self, payload: str, api: str) -> Any:
-        """One streamed chunk as JSON; the same error as :meth:`_json_body` if not."""
+        """One streamed chunk as JSON; the same error as :meth:`_json_body` if not,
+        and the provider's own error if the chunk reports one."""
         try:
-            return _json.loads(payload)
+            chunk = _json.loads(payload)
         except ValueError as e:
             raise self._provider_error(
                 f"{api} streamed a chunk that is not JSON (HTTP 200)", payload[:300], 200
             ) from e
+        if not isinstance(chunk, dict):
+            self._no_answer(chunk, f"{api} stream")
+        self._raise_reply_error(chunk, f"{api} stream")
+        return chunk
+
+    def _raise_reply_error(self, reply: Any, api: str) -> None:
+        """Raise the error a provider sent inside a reply that began with HTTP 200.
+
+        It was skipped, so the run ended as completed with half an answer or none, and
+        a tool call cut off halfway ran with its default values (1.115.0).
+        """
+        if error := isinstance(reply, dict) and reply.get("error"):
+            said = {k: v for k, v in reply.items() if v is not None and k != "choices"}
+            raise self._provider_error(
+                f"{api} error", _json.dumps(said), _reply_error_status(error)
+            )
+
+    def _no_answer(self, sent: Any, api: str) -> NoReturn:
+        """Raise for an HTTP 200 that holds no answer: the provider's own error if it
+        sent one, else what it did send (1.115.0)."""
+        if isinstance(sent, str):
+            try:
+                sent = _json.loads(sent)
+            except ValueError:
+                pass
+        self._raise_reply_error(sent, api)
+        text = sent if isinstance(sent, str) else _json.dumps(sent)
+        raise self._provider_error(
+            f"{api} sent no readable answer (HTTP 200)", text[:300] or "nothing", 200
+        )
+
+    def _check_reply(self, reply: dict[str, Any], api: str, *answer: str) -> None:
+        """Raise unless ``reply`` has one of the ``answer`` keys and reports no error."""
+        self._raise_reply_error(reply, api)
+        if all(reply.get(key) is None for key in answer):
+            self._no_answer(reply, api)
+
+    async def _sse_lines(self, resp: Any, api: str) -> AsyncGenerator[str, None]:
+        """The lines of a streamed reply up to ``[DONE]``; an error if it is no stream.
+
+        A server may answer a streamed call with HTTP 200 and one JSON body, its error
+        for example. No line of that is an event, so the run completed with '' (1.115.0).
+        """
+        body: list[str] | None = []
+        async for line in resp.aiter_lines():
+            if line.startswith("data:"):
+                body = None
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    return
+                if not payload:
+                    continue
+                line = f"data: {payload}"  # the space is optional in SSE
+            elif body is not None:
+                body.append(line)
+            yield line
+        if body is not None:
+            self._no_answer("\n".join(body).strip(), f"{api} stream")
 
     def _provider_error(
         self,
@@ -2403,21 +2527,31 @@ class LLMClient:
 
     def _parse_openai_response(self, data: dict[str, Any]) -> LLMResponse:
         """Parse OpenAI-compatible response into LLMResponse."""
-        import json
-
-        choice = data.get("choices", [{}])[0]
-        msg = choice.get("message", {})
+        api = f"{self._wire_name()} API"
+        self._check_reply(data, api, "choices")
+        if not data["choices"]:
+            self._no_answer(data, api)
+        choice = data["choices"][0]
+        # OpenRouter puts an error that came after some text here, beside that text.
+        self._raise_reply_error({"id": data.get("id"), "error": choice.get("error")}, api)
+        msg = choice.get("message") or {}
 
         tool_calls = []
+        unreadable: UnfinishedToolCallError | None = None
         if raw_tc := msg.get("tool_calls"):
             for tc in raw_tc:
                 func = tc.get("function", {})
-                args = func.get("arguments", "{}")
-                if isinstance(args, str):
-                    args = json.loads(args) if args else {}
-                tool_calls.append(ToolCall(id=tc["id"], name=func["name"], arguments=args))
+                call = ToolCall(id=tc["id"], name=func["name"])
+                finish = choice.get("finish_reason") if tc is raw_tc[-1] else None
+                try:
+                    call.arguments = _call_arguments(
+                        func.get("arguments", "{}"), call.name, finish
+                    )
+                except UnfinishedToolCallError as e:
+                    call._unfinished = unreadable = e
+                tool_calls.append(call)
 
-        return LLMResponse(
+        response = LLMResponse(
             content=msg.get("content"),
             tool_calls=tool_calls,
             usage=_openai_usage(data.get("usage")),
@@ -2425,6 +2559,8 @@ class LLMClient:
             finish_reason=choice.get("finish_reason", ""),
             reasoning=_openai_reasoning_text(msg),
         )
+        response._unreadable = unreadable
+        return response
 
     # ------------------------------------------------------------------
     # Responses API (POST /v1/responses) — api="responses" (1.91.0, 2C)
@@ -2441,7 +2577,8 @@ class LLMClient:
         from fastaiagent.llm.responses import build_body
 
         body = build_body(self, messages, tools, stream=stream, kwargs=kwargs)
-        return body, self._openai_auth(body, kwargs)
+        headers = self._openai_auth(body, kwargs)
+        return whole_text(body), headers
 
     async def _responses_via_openai_client(self, body: dict[str, Any]) -> Any:
         """``responses.create`` on the injected OpenAI-SDK client; an HTTP error
@@ -2511,7 +2648,7 @@ class LLMClient:
                         resp.status_code,
                         resp.headers,
                     )
-                async for line in resp.aiter_lines():
+                async for line in self._sse_lines(resp, "OpenAI Responses API"):
                     if line.startswith("data: "):
                         yield self._json_chunk(line[6:], "OpenAI Responses API")
 
@@ -2675,7 +2812,7 @@ class LLMClient:
         )
         self._apply_extras(body, headers, kwargs)
 
-        return body, headers
+        return whole_text(body), headers
 
     def _anthropic_api_key(self) -> str:
         api_key = self.api_key or os.environ.get("ANTHROPIC_API_KEY", "")
@@ -2706,6 +2843,7 @@ class LLMClient:
                     resp.headers,
                 )
             data = self._json_body(resp, "Anthropic API")
+        self._check_reply(data, "Anthropic API", "content")
 
         # Parse Anthropic response
         content_text = ""
@@ -2748,6 +2886,12 @@ class LLMClient:
             "end_turn": "stop",
             "tool_use": "tool_calls",
         }.get(stop_reason, stop_reason)
+
+        # Cut off inside the last call: only the finished arguments are there (1.115.0).
+        if tool_calls and is_truncated(finish_reason):
+            if data["content"][-1].get("type") == "tool_use":
+                last = tool_calls[-1]
+                last._unfinished = unfinished_call_error(last.name, finish_reason)
 
         return LLMResponse(
             content=content_text or None,
@@ -2811,7 +2955,7 @@ class LLMClient:
         ollama_headers: dict[str, str] = {}
         self._apply_extras(body, ollama_headers, kwargs)
         async with self._new_async_client() as client:
-            resp = await client.post(url, json=body, headers=ollama_headers or None)
+            resp = await client.post(url, json=whole_text(body), headers=ollama_headers or None)
             if resp.status_code != 200:
                 raise self._provider_error(
                     f"Ollama API error {resp.status_code}",
@@ -2820,6 +2964,7 @@ class LLMClient:
                     resp.headers,
                 )
             data = self._json_body(resp, "Ollama API")
+        self._check_reply(data, "Ollama API", "message")
 
         msg = data.get("message", {})
         tool_calls = [
@@ -3055,6 +3200,11 @@ class LLMClient:
             "content_filtered": "content_filter",
         }.get(stop_reason, stop_reason)
 
+        # Cut off inside the last call, as on Anthropic (1.115.0).
+        if tool_calls and is_truncated(finish_reason) and "toolUse" in msg_out["content"][-1]:
+            last = tool_calls[-1]
+            last._unfinished = unfinished_call_error(last.name, finish_reason)
+
         # A prompted JSON reply may come fenced (1.91.0, X21), as on Anthropic.
         rf = kwargs.get("response_format")
         if (
@@ -3113,8 +3263,11 @@ class LLMClient:
             chunk_source = self._aiter_openai_sse_chunks(body, headers)
 
         finish_reason = ""
+        counts: Usage | None = None
+        answered = False
         async for chunk in chunk_source:
             choices = chunk.get("choices", [])
+            answered = answered or bool(choices)
             delta = choices[0].get("delta", {}) if choices else {}
             if choices and choices[0].get("finish_reason"):
                 finish_reason = str(choices[0]["finish_reason"])
@@ -3147,17 +3300,28 @@ class LLMClient:
                     if arg_chunk:
                         tool_calls_acc[idx]["arguments_str"] += arg_chunk
 
-            # Usage (typically in the final chunk)
+            # Usage (typically in the final chunk). Groq sends it twice, and a server
+            # may send a running total in every chunk: keep the largest counts, as
+            # the Gemini stream does (1.115.0). Each one yielded was added up.
             if usage := chunk.get("usage"):
-                yield _usage_event(_openai_usage(usage))
+                sent = _usage_event(_openai_usage(usage))
+                counts = Usage(*map(max, astuple(counts or Usage()), astuple(sent)))
+
+        if not answered:
+            self._no_answer("", f"{self._wire_name()} API stream")
+
+        if counts is not None:
+            yield counts
 
         # Emit ToolCallEnd for each accumulated tool call
         for _idx, tc_acc in sorted(tool_calls_acc.items()):
-            args_str = tc_acc["arguments_str"]
+            last = tc_acc is tool_calls_acc[max(tool_calls_acc)]
             try:
-                args = _json.loads(args_str) if args_str else {}
-            except _json.JSONDecodeError:
-                args = {}
+                args = _call_arguments(
+                    tc_acc["arguments_str"], tc_acc["name"], finish_reason if last else None
+                )
+            except UnfinishedToolCallError:
+                continue  # reported on ``StreamDone.unfinished_calls``
             yield ToolCallEnd(
                 call_id=tc_acc["id"],
                 tool_name=tc_acc["name"],
@@ -3200,7 +3364,7 @@ class LLMClient:
                     )
 
                 event_type = ""
-                async for line in resp.aiter_lines():
+                async for line in self._sse_lines(resp, "Anthropic API"):
                     if line.startswith("event: "):
                         event_type = line[7:].strip()
                         continue
@@ -3249,18 +3413,17 @@ class LLMClient:
                             current_thinking = None
                         elif current_tool_id:
                             try:
-                                args = (
-                                    _json.loads(current_tool_input_str)
-                                    if current_tool_input_str
-                                    else {}
+                                args = _call_arguments(
+                                    current_tool_input_str, current_tool_name, None
                                 )
-                            except _json.JSONDecodeError:
-                                args = {}
-                            yield ToolCallEnd(
-                                call_id=current_tool_id,
-                                tool_name=current_tool_name,
-                                arguments=args,
-                            )
+                            except UnfinishedToolCallError:
+                                pass  # reported on ``StreamDone.unfinished_calls``
+                            else:
+                                yield ToolCallEnd(
+                                    call_id=current_tool_id,
+                                    tool_name=current_tool_name,
+                                    arguments=args,
+                                )
                             current_tool_id = ""
                             current_tool_name = ""
                             current_tool_input_str = ""
@@ -3349,7 +3512,7 @@ class LLMClient:
         self._apply_extras(body, ollama_headers, kwargs)
         async with self._new_async_client() as client:
             async with client.stream(
-                "POST", url, json=body, headers=ollama_headers or None
+                "POST", url, json=whole_text(body), headers=ollama_headers or None
             ) as resp:
                 if resp.status_code != 200:
                     body_text = await resp.aread()
@@ -3360,10 +3523,13 @@ class LLMClient:
                         resp.headers,
                     )
 
+                answered = False
+                chunk: Any = ""
                 async for line in resp.aiter_lines():
                     if not line.strip():
                         continue
                     chunk = self._json_chunk(line, "Ollama API")
+                    answered = answered or "message" in chunk
 
                     # Text content
                     msg = chunk.get("message", {})
@@ -3384,6 +3550,8 @@ class LLMClient:
                         prompt_tokens = chunk.get("prompt_eval_count", 0)
                         completion_tokens = chunk.get("eval_count", 0)
                         finish_reason = str(chunk.get("done_reason") or "")
+                if not answered:
+                    self._no_answer(chunk, "Ollama API stream")
 
         if prompt_tokens or completion_tokens:
             yield Usage(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)

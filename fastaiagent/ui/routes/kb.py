@@ -19,6 +19,7 @@ from typing import Any, Literal, cast
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
+from fastaiagent.trace.top_steps import run_step_sql
 from fastaiagent.ui.deps import get_context, require_session
 
 logger = logging.getLogger(__name__)
@@ -474,14 +475,15 @@ async def kb_lineage(
         if ctx.project_id:
             root = db.fetchone(
                 "SELECT name, start_time, attributes, status "
-                "FROM spans WHERE trace_id = ? AND parent_span_id IS NULL "
-                "AND project_id = ? LIMIT 1",
+                f"FROM spans WHERE trace_id = ? AND {run_step_sql()} "
+                "AND project_id = ? ORDER BY start_time LIMIT 1",
                 (tid, ctx.project_id),
             )
         else:
             root = db.fetchone(
                 "SELECT name, start_time, attributes, status "
-                "FROM spans WHERE trace_id = ? AND parent_span_id IS NULL LIMIT 1",
+                f"FROM spans WHERE trace_id = ? AND {run_step_sql()} "
+                "ORDER BY start_time LIMIT 1",
                 (tid,),
             )
         if not root:

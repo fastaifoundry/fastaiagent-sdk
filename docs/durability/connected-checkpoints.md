@@ -28,6 +28,18 @@ Replication reuses the same durable outbox as
    un-acked checkpoints to `/public/v1/checkpoints/ingest` (idempotent by
    `checkpoint_id`) and marks them `synced=1` **only after a 2xx**.
 3. The agent hot path never blocks — the POST + retry run on a daemon thread.
+4. A checkpoint written while another is being sent goes out right after it.
+5. `disconnect()` waits for a send that is running, then sends the rest. A program that
+   ends without `disconnect()` also sends what still waits: it tries once, for 10 seconds
+   at most. A process that is killed sends nothing; its checkpoints wait for the next
+   program that uses the same database.
+
+So the plane has a pause for approval moments after `run()` returns, and another machine
+can approve it (see [Restore-anywhere](#restore-anywhere)).
+
+> Before 1.115.0 step 4 did not happen, and neither did step 5 for a send in progress or a
+> program that just ended. The plane often missed the last checkpoints of a run, the pause
+> among them. Approving such a run on another machine raised `AlreadyResumed`.
 
 Unlike traces (which abandon an old or oversized backlog), the checkpoint outbox
 has **no age or count bound**: an un-acked checkpoint for an active or paused run
@@ -54,6 +66,18 @@ Only payload-shaped refusals (400, 409, 413, 422) qualify. A 401, 403 (domain no
 entitled to `connected_state_plane`), 404, 408 or 429 is a condition of the
 *connection*, not of any row — those stay buffered forever, because for them
 "forever" is the correct answer: entitlement gets granted, proxies get fixed.
+
+**Values JSON cannot carry (since 1.115.0).** A `NaN`, an infinity or half an emoji in
+a run's state used to stop every later checkpoint, across restarts, because the request
+could not be built. Now:
+
+- `NaN` and the infinities are sent as text, and `metadata.non_finite` on that checkpoint
+  notes where they are. A restored run gets the number back, not the text. A restore on
+  an SDK older than 1.115.0 gets the text.
+- Half an emoji (text another program cut) is sent as `�`, and a restored run has that
+  mark in its place.
+- The local checkpoint keeps the original. A checkpoint without such a value is sent
+  exactly as before.
 
 **When not connected, replication is a strict no-op** — nothing is sent.
 
@@ -208,7 +232,10 @@ The drain is process-global, and that bounds what a single process can replicate
 * `safe_get_project_id()` returns `""` rather than `None`, so
   `SQLiteCheckpointer.fetch_unsynced` always takes its **project-scoped** branch.
   A checkpoint written under a different project stamp is therefore never
-  fetched by this process's drain, and sits `synced=0` indefinitely.
+  fetched by this process's drain, and sits `synced=0` indefinitely. The one
+  exception (1.115.0) is a run resumed in a Local UI that is
+  [limited to a project](../ui/projects.md#what-gets-filtered): the process that
+  hosts the UI sends the checkpoints it wrote.
 * `PostgresCheckpointer.fetch_unsynced` **ignores `project_id` entirely** — the
   Postgres schema is not project-scoped. It accepts the argument for protocol
   parity and drains every un-acked row in the schema.

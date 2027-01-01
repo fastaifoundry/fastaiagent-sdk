@@ -35,7 +35,7 @@ import { AddToDatasetDialog } from "./AddToDatasetDialog";
 import { TraceStatusBadge } from "./TraceStatusBadge";
 import { WorkflowBadge } from "./WorkflowBadge";
 import { api, ApiError } from "@/lib/api";
-import { copyToClipboard, formatCost, formatDurationMs, formatTokens, shortTraceId } from "@/lib/format";
+import { copyToClipboard, formatDurationMs, formatTokens, shortTraceId, traceCostLabel } from "@/lib/format";
 import { Timestamp } from "@/components/shared/Timestamp";
 import { cn } from "@/lib/utils";
 import { useBulkDeleteTraces, useDeleteTrace } from "@/hooks/use-traces";
@@ -300,7 +300,7 @@ export function TracesTable({ rows, hideBulkSelect }: Props) {
                 )}
               </TableCell>
               <TableCell>
-                <TraceStatusBadge status={row.status} />
+                <TraceStatusBadge status={row.status} startMissing={row.start_missing} />
               </TableCell>
               <TableCell className="text-right font-mono tabular-nums">
                 {row.span_count}
@@ -311,8 +311,11 @@ export function TracesTable({ rows, hideBulkSelect }: Props) {
               <TableCell className="text-right font-mono tabular-nums">
                 {formatTokens(row.total_tokens)}
               </TableCell>
-              <TableCell className="text-right font-mono tabular-nums">
-                {formatCost(row.total_cost_usd)}
+              <TableCell
+                className="whitespace-nowrap text-right font-mono tabular-nums"
+                title={traceCostLabel(row).title}
+              >
+                {traceCostLabel(row).text}
               </TableCell>
               <TableCell className="text-xs text-muted-foreground">
                 <Timestamp iso={row.start_time} />
@@ -386,8 +389,8 @@ export function TracesTable({ rows, hideBulkSelect }: Props) {
                 : "Delete this trace?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Spans, notes, favorites, and linked guardrail events are removed
-              from <code>local.db</code>. Eval cases that reference the trace
+              Spans, images and files, notes, favorites, and linked guardrail events
+              are removed from this machine. Eval cases that reference the trace
               are kept (trace_id is set to null). This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>

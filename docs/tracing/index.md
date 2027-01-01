@@ -45,6 +45,20 @@ with trace_context("my-operation") as span:
     result = do_work()
 ```
 
+You can also give the attributes when you open the span. A list or a dict is saved as JSON text:
+
+```python
+with trace_context("checkout", tags=["vip", "eu"], cart={"items": 3}) as span:
+    ...  # tags is saved as ["vip", "eu"], cart as {"items": 3}
+```
+
+Before 1.115.0 a list was saved as Python text (`['vip', 'eu']`) and a dict was not saved. Traces from
+before keep the old text. When you are connected, these attributes go to the platform too, also with
+`FASTAIAGENT_TRACE_PAYLOADS=0`: that setting holds back the SDK's own content attributes, not names you
+choose. Do not put private data in them.
+
+`span.set_attribute()` is OpenTelemetry's own: it keeps a list as a list and does not take a dict.
+
 ### Nested Spans
 
 Spans nest automatically — inner spans become children of the outer span:
@@ -91,13 +105,19 @@ All traces are stored automatically in a local SQLite database at `.fastaiagent/
       fastaiagent traces purge --older-than-days 30 --attachments
 
       # Wipe the whole trace store (interactive prompt).
-      fastaiagent traces purge
+      fastaiagent traces purge --attachments
       ```
 
-    * Set `FASTAIAGENT_TRACE_PAYLOADS=0` (see [Payload
-      Gating](#payload-gating-fastaiagent_trace_payloads)) to record
-      only span structure — names, timing, model, tokens, cost — and
-      leave prompt text and outputs out of the DB entirely.
+      Without `--attachments`, images and files stay; see
+      [`traces purge`](../cli/index.md#traces-purge). Before 1.115.0 the
+      deleted text could still be read in the file: run the command once more
+      after upgrading, before you share it.
+
+    * `FASTAIAGENT_TRACE_PAYLOADS=0` does not change this file. It stops
+      prompts and outputs from being *sent* anywhere (see [Payload
+      Gating](#payload-gating-fastaiagent_trace_payloads)); `local.db`
+      still has them. To record nothing, set
+      `FASTAIAGENT_TRACE_ENABLED=0`.
 
 ### Querying Traces
 
@@ -126,7 +146,7 @@ for span in trace.spans:
     print(f"  {span.name}  {span.start_time} → {span.end_time}")
     print(f"    Attributes: {span.attributes}")
 
-# Search traces by name or attributes
+# Find text in the step names or attributes (the 100 most recent traces with it)
 results = store.search("support-bot")
 
 # Export as JSON
@@ -138,6 +158,15 @@ json_str = store.export("abc123def456...", format="json")
 `agent_name` matches an agent anywhere in the trace — the root, or a child span
 inside a swarm, chain or supervisor. Until 1.81.0 every argument was ignored and
 the call returned the newest 100 traces of all time.
+
+`search()` finds your text as one piece, also inside a longer word, in any
+language; it ignores case for the letters A to Z only. Since 1.115.0 it finds
+letters outside English, and `_` and `%` match only themselves: `TX_7781` used to
+find `TX-7781` too. The Local UI's search box
+[works by whole words](../ui/trace-filters.md#full-text-search).
+
+`search()` has no filters, such as `last_hours`: it ignores one, and since 1.115.0
+warns about it, as `list_traces()` does for a filter it does not know.
 
 ### Tailing spans as they land
 
@@ -203,11 +232,11 @@ Returned by `list_traces()` and `search()`:
 | Field | Type | Description |
 |-------|------|-------------|
 | `trace_id` | `str` | Unique trace identifier |
-| `name` | `str` | Root span name. Falls back to the lexicographically smallest span name only when the trace has no root span. |
+| `name` | `str` | Root span name. When the root is not stored, the name of the first span whose parent is not stored (1.115.0). |
 | `start_time` | `str` | ISO timestamp |
-| `status` | `str` | The root span's status: OK, ERROR, UNSET. Falls back to the lowest span status only when the trace has no root span. |
+| `status` | `str` | The root span's status: OK, ERROR, UNSET. When the root is not stored, ERROR if any span whose parent is not stored failed (1.115.0). The root is missing after a kill, while a run is going, and inside your app's own OpenTelemetry span: see [When the first step is not saved](../ui/index.md#when-the-first-step-is-not-saved). |
 | `span_count` | `int` | Number of spans |
-| `duration_ms` | `int` | Total duration |
+| `duration_ms` | `int` | From the start of the first step to the end of the last one, in milliseconds, as the Local UI shows it. It was always 0 before 1.115.0. For a run that was killed or is still going, it covers the steps saved so far. |
 
 !!! note "`status` became the root span's in 1.89.0"
     It was `MIN(status)` over every span. A run that completed after a `warn`
@@ -231,9 +260,9 @@ Returned by `get_trace()`:
 | `trace_id` | `str` | Unique trace identifier |
 | `name` | `str` | Root span name |
 | `start_time` | `str` | ISO timestamp |
-| `end_time` | `str` | ISO timestamp |
+| `end_time` | `str` | ISO timestamp: when the last step finished. Before 1.115.0 it was the end of the step that started last. |
 | `status` | `str` | OK, ERROR, UNSET |
-| `metadata` | `dict` | Trace-level metadata |
+| `metadata` | `dict` | Always empty for a trace from `local.db`. What you record is on the spans: read `span.attributes`. |
 | `spans` | `list[SpanData]` | All spans in the trace |
 
 ### SpanData
@@ -385,24 +414,25 @@ with trace_context("deep_research.session") as span:
     # ...
 ```
 
-Filter via SQL:
+Filter via SQL. An attribute name has dots in it, so it needs double quotes in the path:
 
 ```sql
-SELECT trace_id, json_extract(attributes, '$.fastaiagent.research.topic')
+SELECT trace_id, json_extract(attributes, '$."fastaiagent.research.topic"')
 FROM spans
-WHERE json_extract(attributes, '$.fastaiagent.template.kind') = 'deep-research';
+WHERE json_extract(attributes, '$."fastaiagent.template.kind"') = 'deep-research';
 ```
 
 Convention: the kind matches the template's directory under `examples/`. Any new template (`customer-support`, `meeting-notes`, …) can adopt the same marker for free.
 
 ### Agent Reconstruction Attributes (used by Replay)
 
-Every `agent.run()` root span carries enough metadata for [Agent Replay](../replay/index.md) to reconstruct the agent from a stored trace and rerun it. These are always captured (structural, not payload):
+Every `agent.run()` root span carries enough metadata for [Agent Replay](../replay/index.md) to reconstruct the agent from a stored trace and rerun it, and since 1.115.0 so does every `agent.stream()` / `astream()` root (before, a streamed root held only the input, and its replay rebuilt a default agent). These are always captured (structural, not payload):
 
 | Attribute | Description |
 |-----------|-------------|
 | `agent.name` | Agent name |
-| `agent.input` | Input passed to `agent.run()` |
+| `agent.input` | Input passed to `agent.run()` (a text summary when it is multimodal) |
+| `agent.input.parts` | A multimodal input's layout: every part in order, text verbatim, and each image, PDF or file by type, size, sha256 and origin (path, URL, provider `file_id`, attachment id), not its bytes. Absent for a plain string. Payload: stripped from exports with payloads off. New in 1.115.0 |
 | `agent.output` | Final output |
 | `agent.tokens_used` | Tokens across every LLM call of the run (each tool-loop turn and every re-ask), not just the last response. Whole-run since 1.68.0. |
 | `agent.latency_ms` | Wall-clock duration |
@@ -562,6 +592,10 @@ fastaiagent traces export <trace_id>
 fastaiagent traces export abc123def456 --format json
 ```
 
+`traces export` prints the steps as they were recorded. `fastaiagent export-trace` writes a
+file that is easier to read, with each step's input, output, tokens and cost
+([what differs](../ui/export-trace.md#export-trace-or-traces-export)).
+
 ## Disabling Tracing
 
 ```bash
@@ -571,7 +605,9 @@ export FASTAIAGENT_TRACE_ENABLED=false   # 0 / no / off all work too
 This is the **master switch**: the SDK hands out OpenTelemetry's no-op tracer,
 so no span is built, nothing is written to `local.db`, no attachment bytes are
 stored, and there is nothing to export. The Local UI and Replay go with it —
-there is no trace to read. `result.trace_id` is `None` rather than raising.
+there is no trace to read. `result.trace_id` is `None` rather than raising. Before
+1.115.0 `agent.stream()`, a simulation and a runner tool job gave 32 zeros instead,
+which looked like an id but belonged to no trace.
 
 !!! warning "This started working in 1.67.0"
     The variable was parsed and documented from the beginning but read by
@@ -656,11 +692,22 @@ kept in local SQLite. See
 
 ```python
 trace_store = TraceStore()
-traces = trace_store.list_traces(last_hours=None, limit=100)  # all time
+traces = trace_store.list_traces(last_hours=None, limit=100, exclude_sources=True)  # all time
 for t_summary in traces:
     trace_data = trace_store.get_trace(t_summary.trace_id)
     trace_data.publish()  # sends to platform
 ```
+
+`exclude_sources=True` leaves out replays, Playground calls and eval runs. Without it the loop
+publishes those too: `publish()` sends whatever trace you call it on.
+
+`publish()` sends what the automatic export would: with `FASTAIAGENT_TRACE_PAYLOADS=0` prompts and
+outputs are held back, and an installed redaction policy is applied.
+
+!!! warning "Before 1.115.0 `publish()` ignored both settings"
+    It sent the full stored trace, prompts and outputs included. If you published traces with
+    payloads off or a redaction policy installed, check what is on your control plane: upgrading
+    does not remove it.
 
 If the platform is unreachable, traces are safe in local SQLite. No operation fails because the platform is down.
 
@@ -680,6 +727,21 @@ agent.run(
 )
 ```
 
+`arun()`, `stream()` and `astream()` take it too. On a `Supervisor` the labels are on
+its lead agent's step (`agent.<name>`), or on the chosen worker's with
+`routing="decisions"`. On a `Swarm`, which takes them in `arun()` and `astream()`, they
+are on the step of each agent that ran.
+
+`FASTAIAGENT_TRACE_PAYLOADS=0` does not hold the labels back, so don't put a prompt, a
+secret or personal data in one. A redaction policy masks a label only if you add its key,
+such as `fastaiagent.meta.customer`, to the policy's `apply_to_keys`.
+
+!!! warning "Before 1.115.0 a streamed run lost its labels"
+    `stream()` and `astream()` accepted `metadata` with no error and did not save it.
+    Runs recorded before the upgrade stay without their labels. If you are connected to
+    a control plane, the labels of streamed runs are now sent there, as those of `run()`
+    always were.
+
 ## Guardrail CHECKS
 
 Each guardrail that runs on a turn emits a child `guardrail.*` span (on **pass and
@@ -698,9 +760,17 @@ fastaiagent traces prune --older-than-days 7
 
 A span that never reached a plane is kept, since `local.db` holds its only copy:
 local-only runs, traces recorded while not connected, spans dropped from the
-re-send queue, and everything recorded before 1.97.0. Before 1.97.0 prune also
-deleted those, so in a project that never connected it deleted every trace. To
-delete them anyway, use `fastaiagent traces purge`, which deletes by scope.
+re-send queue, traces imported from a version before 0.8 (since 1.115.0), and
+everything recorded before 1.97.0. Before 1.97.0 prune also deleted those, so in
+a project that never connected it deleted every trace. To delete them anyway, use
+`fastaiagent traces purge`, which deletes by scope: with `--older-than-days N`,
+every trace that old, sent or not.
+
+Since 1.115.0 prune also deletes the attachments of the traces it removed
+(thumbnails, and the originals kept with `FASTAIAGENT_TRACE_FULL_IMAGES=1`),
+except those written in the last hour, which may belong to a run still in
+progress. `purge` deletes attachments only with `--attachments`; see
+[`traces purge`](../cli/index.md#traces-purge).
 
 ## Internals
 

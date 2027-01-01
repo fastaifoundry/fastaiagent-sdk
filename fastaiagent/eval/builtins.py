@@ -144,9 +144,10 @@ class CostUnder(Scorer):
         if not cost_known:
             return ScorerResult.error(
                 f"Cost: unknown (max: ${self.max_usd:.4f}) — no rate for this "
-                "model, so the run could not be priced. An unpriced run is "
-                "not a free one; set a rate via set_rate_overrides() or the "
-                "models.json 'pricing' block to gate on it."
+                "model, or no token counts from its server, so the run could not "
+                "be priced. An unpriced run is not a free one; set a missing rate "
+                "via set_rate_overrides() or the models.json 'pricing' block to "
+                "gate on it."
             )
         if cost is None:
             return ScorerResult.not_applicable("No cost supplied")

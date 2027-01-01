@@ -135,9 +135,10 @@ uploads it (1.95.0).
 ## Capturing other frameworks
 
 `enable_otel_capture()` does two things at once: it attaches the storage
-processor to whatever global tracer provider is active (so import order stops
-mattering), and it normalizes foreign conventions — OpenInference, OpenLLMetry
-— onto the canonical `gen_ai.*` / `runner.type` keys at write time. The result
+processor to whatever global tracer provider is active (a library that brings
+its own [has to come first](third-party-otel.md#call-order)), and it normalizes
+foreign conventions — OpenInference, OpenLLMetry — onto the canonical
+`gen_ai.*` / `runner.type` keys at write time. The result
 is that a LangChain or LlamaIndex run lands in the same store, in the same
 shape, as a native one. See [third-party OTel capture](third-party-otel.md).
 

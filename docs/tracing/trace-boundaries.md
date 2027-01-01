@@ -113,6 +113,7 @@ The rules:
 - **A span is written when it ends, synchronously.** The storage processor's `on_end` runs one `INSERT OR REPLACE` keyed by `span_id`. Nothing is batched, so a child span is on disk while its parent is still open, and re-writing a span is idempotent.
 - **A tool that raises is a result, not a crash.** The error goes back to the model as the tool's result; the tool span carries `tool.status=error` and `tool.error`; the run finishes.
 - **A model call that raises ends the run.** The root is written with status `ERROR` and an `exception` event carrying the message, and every span that ended before it is already on disk. Since 1.89.0 the same holds for a streamed call: its `llm.*` span ends ERROR too, where it used to end UNSET.
+- **A killed process leaves every span that had ended, and no root.** The root ends last, so it is the one that is missing. The Local UI shows the spans that are there and says **Start not saved** (1.115.0); see [When the first step is not saved](../ui/index.md#when-the-first-step-is-not-saved). With a plane, the next connected program of the same project sends the ones that were still waiting.
 - **The store can never fail the run.** OTel runs `on_end` inside whatever ended the span, so an exception there would surface in your agent. The SDK catches it, drops that span, and logs one warning per error type.
 - **A healthy span reads `UNSET`.** OpenTelemetry leaves a status unset unless something sets it; the Local UI shows those as OK.
 
@@ -198,7 +199,7 @@ Shipping spans to a server is where traces usually get lost: a batch in memory, 
 
 The rules:
 
-- **Rows land unsent.** Every span is written to `local.db` with `synced = 0` before anything else happens.
+- **Rows land unsent.** While you are connected with trace export on, every span is written to `local.db` with `synced = 0` before anything else happens. A span recorded offline gets `synced = 2` (kept) and is never sent.
 - **The exporter ignores the batch it is handed.** `PlatformSpanExporter.export()` calls `fetch_unsynced`, runs each span through the egress filter, POSTs to `/public/v1/traces/ingest` with bounded retry, and calls `mark_synced` only after a 2xx. It always returns success to OTel, because the table owns retry, not the processor.
 - **An outage loses nothing and blocks nothing.** `connect()` to an unreachable plane warns and keeps the connection; runs proceed; rows wait for the next drain. Re-sends are safe because the plane dedups by `span_id`.
 - **The re-send queue is bounded.** Past about 10,000 un-acknowledged spans or 7 days, the oldest are abandoned from re-send only. They stay in `local.db`, and `fastaiagent traces prune` keeps them too: it deletes only spans the plane confirmed (since 1.97.0; before, it deleted these). `fastaiagent traces purge` deletes by scope.
@@ -229,7 +230,7 @@ Not every span in your process is a FastAIAgent span. A LangChain or LlamaIndex 
 
 The rules:
 
-- **`enable_otel_capture()` joins the active provider.** If someone else set a real `TracerProvider`, the SDK attaches its storage processor to it; if nothing is set, it claims the global one. Import order stops mattering.
+- **`enable_otel_capture()` joins the active provider.** If someone else set a real `TracerProvider`, the SDK attaches its storage processor to it; if nothing is set, it claims the global one. A library that brings its own provider has to [come first](third-party-otel.md#call-order).
 - **Normalisation happens at write time, and only fills gaps.** `openinference.span.kind` becomes `fastaiagent.runner.type`, `llm.model_name` becomes `gen_ai.request.model`, `input.value` and `output.value` become the request messages and response content, token counts map to `gen_ai.usage.*`, and the instrumentation scope names the framework. Original keys are kept. A native span, which already has the canonical keys, is not changed.
 - **The master switch wins.** With tracing disabled, `enable_otel_capture()` logs and does nothing, because OTel has no way to detach a processor afterwards.
 

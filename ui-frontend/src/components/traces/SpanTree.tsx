@@ -12,6 +12,8 @@ import type { SpanRow, SpanTreeNode } from "@/lib/types";
 
 interface Props {
   tree: SpanTreeNode;
+  /** The steps after `tree` whose parent is not stored (1.115.0), in start order. */
+  others?: SpanTreeNode[];
   selectedSpanId: string | null;
   onSelect: (span: SpanRow) => void;
 }
@@ -23,23 +25,24 @@ interface Layout {
   endMs: number;
 }
 
-function flatten(
-  tree: SpanTreeNode,
-  depth = 0,
-  acc: Layout[] = [],
-  origin: number | null = null
-): { layout: Layout[]; origin: number; totalMs: number } {
+function flatten(tree: SpanTreeNode, depth = 0, acc: Layout[] = []): Layout[] {
   const startMs = new Date(tree.span.start_time).getTime();
   const endMs = new Date(tree.span.end_time).getTime();
   const safeStart = Number.isFinite(startMs) ? startMs : 0;
   const safeEnd = Number.isFinite(endMs) ? endMs : safeStart;
-  const rootOrigin = origin ?? safeStart;
   acc.push({ node: tree, depth, startMs: safeStart, endMs: safeEnd });
   for (const child of tree.children) {
-    flatten(child, depth + 1, acc, rootOrigin);
+    flatten(child, depth + 1, acc);
   }
-  const totalMs = Math.max(...acc.map((l) => l.endMs)) - rootOrigin;
-  return { layout: acc, origin: rootOrigin, totalMs: Math.max(totalMs, 1) };
+  return acc;
+}
+
+/** Every tree one below the other, on one timeline that starts with the first. */
+function layOut(trees: SpanTreeNode[]) {
+  const layout = trees.flatMap((tree) => flatten(tree));
+  const origin = layout[0].startMs;
+  const totalMs = Math.max(...layout.map((l) => l.endMs)) - origin;
+  return { layout, origin, totalMs: Math.max(totalMs, 1) };
 }
 
 function iconFor(name: string) {
@@ -62,8 +65,11 @@ function barColor(name: string): string {
   return "bg-muted-foreground/40";
 }
 
-export function SpanTree({ tree, selectedSpanId, onSelect }: Props) {
-  const { layout, origin, totalMs } = useMemo(() => flatten(tree), [tree]);
+export function SpanTree({ tree, others, selectedSpanId, onSelect }: Props) {
+  const { layout, origin, totalMs } = useMemo(
+    () => layOut([tree, ...(others ?? [])]),
+    [tree, others]
+  );
 
   return (
     <div className="rounded-md border bg-card">

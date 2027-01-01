@@ -336,6 +336,120 @@ class TestLoadRunners:
         assert [r.name for r in runners] == ["support-bot"]
 
 
+class TestProjectNameFlag:
+    """``--project-name`` is optional and only a label."""
+
+    @staticmethod
+    def _seed(db_path: Path) -> None:
+        """Two projects and an unnamed learned memory in one database."""
+        from fastaiagent._internal.storage import SQLiteHelper
+        from fastaiagent.ui.db import init_local_db
+
+        init_local_db(db_path).close()
+        with SQLiteHelper(db_path) as db:
+            for n, project in enumerate(("refund-bot", "weather-bot", "")):
+                db.execute(
+                    "INSERT INTO spans (span_id, trace_id, name, start_time, end_time, "
+                    "status, attributes, events, project_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        f"s{n}",
+                        f"t{n}",
+                        f"agent.a{n}",
+                        "2026-12-29T10:00:00+00:00",
+                        "2026-12-29T10:00:01+00:00",
+                        "OK",
+                        "{}",
+                        "[]",
+                        project,
+                    ),
+                )
+            db.execute(
+                "INSERT INTO learned_memory (scope, scope_id, fact, created_at, project_id) "
+                "VALUES ('user', 'u1', 'prefers email', 1.0, '')"
+            )
+
+    def _start(self, monkeypatch, tmp_path: Path, argv: list[str]):
+        """Run the real command up to the point where it would serve the app."""
+        # The command imports a legacy ``.fastaiagent/traces.db`` from the current
+        # folder, so a developer's own store must not be the one it finds.
+        monkeypatch.chdir(tmp_path)
+        started: dict[str, object] = {}
+        monkeypatch.setattr(
+            "uvicorn.run", lambda app, host, port, log_level: started.setdefault("app", app)
+        )
+        result = runner.invoke(
+            ui_app,
+            [
+                *argv,
+                "--no-open",
+                "--db",
+                str(tmp_path / "local.db"),
+                "--auth-file",
+                str(tmp_path / "auth.json"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        from fastapi.testclient import TestClient
+
+        return TestClient(started["app"], base_url="http://127.0.0.1")
+
+    @pytest.mark.parametrize("prefix", [[], ["start"]])
+    def test_the_name_is_shown_when_given(self, monkeypatch, tmp_path: Path, prefix):
+        client = self._start(
+            monkeypatch, tmp_path, [*prefix, "--no-auth", "--project-name", "refund-bot"]
+        )
+        assert client.get("/api/auth/status").json()["project_id"] == "refund-bot"
+
+    @pytest.mark.parametrize("prefix", [[], ["start"]])
+    @pytest.mark.parametrize("extra", [[], ["--project-name", "  "]])
+    def test_nothing_is_shown_without_it(self, monkeypatch, tmp_path: Path, prefix, extra):
+        client = self._start(monkeypatch, tmp_path, [*prefix, "--no-auth", *extra])
+        assert client.get("/api/auth/status").json() == {
+            "authenticated": True,
+            "username": "anonymous",
+            "no_auth": True,
+            "project_id": "",
+        }
+
+    def test_the_name_hides_no_data(self, monkeypatch, tmp_path: Path):
+        self._seed(tmp_path / "local.db")
+        plain = self._start(monkeypatch, tmp_path, ["--no-auth"])
+        named = self._start(
+            monkeypatch, tmp_path, ["--no-auth", "--project-name", "refund-bot"]
+        )
+        assert plain.get("/api/traces").json()["total"] == 3
+        assert len(plain.get("/api/learned_memory/scopes").json()["scopes"]) == 1
+        for path in ("/api/traces", "/api/agents", "/api/learned_memory/scopes"):
+            assert named.get(path).json() == plain.get(path).json(), path
+
+    def test_the_name_needs_a_login(self, monkeypatch, tmp_path: Path):
+        from fastaiagent.ui.auth import create_auth_file
+
+        create_auth_file("alice", "a-long-password", path=tmp_path / "auth.json")
+        client = self._start(monkeypatch, tmp_path, ["--project-name", "refund-bot"])
+        assert client.get("/api/auth/status").json()["project_id"] == ""
+        login = client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "a-long-password"},
+        )
+        assert login.status_code == 200, login.text
+        assert client.get("/api/auth/status").json()["project_id"] == "refund-bot"
+
+    def test_a_scoped_server_still_shows_its_scope(self, tmp_path: Path):
+        from fastapi.testclient import TestClient
+
+        from fastaiagent.ui.server import build_app
+
+        app = build_app(
+            db_path=str(tmp_path / "local.db"),
+            no_auth=True,
+            project_id="refund-bot",
+            project_name="My label",
+        )
+        client = TestClient(app, base_url="http://127.0.0.1")
+        assert client.get("/api/auth/status").json()["project_id"] == "refund-bot"
+
+
 class TestAgentFlagWiring:
     """The flag must reach build_app from both entry points."""
 

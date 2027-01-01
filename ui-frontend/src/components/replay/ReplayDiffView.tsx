@@ -149,9 +149,10 @@ function resultPreview(value: unknown): string {
 }
 
 /**
- * Tool calls whose status or result changed (1.89.0). Kept apart from the
- * step diff: a recorded rerun with a blocked tool still reports the model's
- * answers as identical, and this is where the blocked call shows.
+ * Tool calls whose arguments, status or result changed (1.89.0; arguments
+ * since 1.115.0). Kept apart from the step diff: a recorded rerun with a
+ * blocked tool still reports the model's answers as identical, and this is
+ * where the blocked call shows.
  */
 function ToolDiffList({ diffs }: { diffs: ToolDiff[] }) {
   return (
@@ -178,8 +179,18 @@ function ToolDiffList({ diffs }: { diffs: ToolDiff[] }) {
               )}
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <ToolDiffSide label="Original" status={d.original_status} result={d.original_result} />
-              <ToolDiffSide label="Rerun" status={d.new_status} result={d.new_result} />
+              <ToolDiffSide
+                label="Original"
+                status={d.original_status}
+                args={d.original_arguments}
+                result={d.original_result}
+              />
+              <ToolDiffSide
+                label="Rerun"
+                status={d.new_status}
+                args={d.new_arguments}
+                result={d.new_result}
+              />
             </div>
           </div>
         ))}
@@ -191,10 +202,12 @@ function ToolDiffList({ diffs }: { diffs: ToolDiff[] }) {
 function ToolDiffSide({
   label,
   status,
+  args,
   result,
 }: {
   label: string;
   status: string | null;
+  args?: unknown;
   result: unknown;
 }) {
   return (
@@ -202,6 +215,11 @@ function ToolDiffSide({
       <span className="block text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
         {label} · <span className="normal-case tracking-normal">{status ?? "no status"}</span>
       </span>
+      {args !== undefined && args !== null && (
+        <pre className="max-h-24 overflow-auto rounded-md border bg-muted/10 p-2 font-mono text-[11px] whitespace-pre-wrap">
+          {`args: ${resultPreview(args)}`}
+        </pre>
+      )}
       <pre className="max-h-40 overflow-auto rounded-md border bg-muted/20 p-2 font-mono text-[11px] whitespace-pre-wrap">
         {resultPreview(result) || "—"}
       </pre>

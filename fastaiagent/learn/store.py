@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 
 from fastaiagent._internal.config import get_config
+from fastaiagent._internal.serialization import whole_text
 from fastaiagent._internal.storage import SQLiteHelper
 from fastaiagent.ui.db import init_local_db
 
@@ -53,6 +54,9 @@ class Fact:
     # "" for one written directly. Tells learned facts apart even when tracing
     # is off and they carry no ``source_trace_id``.
     source: str = ""
+
+    def __post_init__(self) -> None:
+        self.fact = whole_text(self.fact)  # no store can hold half an emoji
 
     def to_dict(self) -> dict:
         return asdict(self)

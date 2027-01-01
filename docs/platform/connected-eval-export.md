@@ -168,9 +168,18 @@ POST /public/v1/governance/enroll
 | 2xx | ingested | mark runs synced |
 | 403 | key lacks **`eval:execute`**, or domain lacks **`connected_state_plane`** | terminal — warn once, leave buffered to age out |
 | 404 | plane predates wire v1.6 | terminal — warn once |
-| 5xx / transport | transient | retry ×3 with 0.5s, 1.0s backoff, then leave buffered |
+| 400 / 413 / 422 | one run in the batch is not acceptable | send the runs one by one (below) |
+| 5xx | the plane is down, or one run cannot be stored | retry ×3 with 0.5s, 1.0s backoff, then send an empty batch: if that fails too, leave buffered; if not, send the runs one by one |
+| transport | the plane cannot be reached | retry ×3 with 0.5s, 1.0s backoff, then leave buffered |
 
 `eval:execute` is **not** a default scope; mint keys with it explicitly.
+
+**One bad run does not hold back the rest (since 1.115.0).** The plane cannot store a run
+name over 255 characters, for example. Such a run used to stop every later run from
+arriving for up to 30 days, without a warning. Now the others go through, and the one that
+failed stays queued and is named: `The plane could not store 1 eval run(s): 'nightly-…'
+(4f2a…) (HTTP 500).` Shorten the name and run the eval again. A zero byte or half an emoji
+in a scorer's reason is sent as `�`; `local.db` keeps the original.
 
 ## Delivery model
 

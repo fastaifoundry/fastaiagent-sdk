@@ -54,11 +54,13 @@ def migrate_to_local_db(
     from the legacy file each time. An imported source is recorded in
     ``legacy_imports`` and skipped afterwards; ``force=True`` imports it again.
 
-    **Imported spans and checkpoints are stored as already sent** (``synced=1``),
-    the rule the v11/v13 schema upgrades follow: connecting must not push a user's
-    history to the plane. Before 1.79.0 they took the column default and the next
-    connected run pushed them. Publish history deliberately with
-    :meth:`fastaiagent.trace.storage.TraceData.publish`.
+    **Imported spans and checkpoints are never queued for the plane**: connecting
+    must not push a user's history. Before 1.79.0 they took the column default and
+    the next connected run pushed them. Publish history deliberately with
+    :meth:`fastaiagent.trace.storage.TraceData.publish`. A span is stored as kept
+    (``synced=2``), because the plane never confirmed it: until 1.115.0 it was
+    stored as confirmed (``synced=1``), and ``traces prune`` deleted it. A
+    checkpoint has no such state and takes ``synced=1``.
     """
     target = Path(target_db) if target_db else Path(get_config().local_db_path)
     report = MigrationReport()
@@ -102,7 +104,7 @@ def migrate_to_local_db(
                     "attributes",
                     "events",
                 ),
-                already_sent=True,
+                synced=2,
             )
             _record_import(local_db, trace_path, "traces", report.spans_migrated)
         if checkpoint_path is not None:
@@ -124,7 +126,7 @@ def migrate_to_local_db(
                     "iteration_counters",
                     "created_at",
                 ),
-                already_sent=True,
+                synced=1,
             )
             _record_import(local_db, checkpoint_path, "checkpoints", report.checkpoints_migrated)
         if prompt_dir is not None:
@@ -178,17 +180,17 @@ def _copy_rows(
     *,
     table: str,
     columns: tuple[str, ...],
-    already_sent: bool = False,
+    synced: int,
 ) -> int:
     """Copy ``columns`` of ``table``; rows already in the target are left alone.
 
-    ``already_sent`` stores the copies with ``synced=1`` so the platform
-    exporters never treat imported history as un-pushed.
+    ``synced`` is the mark the copies get. Never ``0``: the platform exporters
+    would treat imported history as un-pushed.
     """
     cols = ", ".join(columns)
     # The legacy table has no ``synced`` column: it is added on the insert side only.
-    insert_cols = cols + (", synced" if already_sent else "")
-    placeholders = ", ".join("?" * len(columns)) + (", 1" if already_sent else "")
+    insert_cols = f"{cols}, synced"
+    placeholders = ", ".join("?" * (len(columns) + 1))
     with SQLiteHelper(source_db_path) as src:
         existing = src.fetchone(
             "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
@@ -201,7 +203,7 @@ def _copy_rows(
         return 0
     target.executemany(
         f"INSERT OR IGNORE INTO {table} ({insert_cols}) VALUES ({placeholders})",
-        [tuple(row[c] for c in columns) for row in rows],
+        [(*(row[c] for c in columns), synced) for row in rows],
     )
     return len(rows)
 

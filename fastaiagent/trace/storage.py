@@ -12,7 +12,8 @@ from typing import Any, NamedTuple
 from pydantic import BaseModel, Field
 
 from fastaiagent._internal.config import get_config
-from fastaiagent._internal.storage import SQLiteHelper
+from fastaiagent._internal.storage import SQLiteHelper, saved_text_patterns
+from fastaiagent.trace import top_steps as _tops
 
 logger = logging.getLogger(__name__)
 
@@ -101,10 +102,16 @@ class TraceData(BaseModel):
     spans: list[SpanData] = Field(default_factory=list)
 
     def publish(self) -> None:
-        """Publish this trace to the platform (for manual backfill)."""
+        """Publish this trace to the platform (for manual backfill).
+
+        Sends what the automatic export would send: ``FASTAIAGENT_TRACE_PAYLOADS=0``
+        and an installed redaction policy apply. Before 1.115.0 they did not, and the
+        full stored trace was sent.
+        """
         from fastaiagent._internal.errors import PlatformNotConnectedError
         from fastaiagent._platform.api import get_platform_api
         from fastaiagent.client import _connection
+        from fastaiagent.trace.platform_export import to_wire
 
         if not _connection.is_connected:
             raise PlatformNotConnectedError("Not connected to platform. Call fa.connect() first.")
@@ -113,9 +120,28 @@ class TraceData(BaseModel):
             "/public/v1/traces/ingest",
             {
                 "project": _connection.project,
-                "spans": [s.model_dump() for s in self.spans],
+                "spans": [to_wire(s) for s in self.spans],
             },
         )
+
+
+def latest_end(spans: list[SpanData]) -> str:
+    """When a trace ended: the end of whichever step finished last (1.115.0). It was the
+    end of the step that *started* last, which is early when your own span works on
+    after the agent."""
+    return max((s.end_time for s in spans if s.end_time), default="")
+
+
+def duration_ms(start: Any, end: Any) -> int | None:
+    """Milliseconds between two saved ISO times, or ``None`` when one is missing."""
+    if not start or not end:
+        return None
+    try:
+        a = datetime.fromisoformat(str(start))
+        b = datetime.fromisoformat(str(end))
+    except (TypeError, ValueError):
+        return None
+    return int((b - a).total_seconds() * 1000)
 
 
 def _parents_first(spans: list[SpanData]) -> list[SpanData]:
@@ -188,6 +214,24 @@ CREATE TABLE IF NOT EXISTS trace_export_pause (
 """
 
 
+def _reason_only_in_status(span: Any, attrs: dict[str, Any]) -> str | None:
+    """Why ``span`` failed, when nothing else on it says so (1.115.0).
+
+    A span can carry the reason as a recorded exception, as a status text, or both. The
+    status text was not stored, so a step of a tracer that writes only that, as
+    OpenInference's does for the OpenAI Agents SDK, failed without a reason. A guardrail's
+    reason is in ``guardrail_events``. Keys are masked, as in an exception's message.
+    """
+    text = getattr(getattr(span, "status", None), "description", None)
+    if not text or "fastaiagent.guardrail.name" in attrs:
+        return None
+    if any(e.name == "exception" for e in getattr(span, "events", None) or ()):
+        return None
+    from fastaiagent._internal.scrub import known_credential_values, scrub_secrets
+
+    return scrub_secrets(str(text), known_credential_values())
+
+
 class LocalStorageProcessor:
     """OTel SpanProcessor that writes spans to local SQLite."""
 
@@ -201,6 +245,10 @@ class LocalStorageProcessor:
         # ``trace_db`` are written there. span_id -> path, set at start.
         self._span_sinks: dict[int, str] = {}
         self._sink_dbs: dict[str, SQLiteHelper] = {}
+        # Spans started in a Local UI limited to one project, and that project
+        # (1.115.0). Kept from the start: a stream the reader left ends later,
+        # outside the request.
+        self._span_projects: dict[int, str] = {}
 
     def _on_ending(self, span: Any) -> None:
         """Called when a span is ending (before on_end)."""
@@ -237,6 +285,11 @@ class LocalStorageProcessor:
                 self._span_sinks[span.get_span_context().span_id] = prov.trace_db
             except Exception:  # pragma: no cover — a sink is best-effort routing
                 logger.debug("Could not record the span's trace sink", exc_info=True)
+        from fastaiagent._internal.project import ui_project
+
+        project_id = ui_project()
+        if project_id is not None:
+            self._span_projects[span.get_span_context().span_id] = project_id
 
     def _sink_db(self, path: str) -> SQLiteHelper:
         """The store a scoped span is written to (the default one when equal)."""
@@ -333,8 +386,15 @@ class LocalStorageProcessor:
             )
 
         # Apply capture-mode redaction (no-op when no policy is installed).
-        from fastaiagent.trace.redaction import _capture_redact
+        from fastaiagent.trace.redaction import (
+            STATUS_TEXT_ATTR,
+            _capture_redact,
+            _capture_redact_events,
+        )
 
+        reason = _reason_only_in_status(span, attrs)
+        if reason:
+            attrs.setdefault(STATUS_TEXT_ATTR, reason)
         attrs = _capture_redact(attrs)
 
         events = []
@@ -359,7 +419,7 @@ class LocalStorageProcessor:
             # drain ever reads it.
             from fastaiagent._internal.scrub import scrub_event_dicts
 
-            events = scrub_event_dicts(events)
+            events = _capture_redact_events(scrub_event_dicts(events))
 
         start_ns = span.start_time or 0
         end_ns = span.end_time or 0
@@ -374,8 +434,19 @@ class LocalStorageProcessor:
                 else str(span.status.status_code)
             )
 
-        from fastaiagent._internal.project import safe_get_project_id
+        from fastaiagent._internal.project import note_saved, safe_get_project_id
 
+        # Queued for the plane (``synced=0``) only while trace export is
+        # on. A local-only span (a replay, a Playground call, 1.89.0) or
+        # one recorded offline (1.95.0) is written as kept, so no
+        # exporter, this SDK's or an older one sharing the store, ever
+        # sends it, and ``traces prune`` never deletes it.
+        queued = _exporting_to_plane() and not attrs.get(_LOCAL_ONLY_ATTR)
+        project_id = self._span_projects.pop(ctx.span_id, None)
+        if project_id is None:
+            project_id = safe_get_project_id()
+        elif queued:
+            note_saved("spans", span_id)
         sink = self._span_sinks.pop(ctx.span_id, None)
         db = self._sink_db(sink) if sink else self._get_db()
         db.execute(
@@ -394,15 +465,8 @@ class LocalStorageProcessor:
                 status,
                 json.dumps(attrs, default=str),
                 json.dumps(events, default=str),
-                safe_get_project_id(),
-                # Queued for the plane (``synced=0``) only while trace export is
-                # on. A local-only span (a replay, a Playground call, 1.89.0) or
-                # one recorded offline (1.95.0) is written as kept, so no
-                # exporter, this SDK's or an older one sharing the store, ever
-                # sends it, and ``traces prune`` never deletes it.
-                SYNC_QUEUED
-                if _exporting_to_plane() and not attrs.get(_LOCAL_ONLY_ATTR)
-                else SYNC_KEPT,
+                project_id,
+                SYNC_QUEUED if queued else SYNC_KEPT,
             ),
         )
 
@@ -417,6 +481,7 @@ class LocalStorageProcessor:
                 logger.debug("Could not close a trace sink", exc_info=True)
         self._sink_dbs.clear()
         self._span_sinks.clear()
+        self._span_projects.clear()
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         return True
@@ -555,14 +620,16 @@ class TraceStore:
             trace_id=trace_id,
             name=root.name,
             start_time=root.start_time,
-            end_time=spans[-1].end_time if spans else "",
-            status=root.status,
+            end_time=latest_end(spans),
+            status=_tops.run_status(spans),
             spans=spans,
         )
 
     #: How a trace gets its label.
     #:
-    #: The root span names the run; ``MIN(name)`` is only the fallback. Until
+    #: The root span names the run; without one, its first top step does
+    #: (1.115.0, :mod:`fastaiagent.trace.top_steps`). ``MIN(name)`` was the
+    #: fallback until then. Until
     #: 1.68.0 the fallback *was* the rule, so the label was the lexicographic
     #: minimum of every span in the trace — measured: a trace whose spans are
     #: ``['swarm.pair', 'agent.alpha']`` listed as ``agent.alpha``. Since
@@ -575,20 +642,14 @@ class TraceStore:
     #: and its parent's), and an unnamed row in the list is worse than an
     #: approximate one. The empty-string arm covers direct ingests that write
     #: ``''`` where OTel capture writes NULL.
-    TRACE_NAME_SQL = (
-        "COALESCE(MIN(CASE WHEN parent_span_id IS NULL OR parent_span_id = '' "
-        "THEN name END), MIN(name))"
-    )
+    TRACE_NAME_SQL = _tops.TRACE_NAME_SQL
 
-    #: A trace's status is its **root** span's status (1.89.0), with the same
-    #: fallback as :attr:`TRACE_NAME_SQL`. ``MIN(status)`` over every span made a
+    #: A trace's status is its **root** span's status (1.89.0); without a root,
+    #: ERROR if any top step failed (1.115.0). ``MIN(status)`` over every span made a
     #: run that completed after a ``warn`` guardrail (an ERROR guardrail span
     #: under an UNSET root) report ERROR, and a run whose only spans were OK and
     #: UNSET report OK however its root ended. The plane reads the root too.
-    TRACE_STATUS_SQL = (
-        "COALESCE(MIN(CASE WHEN parent_span_id IS NULL OR parent_span_id = '' "
-        "THEN status END), MIN(status))"
-    )
+    TRACE_STATUS_SQL = _tops.TRACE_STATUS_SQL
 
     def list_traces(
         self,
@@ -651,19 +712,38 @@ class TraceStore:
             having.append(f"{self.TRACE_NAME_SQL} LIKE ? ESCAPE '\\'")
             escaped = name_filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             params.append(escaped + "%")
-        sql = f"""SELECT trace_id,
+        return self._summaries(
+            f"""{"WHERE " + " AND ".join(where) if where else ""}
+                GROUP BY trace_id
+                {"HAVING " + " AND ".join(having) if having else ""}""",
+            tuple(params),
+            limit,
+        )
+
+    def _summaries(
+        self, chosen: str, params: tuple[Any, ...], limit: int | None
+    ) -> list[TraceSummary]:
+        """The newest ``limit`` traces that ``chosen`` (from ``WHERE`` on) keeps.
+
+        They are picked first. A name and a status are worked out from every step of a
+        trace, so doing that for all of them to return 100 took over five times as long.
+        """
+        if limit is not None:
+            chosen = f"""WHERE trace_id IN (
+                             SELECT trace_id FROM spans {chosen}
+                             ORDER BY MIN(start_time) DESC LIMIT {int(limit)})
+                         GROUP BY trace_id"""
+        rows = self._db.fetchall(
+            f"""SELECT trace_id,
                       {self.TRACE_NAME_SQL} as name,
                       MIN(start_time) as start_time,
+                      MAX(end_time) as end_time,
                       {self.TRACE_STATUS_SQL} as status,
                       COUNT(*) as span_count
-               FROM spans
-               {"WHERE " + " AND ".join(where) if where else ""}
-               GROUP BY trace_id
-               {"HAVING " + " AND ".join(having) if having else ""}
-               ORDER BY start_time DESC"""
-        if limit is not None:
-            sql += f" LIMIT {int(limit)}"
-        rows = self._db.fetchall(sql, tuple(params))
+               FROM spans {chosen}
+               ORDER BY start_time DESC""",
+            params,
+        )
         return [
             TraceSummary(
                 trace_id=row["trace_id"],
@@ -671,45 +751,43 @@ class TraceStore:
                 start_time=row["start_time"],
                 status=row["status"],
                 span_count=row["span_count"],
+                duration_ms=duration_ms(row["start_time"], row["end_time"]) or 0,
             )
             for row in rows
         ]
 
     def search(self, query: str | None = None, **filters: Any) -> list[TraceSummary]:
-        """Search traces by name or attributes."""
-        if query:
-            rows = self._db.fetchall(
-                f"""SELECT trace_id,
-                          {self.TRACE_NAME_SQL} as name,
-                          MIN(start_time) as start_time,
-                          {self.TRACE_STATUS_SQL} as status,
-                          COUNT(*) as span_count
-                   FROM spans
-                   WHERE trace_id IN (
-                       SELECT trace_id FROM spans WHERE name LIKE ? OR attributes LIKE ?
-                   )
-                   GROUP BY trace_id
-                   ORDER BY start_time DESC
-                   LIMIT 100""",
-                (f"%{query}%", f"%{query}%"),
+        """The 100 most recent traces with ``query`` in a step's name or attributes.
+
+        Finds part of a word, in any language. ``%`` and ``_`` are plain characters.
+        It has no filters yet: any other argument is ignored, with a warning (1.115.0).
+        """
+        if filters:
+            warnings.warn(
+                f"search() ignores unknown filters: {sorted(filters)}",
+                UserWarning,
+                stacklevel=2,
             )
-        else:
+        if not query:
             return self.list_traces(last_hours=None)
-        return [
-            TraceSummary(
-                trace_id=row["trace_id"],
-                name=row["name"],
-                start_time=row["start_time"],
-                status=row["status"],
-                span_count=row["span_count"],
-            )
-            for row in rows
-        ]
+        patterns = saved_text_patterns(query)
+        in_attributes = " OR ".join(["attributes LIKE ? ESCAPE '\\'"] * len(patterns))
+        return self._summaries(
+            f"""WHERE trace_id IN (
+                    SELECT trace_id FROM spans WHERE name LIKE ? ESCAPE '\\' OR {in_attributes}
+                )
+                GROUP BY trace_id""",
+            (patterns[0], *patterns),
+            limit=100,
+        )
 
     def export(self, trace_id: str, format: str = "json") -> str:
         """Export a trace as JSON."""
         trace = self.get_trace(trace_id)
-        return trace.model_dump_json(indent=2)
+        try:
+            return trace.model_dump_json(indent=2)
+        except ValueError:  # half an emoji (1.115.0); json escapes it, so none of it is lost
+            return json.dumps(trace.model_dump(mode="json"), indent=2)
 
     # --- Platform-export buffer ------------------------------------------
     # ``LocalStorageProcessor`` writes a span with ``synced=0`` while trace
@@ -722,13 +800,16 @@ class TraceStore:
 
         Scoped to ``project_id`` when given — rows are stamped with the *local*
         project id (``safe_get_project_id``), not the platform UUID. Oldest-first
-        so a backlog drains in production order.
+        so a backlog drains in production order. What a project-limited Local UI in
+        this process saved for its project is included (``project.note_saved``).
         """
+        from fastaiagent._internal.project import own_records_sql
+
         if project_id is not None:
+            own, params = own_records_sql("spans", "span_id", project_id)
             rows = self._db.fetchall(
-                "SELECT * FROM spans WHERE synced = 0 AND project_id = ? "
-                "ORDER BY start_time LIMIT ?",
-                (project_id, limit),
+                f"SELECT * FROM spans WHERE synced = 0 AND {own} ORDER BY start_time LIMIT ?",
+                (*params, limit),
             )
         else:
             rows = self._db.fetchall(
@@ -736,6 +817,20 @@ class TraceStore:
                 (limit,),
             )
         return [self._row_to_span(r) for r in rows]
+
+    def unsynced_ids(self, limit: int, project_id: str | None = None) -> set[str]:
+        """The ids of the spans :meth:`fetch_unsynced` would return, without their content."""
+        from fastaiagent._internal.project import own_records_sql
+
+        own: str = "1"
+        params: tuple[Any, ...] = ()
+        if project_id is not None:
+            own, params = own_records_sql("spans", "span_id", project_id)
+        rows = self._db.fetchall(
+            f"SELECT span_id FROM spans WHERE synced = 0 AND {own} ORDER BY start_time LIMIT ?",
+            (*params, limit),
+        )
+        return {row["span_id"] for row in rows}
 
     def mark_synced(self, span_ids: list[str]) -> None:
         """Mark spans the plane confirmed (a 2xx) — the only ones ``prune`` deletes.
@@ -750,6 +845,8 @@ class TraceStore:
         self._set_synced(span_ids, SYNC_KEPT)
 
     def _set_synced(self, span_ids: list[str], value: int) -> None:
+        from fastaiagent._internal.project import forget_saved
+
         for start in range(0, len(span_ids), 500):
             chunk = span_ids[start : start + 500]
             if not chunk:
@@ -759,6 +856,7 @@ class TraceStore:
                 f"UPDATE spans SET synced = ? WHERE span_id IN ({placeholders})",
                 (value, *chunk),
             )
+        forget_saved("spans", span_ids)
 
     def export_pause(self, scope: str) -> str | None:
         """When trace export to ``scope`` resumes (ISO 8601 UTC), or ``None`` (1.94.0)."""
@@ -784,8 +882,11 @@ class TraceStore:
         sql = "UPDATE spans SET synced = ? WHERE synced = 0 AND start_time < ?"
         params: tuple[Any, ...] = (SYNC_KEPT, start_time)
         if project_id is not None:
-            sql += " AND project_id = ?"
-            params += (project_id,)
+            from fastaiagent._internal.project import own_records_sql
+
+            own, own_params = own_records_sql("spans", "span_id", project_id)
+            sql += f" AND {own}"
+            params += own_params
         return int(self._db.execute(sql, params).rowcount)
 
     def count_unsynced(self, project_id: str | None = None) -> int:
@@ -852,6 +953,10 @@ class TraceStore:
         kept: this copy is the only one. Distinct from ``purge``, which deletes
         by trace scope. ``older_than_days`` restricts to rows older than the
         cutoff; ``project_id`` scopes to one project. Returns rows deleted.
+
+        A trace with no spans left loses its attachment rows too, and kept
+        copies no row refers to are deleted (1.115.0). Before, the attachments
+        of pruned traces stayed in ``local.db`` for good.
         """
         db = self._db
         clauses = ["synced = 1"]
@@ -873,6 +978,9 @@ class TraceStore:
         n = int(row["n"]) if row else 0
         if n:
             db.execute(f"DELETE FROM spans WHERE {where}", tuple(params))
+            from fastaiagent.trace.attachments import delete_orphaned_attachments
+
+            delete_orphaned_attachments(db)
         return n
 
     def close(self) -> None:

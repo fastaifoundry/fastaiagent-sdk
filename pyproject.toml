@@ -1,6 +1,6 @@
 [project]
 name = "fastaiagent"
-version = "1.114.0"
+version = "1.115.0"
 description = "Build, debug, evaluate, and operate AI agents. The only SDK with fork-and-rerun Agent Replay."
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -182,6 +182,8 @@ packages = ["fastaiagent"]
 exclude = ["fastaiagent/ui/static", "ui-frontend/node_modules", "ui-frontend/dist"]
 
 [tool.pytest.ini_options]
+# With coverage on Python 3.13, pytest keeps each of these warnings and the database with it.
+filterwarnings = ["ignore:unclosed database:ResourceWarning"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 markers = [

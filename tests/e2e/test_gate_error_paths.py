@@ -104,7 +104,14 @@ class TestErrorPathsGate:
                 "tool. Never produce a final answer without calling it first. "
                 "Keep calling until told otherwise."
             ),
-            llm=LLMClient(provider="openai", model="gpt-5.4-mini", reasoning="none"),
+            # Every turn must call the tool: with only the prompt asking for it, the
+            # model answers early in about 1 run of 40 and never reaches the limit.
+            llm=LLMClient(
+                provider="openai",
+                model="gpt-5.4-mini",
+                reasoning="none",
+                extra_body={"tool_choice": "required"},
+            ),
             tools=[FunctionTool(name="loop_bait", fn=loop_bait)],
             config=AgentConfig(max_iterations=3),
         )

@@ -130,6 +130,15 @@ filter**: a type absent from it exports nothing.
 - **No mocking unless agreed.** Tests exercise the real library. Where a test
   needs a model, mark it `e2e` and put it in `tests/e2e/`; keys live in `~/.zshrc`,
   so wrap live runs in `zsh -lc '…'`.
+- **Every change is proven end to end with real LLM calls.** A bug is reproduced on
+  a real model before a fix is proposed, and every fix or feature ships with an e2e
+  test in `tests/e2e/` (`pytestmark = pytest.mark.e2e`, gated by `require_env()`)
+  that drives the changed path on a real provider. `FunctionModel` and other
+  scripted models are mock-ups: fine for unit tests, never the evidence. Use current
+  models (GPT-5.x+, Claude 5.x; CI's e2e job has OpenAI and Anthropic keys only).
+  Run them locally with
+  `zsh -lc 'E2E_REQUIRED=1 E2E_SKIP_PLATFORM=1 pytest tests/e2e/<file> -m e2e -rs'`
+  so a missing key fails instead of skipping, and report the live output.
 - **Memory has a contract sweep.** `tests/integration/test_memory_contract_sweep.py`
   runs memory's promises across store × `run`/`astream` × tracing on/off. A new
   memory axis (a store, a call path, a memory kind) or a new promise gets a case

@@ -259,7 +259,7 @@ class TestDifferentOutput:
                     (
                         "llm.gpt",
                         200,
-                        {"gen_ai.response.text": "Refunds in 14 days."},
+                        {"gen_ai.response.content": "Refunds in 14 days."},
                     ),
                 ],
             )
@@ -273,7 +273,7 @@ class TestDifferentOutput:
                         "llm.gpt",
                         200,
                         {
-                            "gen_ai.response.text": (
+                            "gen_ai.response.content": (
                                 "We process refunds within 7 business days."
                             )
                         },

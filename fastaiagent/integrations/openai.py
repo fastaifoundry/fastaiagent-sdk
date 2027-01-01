@@ -61,18 +61,17 @@ class _ChunkObserver:
     to ``function.arguments``.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, model: Any = None) -> None:
+        self.model = model
         self.content: list[str] = []
         self.tool_calls: dict[int, dict[str, Any]] = {}
         self.finish_reason: str | None = None
-        self.input_tokens: int | None = None
-        self.output_tokens: int | None = None
+        self.usage: Any = None
 
     def observe(self, chunk: Any) -> None:
         usage = getattr(chunk, "usage", None)
         if usage is not None:
-            self.input_tokens = getattr(usage, "prompt_tokens", None)
-            self.output_tokens = getattr(usage, "completion_tokens", None)
+            self.usage = usage
         for choice in getattr(chunk, "choices", None) or []:
             delta = getattr(choice, "delta", None)
             text = getattr(delta, "content", None)
@@ -95,13 +94,13 @@ class _ChunkObserver:
                 self.finish_reason = choice.finish_reason
 
     def apply(self, span: Any) -> None:
+        from fastaiagent.integrations._stream_span import record_usage
         from fastaiagent.trace.span import set_genai_attributes
 
+        record_usage(span, self.usage, provider="openai", model=self.model)
         tool_calls = [self.tool_calls[i] for i in sorted(self.tool_calls)]
         set_genai_attributes(
             span,
-            input_tokens=self.input_tokens,
-            output_tokens=self.output_tokens,
             response_content="".join(self.content) if self.content else None,
             response_tool_calls=json.dumps(tool_calls, default=str) if tool_calls else None,
             finish_reason=self.finish_reason,
@@ -126,15 +125,11 @@ def _open_span(kwargs: dict[str, Any]) -> Any:
     return span
 
 
-def _record_completion(span: Any, result: Any) -> None:
+def _record_completion(span: Any, result: Any, model: Any) -> None:
+    from fastaiagent.integrations._stream_span import record_usage
     from fastaiagent.trace.span import set_genai_attributes
 
-    if hasattr(result, "usage") and result.usage:
-        set_genai_attributes(
-            span,
-            input_tokens=result.usage.prompt_tokens,
-            output_tokens=result.usage.completion_tokens,
-        )
+    record_usage(span, getattr(result, "usage", None), provider="openai", model=model)
     content, tool_calls_json, finish_reason = _extract_response_payload(result)
     set_genai_attributes(
         span,
@@ -151,12 +146,13 @@ def _settle(
     from fastaiagent.integrations._stream_span import wrap_stream
 
     if kwargs.get("stream") is True:
-        if wrap_stream(result, span, _ChunkObserver(), secrets, is_async=is_async):
+        observer = _ChunkObserver(kwargs.get("model"))
+        if wrap_stream(result, span, observer, secrets, is_async=is_async):
             return
         span.end()
         return
     try:
-        _record_completion(span, result)
+        _record_completion(span, result, kwargs.get("model"))
     finally:
         span.end()
 

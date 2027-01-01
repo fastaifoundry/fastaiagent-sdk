@@ -182,8 +182,8 @@ A version pins the template, not the text. If you need to know exactly what a ru
 The rules:
 
 - **Pass the `Prompt`, and every `llm.*` span is stamped** with `fastaiagent.prompt.name` and `.version`, on `run`/`arun`, `stream`/`astream`, `resume` and a fork, and on the offline `TestModel` and `FunctionModel` too. Before 1.87.0 only `arun` stamped, and only control-plane prompts, so the lineage panel for a local prompt was always empty.
-- **A control-plane prompt adds `prompt.slug` and `prompt.environment`**, which the platform's Prompt Analytics reads.
-- **A formatted string is not linked.** `system_prompt=prompt.format(...)` is text; the run carries no prompt name. A prompt with `{{variables}}` has to be formatted, so its runs are not linked today.
+- **A control-plane prompt adds `prompt.slug`**, which the platform's Prompt Analytics reads. One fetched by label adds `prompt.environment` (the label) and `prompt.version_id`.
+- **A formatted string is not linked.** `system_prompt=prompt.format(...)` is text; the run carries no prompt name. For a prompt with `{{variables}}`, pass a filled copy of the object: `prompt.model_copy(update={"template": prompt.format(...)})`.
 - **Only the agent's own calls.** An agent run inside another, as a tool or a worker, binds its own prompt for its own spans, or none; it never inherits its caller's.
 - **A tuned prompt is a new version.** An [AutoLLM](../evaluation/optimization.md) winner applied with `report.apply_to(agent)` carries no prompt name and drops `prompt_slug`: it is no longer the registry's text. Register it as a version and load that.
 
@@ -256,8 +256,9 @@ The rules:
 
 - **A local registry is one `local.db`, per project.** Another folder is another registry. A new process on the same folder reads the same rows.
 - **`get(slug)` with `source="auto"`** reads the platform first when connected, with a five-minute cache, and falls back to local. `source="platform"` and `publish()` refuse when not connected, with `PlatformNotConnectedError`.
+- **`get(slug)` gives the newest saved version; `get(slug, label="production")` the deployed one** (1.115.0). With a label there is no fallback to local: [the deployed text or an error](index.md#run-the-deployed-version).
 - **A pushed agent built from a local `Prompt` sends its text.** `to_dict()` carries `system_prompt` and no `prompt_slug`; the console shows the prompt as "Inline". The plane has no slug for a prompt that lives in your file.
-- **`Agent(prompt_slug="…")` sends the slug and an empty system prompt**, so the plane links the agent to the governed prompt. A `Prompt` fetched from the plane carries `slug`, `source="platform"` and `environment`, auto-links `prompt_slug`, and stamps `prompt.slug` and `prompt.environment` on every span.
+- **`Agent(prompt_slug="…")` sends the slug and an empty system prompt**, so the plane links the agent to the governed prompt. A `Prompt` fetched from the plane carries `slug` and `source="platform"`, auto-links `prompt_slug`, and stamps `prompt.slug` on every span. One fetched by label also carries and stamps `environment` (the label) and `version_id`.
 
 No control plane was reachable when this page's proofs ran, so proof 6 shows what the SDK does on its side of the line: it never contacts a plane, and the last section builds a `Prompt` the way the registry builds one from the plane's reply:
 
@@ -311,7 +312,7 @@ The proof scripts behind this page run each of those checks.
 - **Fragments are not versioned.** A prompt version pins the template with its `{{@fragment}}` markers, not the fragment text. The span's `gen_ai.request.messages` is the record of what was sent.
 - **An explicit `version=` cannot rewrite history.** To change what an existing number says, delete the prompt and register it again; otherwise let versions auto-number.
 - **`diff()` is two whole templates**, not a line-level diff. Pipe the templates through your own diff tool for a long prompt.
-- **A formatted prompt is not linked to its runs.** A prompt with variables has to be formatted, so its lineage panel stays empty today.
+- **Formatted text is not linked to its runs.** `format()` returns a string. Pass the `Prompt`, or [a filled copy of it](#4-between-the-prompt-and-the-run-who-used-what), and the lineage panel lists the runs.
 - **The local registry has no environments, drafts or approvals.** An alias is the local stand-in for "production"; environments and governance are the plane's.
 - **A local prompt never links a pushed agent.** Only a control-plane slug does.
 

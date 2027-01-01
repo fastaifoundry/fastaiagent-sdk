@@ -69,11 +69,15 @@ For every LLM span the endpoint:
    `fastaiagent.cost.total_usd` on every `llm.*` span it emits, which is the
    same attribute the framework integrations (removed in 1.96.0) set — so
    this path hits for the SDK's own runs too, not only for
-   foreign frameworks.
+   foreign frameworks. Since 1.115.0 so do the calls your app makes with the
+   OpenAI or Anthropic SDK itself, traced by
+   [`fastaiagent.integrations`](../integrations/index.md).
 2. Falls back to `compute_cost_usd(model, input_tokens, output_tokens)`
    from [`fastaiagent/_internal/pricing.py`](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/fastaiagent/_internal/pricing.py)
    (re-exported as `fastaiagent.ui.pricing`) when the explicit cost isn't set —
-   an older trace, or a model with no rate at the time of the run.
+   an older trace, or a model with no rate at the time of the run. Since 1.115.0
+   it also uses the span's cache counts, so a cached prompt is not estimated at
+   the full input rate.
 3. Drops to `0.0` only when both paths fail (unknown model + no
    reported cost).
 
@@ -103,6 +107,11 @@ private fine-tune, an unpriced deployment), the eval run's cost is flagged
 `*_cost_known: false` and the page shows it as partial; a run with nothing
 traced shows "—", never `$0.00`.
 
+The Traces list and the trace page do the same (1.115.0): "≥ $0.0042" is at least
+this much, because a model call in the trace has no price, and "—" is no known cost
+at all. `GET /api/traces`, `GET /api/traces/{id}` and the
+[export](export-trace.md#when-a-cost-is-not-known) say it as `cost_known: false`.
+
 **Tokens are counted once.** The root agent span also carries a roll-up,
 `agent.tokens_used`. The Traces list and trace detail used to add it *and* each
 call's tokens, so every agent trace showed twice its tokens. The per-call
@@ -120,9 +129,9 @@ completion count, so they are priced at the output rate.
 
 | | What it was | Since 1.91.0 |
 |---|---|---|
-| OpenAI cache hit (automatic) | full input rate | the cached rate: 1/10 of input, 1/20 on GPT-6.1 Sol |
+| OpenAI cache hit (automatic) | full input rate | the cached rate: 1/10 of input, 1/20 on GPT-6.1, 6.2 and 6.3 |
 | GPT-5.6+ / GPT-6 cache write | full input rate | 1.25× input |
-| Claude cache (with `LLMClient(cache=True)`) | not possible | reads 0.1× (0.05× Opus/Sonnet 5.5, 0.025× Fable/Mythos 5.1), writes 1.25× (2× for one hour) |
+| Claude cache (with `LLMClient(cache=True)`) | not possible | reads 0.1× (0.05× Opus/Sonnet 5.5 and 5.6, 0.025× Fable/Mythos 5.1 and 5.2), writes 1.25× (2× for one hour) |
 
 See [Reasoning and prompt caching](../llm/reasoning-and-caching.md).
 
@@ -149,8 +158,12 @@ The built-in table is public list price from each provider's pricing page, keyed
 by model-id prefix (longest prefix wins), in `fastaiagent/_internal/pricing.py`.
 A row covers its model's dated and suffixed ids (`gpt-5` prices
 `gpt-5-2025-08-07`), **never a later version**: before 1.91.0 the `gpt-5` row
-priced `gpt-5.5` at a quarter of its price. A model the table does not know
-is unpriced (shown as "—"), not priced at a neighbour's rate. Price changes a
+priced `gpt-5.5` at a quarter of its price, and before 1.115.0 the
+`claude-opus-5` row priced `claude-opus-5-6` too high. A model the table does not
+know is unpriced (shown as "—"), not priced at a neighbour's rate. A run with
+`max_cost_usd` stops on such a model, so if you use a model newer than your SDK
+version, set its rate as shown below. Models that OpenAI bills per minute
+(`gpt-live-*`) are unpriced too. Price changes a
 provider has already announced are dated there too, and a call is priced at the
 rate in force on the day it is made. `gemini-4-argon` doubles on 2026-12-01 and
 `gemini-3.6-flash` / `gemini-3.8-flash` on 2027-01-01, with no SDK release

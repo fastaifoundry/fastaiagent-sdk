@@ -24,6 +24,26 @@ repairs databases created by older versions that left them world-readable.
 If you deliberately share the directory with a group, opt out with
 `FASTAIAGENT_DB_KEEP_PERMS=1`. Back it up like any other state directory.
 
+### Deleted text is erased from the file
+
+*Since 1.115.0.* SQLite marks a deleted row's space as free and leaves its text
+in the file, where anyone who opens `local.db` in a text editor can find it. The
+SDK now overwrites it:
+
+| What you do | What is erased |
+|---|---|
+| Delete a trace in the Local UI | Its text and images, and its words in the search index |
+| `fastaiagent traces purge` or `traces scrub-secrets` | The same, and everything deleted earlier, by any version: the file is rebuilt |
+| `fastaiagent traces prune`, or change or delete a note | The text. Single words of a pruned trace can stay in the search index until the next purge |
+
+If you deleted traces or scrubbed a key with an older version, run
+`fastaiagent traces purge --older-than-days N` or `traces scrub-secrets` once
+after upgrading. It cleans the file even when it finds nothing to delete.
+
+This covers the database file only. Backups and copies you already made keep the
+text, and so does a control plane that received the trace. A kept original image
+is a separate file, deleted the ordinary way.
+
 ## Local UI authentication
 
 The bundled Local UI (`fastaiagent ui`) ships with three modes:
@@ -109,9 +129,13 @@ failure message. Because the egress filter rebuilt only the attributes, that
 text still reached any exporter registered with
 `fastaiagent.trace.add_exporter(...)` — a Datadog or Jaeger backend, say — with
 the gate on. The description is now withheld there too; the status **code**
-always survives, so an errored span still reads as errored. The control-plane
-path was never affected: its wire model carries the status as a bare code and
-discards the description.
+always survives, so an errored span still reads as errored. The control plane
+receives the status as a bare code.
+
+Since 1.115.0 the description of a failed step that recorded no exception is saved
+as the attribute `otel.status_description`, and so it also goes to a connected
+plane. It is treated like the text of an exception: `FASTAIAGENT_TRACE_PAYLOADS=0`
+holds it back, a `RedactionPolicy` masks it, and keys are masked before it is saved.
 
 So a span has **three** content channels, and all three are gated:
 
@@ -175,13 +199,30 @@ than raising; code that stores or logs it keeps working.
 
 ### Attachment bytes
 
-Multimodal inputs (`Image`, `PDF`) are persisted to the `trace_attachments`
-table in `local.db`, separately from span attributes:
+Multimodal inputs (`Image`, `PDF`, and since 1.115.0 `File`) are persisted to
+the `trace_attachments` table in `local.db`, separately from span attributes:
 
 | What | When | Where it can go |
 |---|---|---|
-| 256-px JPEG thumbnail | always | `local.db` only |
-| original bytes (`full_data`) | only when `fastaiagent.config.trace_full_images` is on | `local.db`; a portable export bundle you ask for |
+| 256-px JPEG thumbnail, and the original's sha256 | always | `local.db` only |
+| original bytes (the kept copy) | only when `fastaiagent.config.trace_full_images` is on | `<local.db dir>/attachments/<sha256>` (a `full_data` BLOB in `local.db` before 1.115.0); a portable export bundle you ask for |
+
+Since 1.115.0 the kept copy is a file beside `local.db`, written once per
+fingerprint (owner-only permissions, in an owner-only folder), instead of a
+BLOB per row. `fastaiagent traces prune` (`TraceStore.prune_acked`) deletes the
+attachment rows of traces that have no spans left and every kept copy no row
+refers to, leaving anything written in the last hour to a run that may still be
+in progress; until 1.115.0 pruning left attachments behind. `fastaiagent traces
+purge --attachments` deletes the purged traces' rows and, at once, their kept
+copies that no remaining trace uses. Since 1.115.0 it also deletes attachments
+whose trace is already gone, except those written in the last hour, and deleting
+a trace in the Local UI deletes its attachments. Before, the UI left them, and
+they still opened.
+
+The root span also records the input's layout, `agent.input.parts` (its text
+parts verbatim, and the paths and URLs its media came from), so a replay can
+rebuild it. That attribute is in `SENSITIVE_ATTR_KEYS`: kept locally, stripped
+from exports with payloads off.
 
 Neither channel rides the span export path, so **no attachment bytes reach the
 control plane or any `add_exporter` target**, with the payload gate on or off.
@@ -238,7 +279,7 @@ on if you rely on any of those.
 For cases where you *want* to keep payloads (debugging, replay) but
 need to mask secrets that leaked through, install a regex-based
 redaction policy. The Local UI exposes a **"Mask secrets"** toggle on
-the trace detail page that sends `?redact=true` to the trace API.
+the trace, guardrail event and memory pages that sends `?redact=true` to their APIs.
 
 A `capture`- or `both`-mode policy reaches **guardrail event metadata** too, since
 1.62.0. That matters most for a `mask` or `override` rule: the Local UI's
@@ -288,7 +329,29 @@ Patterns are compiled once on `RedactionPolicy(...)` construction. The
 sensitive-attribute key set (`SENSITIVE_ATTR_KEYS`) covers GenAI
 request/response payloads, agent inputs/outputs, tool args/results,
 and chain state by default; pass a custom `apply_to_keys=` set to
-narrow or extend coverage.
+narrow or extend coverage. To extend it, add to the default set:
+`apply_to_keys=SENSITIVE_ATTR_KEYS | {"my.note"}` (the set is in
+`fastaiagent.trace.redaction`).
+
+**What the default covers, since 1.115.0.** Also the numbered message fields a
+third-party tracing library writes (`llm.input_messages.0.message.content`,
+`gen_ai.prompt.0.content`), a list under a covered field, and the text of an
+error. Before, the numbered fields were masked nowhere: with
+`enable_otel_capture()`, a card number in a prompt was readable in `local.db`,
+in an exporter you added and on the plane. Error text was masked on the way out
+but not in `local.db`, and **Mask secrets** left it readable. The toggle also had
+no effect on the guardrail event page, or on the *Scores* card of the trace page.
+What was already stored or sent stays as it is. A set narrower than the default
+covers only the keys in it (name `exception.message`, `exception.stacktrace` and
+`otel.status_description` to include error text in `local.db`; on the way out it is
+always masked).
+
+!!! warning "A policy covers traces and guardrail events, not run state"
+    Checkpoints and approval events are sent to a connected plane as they were
+    recorded: a checkpoint has to resume the run it belongs to, and an approver
+    has to read what they approve. Keep checkpoints on your machine with
+    [`export_checkpoints=False`](#export_checkpointsfalse-keep-durability-state-off-the-plane),
+    and keep secrets out of an `interrupt()` reason and context.
 
 ### `RedactPII` middleware (orthogonal)
 
@@ -462,7 +525,9 @@ other argument; the environment variable keeps it out of your frames.
 Find local ones with `fastaiagent traces scrub-secrets --dry-run` and clean them
 with `fastaiagent traces scrub-secrets`. A span that was already sent to the
 plane cannot be recalled, so **rotate any key that was passed in a guardrail's
-`llm` dict, or rejected by OpenAI, on an older version.**
+`llm` dict, or rejected by OpenAI, on an older version.** The command counts the
+spans the plane confirmed and, separately, those that
+[may have been sent](cli/index.md#traces-scrub-secrets).
 
 ## Secret handling guidance
 

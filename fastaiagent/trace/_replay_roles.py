@@ -13,7 +13,16 @@ Now each call has a **role**:
 
 * ``guardrail``: the call runs inside a ``guardrail.*`` span (since 1.89.0 a
   guardrail's span wraps its check, so a judge's model call is its child);
+* ``tool:<name>`` (1.115.0): the call runs inside the agent's ``tool.<name>``
+  span: a sub-agent the tool runs, or any model call the tool makes. Keyed by
+  the outermost tool, so everything a tool did is that tool's, however deep;
+  a guardrail inside it is ``tool:<name>/guardrail``;
 * ``agent``: every other call, served exactly as before.
+
+Before 1.115.0 a tool's model calls shared the agent's queue. A rerun that
+blocked or stubbed the tool (the default) never made them, so the agent was
+served the tool's recorded answers as its own turns and returned a sub-agent's
+reply as its output; and a tool allowed to run took the agent's turns.
 
 The original trace's recordings are split the same way, by span ancestry. A
 trace recorded before 1.89.0 has the judge's ``llm.*`` span beside the
@@ -23,10 +32,11 @@ sends (one system message, then one user message that opens with the
 ``<<DATA>>`` / ``<<CONTEXT>>`` block).
 
 At rerun time the role is read from the current span: a span processor marks
-the ``guardrail.*`` spans the rerun opens and their descendants. A judge call
-with no recording of its own is a miss handled by ``on_miss``. It never takes an
-agent turn. With tracing switched off there are no spans to read the role
-from, so the rerun falls back to the single shared queue and says so.
+the ``guardrail.*`` and ``tool.*`` spans the rerun opens and their
+descendants. A call with no recording of its own role is a miss handled by
+``on_miss``. It never takes an agent turn. With tracing switched off there are
+no spans to read the role from, so the rerun falls back to the single shared
+queue and says so.
 
 ``acomplete`` / ``adecide`` are unchanged: :class:`RoleQueue` stands where the
 list stood and answers ``len`` / ``[0]`` / ``del [0]`` / ``pop(0)`` from the
@@ -46,21 +56,45 @@ AGENT = "agent"
 GUARDRAIL = "guardrail"
 
 _GUARDRAIL_SPAN_PREFIX = "guardrail."
+_TOOL_SPAN_PREFIX = "tool."
 _GUARDRAIL_PAYLOAD_OPENERS = ("<<DATA>>", "<<CONTEXT>>")
+
+# (outermost tool name or None, inside a guardrail check)
+_Scope = tuple[str | None, bool]
+_TOP: _Scope = (None, False)
+
+
+def role_key(tool: str | None, guardrail: bool) -> str:
+    """The queue a call is served from: ``agent``, ``guardrail``, ``tool:<name>``
+    or ``tool:<name>/guardrail``."""
+    if tool is None:
+        return GUARDRAIL if guardrail else AGENT
+    return f"tool:{tool}/guardrail" if guardrail else f"tool:{tool}"
+
+
+def _scope_of(name: str, parent: _Scope) -> _Scope:
+    """A span's scope from its own name and its parent's scope."""
+    tool, guardrail = parent
+    if tool is None and name.startswith(_TOOL_SPAN_PREFIX):
+        tool = name[len(_TOOL_SPAN_PREFIX) :]
+    if name.startswith(_GUARDRAIL_SPAN_PREFIX):
+        guardrail = True
+    return tool, guardrail
 
 
 class _Tracker:
-    """The span ids a rerun has opened inside guardrail checks."""
+    """The scope of every span a rerun has opened inside a guardrail or a tool."""
 
     def __init__(self) -> None:
-        self.guardrail_span_ids: set[int] = set()
+        self.scopes: dict[int, _Scope] = {}
 
 
 _tracker: ContextVar[_Tracker | None] = ContextVar("fastaiagent_replay_roles", default=None)
 
 
 class _RoleSpanProcessor(SpanProcessor):
-    """Marks ``guardrail.*`` spans, and every span under one, while a rerun is active.
+    """Marks ``guardrail.*`` and ``tool.*`` spans, and every span under one,
+    while a rerun is active.
 
     ``on_start`` runs synchronously in the context of the code opening the span,
     so it sees the rerun's tracker and nothing outside a rerun pays more than
@@ -73,10 +107,10 @@ class _RoleSpanProcessor(SpanProcessor):
             return
         try:
             parent = getattr(span, "parent", None)
-            if (getattr(span, "name", "") or "").startswith(_GUARDRAIL_SPAN_PREFIX) or (
-                parent is not None and parent.span_id in tracker.guardrail_span_ids
-            ):
-                tracker.guardrail_span_ids.add(span.get_span_context().span_id)
+            inherited = tracker.scopes.get(parent.span_id, _TOP) if parent is not None else _TOP
+            scope = _scope_of(getattr(span, "name", "") or "", inherited)
+            if scope != _TOP:
+                tracker.scopes[span.get_span_context().span_id] = scope
         except Exception:  # pragma: no cover - bookkeeping never breaks a span
             return
 
@@ -107,7 +141,7 @@ def role_tracking_available() -> bool:
 
 
 def start_tracking() -> Any:
-    """Begin marking guardrail spans for this rerun; returns a reset token."""
+    """Begin marking guardrail and tool spans for this rerun; returns a reset token."""
     return _tracker.set(_Tracker())
 
 
@@ -123,9 +157,8 @@ def current_role() -> str:
     from opentelemetry import trace
 
     ctx = trace.get_current_span().get_span_context()
-    if ctx.is_valid and ctx.span_id in tracker.guardrail_span_ids:
-        return GUARDRAIL
-    return AGENT
+    scope = tracker.scopes.get(ctx.span_id, _TOP) if ctx.is_valid else _TOP
+    return role_key(*scope)
 
 
 class RoleQueue:
@@ -176,12 +209,17 @@ def _looks_like_guardrail_request(span: Any) -> bool:
 
 
 def recorded_roles(spans: list[Any]) -> dict[str, str]:
-    """``span_id -> role`` for every span of a recorded trace."""
+    """``span_id -> role`` for every span of a recorded trace.
+
+    The same rule the rerun applies as it opens spans: walking from the root
+    down, the first ``tool.*`` span fixes the tool, and a ``guardrail.*`` span
+    anywhere above marks a guardrail call.
+    """
     by_id = {s.span_id: s for s in spans}
     has_guardrails = any((s.name or "").startswith(_GUARDRAIL_SPAN_PREFIX) for s in spans)
     roles: dict[str, str] = {}
     for span in spans:
-        role = AGENT
+        ancestors: list[str] = []
         seen: set[str] = set()
         parent_id = span.parent_span_id
         while parent_id and parent_id not in seen:
@@ -189,13 +227,15 @@ def recorded_roles(spans: list[Any]) -> dict[str, str]:
             parent = by_id.get(parent_id)
             if parent is None:
                 break
-            if (parent.name or "").startswith(_GUARDRAIL_SPAN_PREFIX):
-                role = GUARDRAIL
-                break
+            ancestors.append(parent.name or "")
             parent_id = parent.parent_span_id
-        if role == AGENT and has_guardrails and _looks_like_guardrail_request(span):
-            role = GUARDRAIL
-        roles[span.span_id] = role
+        scope = _TOP
+        for name in reversed(ancestors):  # root first
+            scope = _scope_of(name, scope)
+        tool, guardrail = scope
+        if not guardrail and has_guardrails and _looks_like_guardrail_request(span):
+            guardrail = True
+        roles[span.span_id] = role_key(tool, guardrail)
     return roles
 
 
@@ -206,5 +246,5 @@ def split_by_role(spans: list[Any], recover: Callable[[Any], Any]) -> dict[str, 
     for span in sorted(spans, key=lambda s: s.start_time or ""):
         recovered = recover(span)
         if recovered is not None:
-            out[roles.get(span.span_id, AGENT)].append(recovered)
+            out.setdefault(roles.get(span.span_id, AGENT), []).append(recovered)
     return out

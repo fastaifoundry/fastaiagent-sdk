@@ -291,7 +291,10 @@ def test_retry_exhausted_keeps_buffered(isolated_local_db, capture_server, monke
     exporter = EvalRunExporter()
     monkeypatch.setattr(exporter, "_BACKOFF_BASE", 0.0)
     exporter.export([])
-    assert len(_eval_requests(capture_server)) == 3
+    # Three tries with the run, then an empty request to tell one bad run from an
+    # outage (1.115.0).
+    sent = [len(r["body"]["runs"]) for r in _eval_requests(capture_server)]
+    assert sent == [1, 1, 1, 0]
     assert _synced(isolated_local_db, run_id) == 0
 
 
