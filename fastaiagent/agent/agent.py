@@ -597,6 +597,7 @@ class Agent:
                 if system_prompt.slug:
                     self._prompt_provenance["slug"] = system_prompt.slug
                     self._prompt_provenance["environment"] = system_prompt.environment
+                    self._prompt_provenance["version_id"] = system_prompt.version_id
                     if not self.prompt_slug:
                         self.prompt_slug = system_prompt.slug
                 self.system_prompt = system_prompt.template

@@ -156,8 +156,8 @@ raise `StudioError("wait_timeout")` past it.
 The first Studio call that gets a bare 404 reads `GET /public/v1/version`. If the platform does not
 list the `/public/v1/agent-studio` routes you get `StudioError("studio_not_available")`: *this plane
 does not have headless Agent Studio (it needs 0.20.0 or later).* A platform that has them costs no
-extra request. Since 1.102.0 the SDK announces wire protocol **v1.12** on every call to the platform.
-The platform's version negotiation serves a client that announces a newer minor than it knows at its
+extra request. The SDK announces its wire protocol on every call to the platform: **v1.12** since 1.102.0,
+**v1.13** since 1.115.0. The platform's version negotiation serves a client that announces a newer minor than it knows at its
 own newest minor instead of refusing it, so an older platform keeps working for everything else.
 
 ## See also

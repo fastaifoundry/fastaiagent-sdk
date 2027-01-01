@@ -232,7 +232,14 @@ class PlatformTierLimitError(PlatformError):
 
 
 class PlatformNotFoundError(PlatformError):
-    """Resource not found on the platform."""
+    """Resource not found on the platform.
+
+    ``detail`` is the plane's own sentence about it, when it sent one (1.115.0).
+    """
+
+    def __init__(self, message: str = "", detail: str | None = None):
+        self.detail = detail
+        super().__init__(message)
 
 
 class PlatformConnectionError(PlatformError):

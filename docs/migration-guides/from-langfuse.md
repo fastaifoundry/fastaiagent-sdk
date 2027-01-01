@@ -60,6 +60,10 @@ The method is `Prompt.format(**kwargs)` — there is no `render()`. It is the
 `compile()` of Langfuse's `TextPromptClient` under a different name, and it
 substitutes `{{variable}}` placeholders in the stored template.
 
+Langfuse serves the `production` version when you name no label. Here `get("my-prompt")` is the newest
+saved version; for the one deployed on the FastAIAgent platform ask for
+[`get("my-prompt", label="production")`](../prompts/index.md#run-the-deployed-version).
+
 ### 3. Replace Langfuse Scores
 
 ```python

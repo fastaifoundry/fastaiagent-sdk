@@ -13,6 +13,9 @@ Two audits on real models, one of Agent Replay and one of tracing, found places 
 stream, a trace or a cost was not what it claimed to be. This release fixes them. No function was
 removed or renamed, but some runs that used to end with a wrong result now stop with an error.
 
+New: `PromptRegistry().get("support-prompt", label="production")` runs the prompt version deployed on the
+platform. Without `label` nothing changes.
+
 **Before you upgrade:** if your `local.db` is over 300 MB, stop your running agents first. The search
 index is rebuilt once, which takes about 15 seconds per GB.
 
@@ -451,9 +454,23 @@ Your code in the loop is no longer part of the run (see the first item under Fix
 - **`docs/ui/projects.md` said `fastaiagent ui` filters a shared database by project** and shows the
   project name in the header. It did neither. The page now says what happens: the UI shows
   everything in the database it opens, and `build_app(project_id=...)` is what filters.
+- **The docs said `PromptRegistry.get(slug)` gives the latest deployed version.** It gives the newest
+  saved one, deployed or not. The docs now say so; for the deployed one there is `label=` (below).
+- **The docs said runs of a prompt with variables cannot be linked to it.** They can: give the agent a
+  filled copy of the `Prompt`, not the formatted text. See
+  [Which runs used this prompt](docs/prompts/index.md#which-runs-used-this-prompt).
 
 ### Added
 
+- **`PromptRegistry.get(slug, label="production")` gives the version deployed in the platform's console**,
+  so Deploy and Roll back decide what an app runs. Optional: without `label`, `get()` works as before. With
+  one you get the deployed text or an error, never a local prompt or the newest version in its place. If
+  the platform is down, the text fetched last stays in use with a warning. An app gets a new version when it
+  calls `get()` again: within 5 minutes if it asks on each request, or at its next start if it asks once.
+  The run's trace names the exact version (`fastaiagent.prompt.version_id`, `Prompt.version_id`). Needs a
+  platform with wire protocol v1.13, which the SDK now announces. See
+  [Run the deployed version](docs/prompts/index.md#run-the-deployed-version).
+- `PlatformNotFoundError.detail`: the platform's own sentence about what it did not find.
 - `fastaiagent ui --project-name NAME` shows a project name in the Local UI header. Optional, and a
   label only: without it the UI is unchanged, and with it every page still shows the same data.
   `build_app(project_name=...)` does the same for an embedded server.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,16 @@ logger = logging.getLogger(__name__)
 __all__ = ["PromptRegistry", "fragment_refs"]
 
 _DEFAULT_CACHE_TTL = 300  # 5 minutes
+_OUTAGE_RETRY = 60  # seconds between tries while the plane cannot be reached
+
+
+@dataclass
+class _Deployed:
+    """The text last served for a label. Kept past its time, for when the plane is down."""
+
+    prompt: Prompt
+    look_again_at: float
+    outage_logged: bool = False
 
 
 class PromptRegistry:
@@ -37,6 +48,7 @@ class PromptRegistry:
                    project="my-project")
         reg = PromptRegistry()
         prompt = reg.get("support-prompt")  # fetches from platform
+        prompt = reg.get("support-prompt", label="production")  # the deployed version
     """
 
     def __init__(self, store: str = "local", path: str | None = None):
@@ -45,6 +57,8 @@ class PromptRegistry:
         self._fragments: dict[str, Fragment] = {}
         self._platform_cache: dict[tuple[str, int | None], tuple[Prompt, float]] = {}
         self._cache_ttl: int = _DEFAULT_CACHE_TTL
+        # (slug, label, plane, project) -> the version deployed there (1.115.0).
+        self._deployed: dict[tuple[str, str, str, str | None], _Deployed] = {}
 
     def is_local(self) -> bool:
         """True iff the backing SQLite file resolves inside the current project tree.
@@ -65,12 +79,31 @@ class PromptRegistry:
         slug: str,
         version: int | None = None,
         source: str = "auto",
+        label: str | None = None,
     ) -> Prompt:
-        """Get a prompt by slug.
+        """Get a prompt by slug: the newest saved version, or the one you ask for.
 
         source: "auto" (platform if connected, else local),
                 "platform" (platform only), "local" (local only)
+
+        label (1.115.0): the version deployed under this label in the console
+        ("production", "staging" or "development"), so Deploy and Roll back decide
+        what runs. Never another text: nothing deployed there raises
+        PromptNotFoundError, and a local prompt of the same name is not used.
+        The app gets a new version when it calls get() again, at most 5 minutes
+        after the change, or at once after refresh(slug).
         """
+        if label is not None:
+            if version is not None:
+                raise ValueError(
+                    "Pass label= or version=, not both: a label already says which version."
+                )
+            if source == "local":
+                raise ValueError(
+                    "label= is a deploy label on the platform. "
+                    "For a local prompt use load(name, alias=...)."
+                )
+            return self._fetch_deployed(slug, label)
         if source == "platform" or (source == "auto" and self._is_connected()):
             prompt = self._fetch_from_platform(slug, version)
             if prompt:
@@ -110,6 +143,10 @@ class PromptRegistry:
         keys_to_remove = [k for k in self._platform_cache if k[0] == slug]
         for k in keys_to_remove:
             del self._platform_cache[k]
+        # Looked up again, not forgotten: the plane may be down right now.
+        for key, kept in list(self._deployed.items()):
+            if key[0] == slug:
+                kept.look_again_at = 0.0
 
     def register(
         self,
@@ -268,6 +305,80 @@ class PromptRegistry:
         except Exception:
             logger.debug("Failed to fetch prompt from platform", exc_info=True)
             return None
+
+    def _fetch_deployed(self, slug: str, label: str) -> Prompt:
+        """The version deployed under ``label``, or an error: never another text (1.115.0).
+
+        Only when the plane cannot be reached, or has a server error, does the text it
+        served last stay in use. An answer from the plane that says no is an error."""
+        from fastaiagent._internal.errors import (
+            PlatformConnectionError,
+            PlatformError,
+            PlatformNotFoundError,
+            PlatformRateLimitError,
+            PromptError,
+        )
+        from fastaiagent._internal.http_errors import is_transport_error
+        from fastaiagent._platform.api import get_platform_api
+        from fastaiagent.client import _connection
+
+        api = get_platform_api()  # raises PlatformNotConnectedError
+        key = (slug, label, _connection.target, _connection.project_id)
+        kept = self._deployed.get(key)
+        if kept is not None and time.monotonic() < kept.look_again_at:
+            return kept.prompt
+
+        try:
+            data = api.get(f"/public/v1/prompts/{slug}", params={"label": label})
+        except Exception as e:
+            down = isinstance(e, (PlatformConnectionError, PlatformRateLimitError))
+            if down or is_transport_error(e):
+                if kept is None:
+                    raise
+                kept.look_again_at = time.monotonic() + _OUTAGE_RETRY
+                if not kept.outage_logged:
+                    kept.outage_logged = True
+                    logger.warning(
+                        "Prompt %r (label %r) could not be fetched: %s Still using version %s, "
+                        "fetched earlier; trying again every %d seconds.",
+                        slug,
+                        label,
+                        e,
+                        kept.prompt.version,
+                        _OUTAGE_RETRY,
+                    )
+                return kept.prompt
+            self._deployed.pop(key, None)
+            if isinstance(e, PlatformNotFoundError):
+                raise PromptNotFoundError(
+                    e.detail or f"Prompt '{slug}' (label '{label}') not found on platform"
+                ) from e
+            raise
+
+        self._deployed.pop(key, None)  # the plane answered: the earlier text is over
+        if data.get("environment") != label:
+            raise PlatformError(
+                f"The platform at {_connection.target} does not know deploy labels and sent the "
+                f"newest version of prompt '{slug}' instead of the one deployed to '{label}'. It "
+                "was not used. label= needs a platform with wire protocol v1.13 or later."
+            )
+        if data.get("kind") == "chat":
+            raise PromptError(
+                f"Prompt '{slug}' is a chat prompt. The SDK reads text prompts only."
+            )
+        prompt = Prompt(
+            name=data.get("slug", slug),
+            template=data["content"],
+            variables=data.get("variables", []),
+            version=data["version"],
+            metadata=data.get("metadata", {}),
+            slug=data.get("slug", slug),
+            source="platform",
+            environment=label,
+            version_id=data.get("version_id"),
+        )
+        self._deployed[key] = _Deployed(prompt, time.monotonic() + self._cache_ttl)
+        return prompt
 
     def _is_connected(self) -> bool:
         from fastaiagent.client import _connection

@@ -12,9 +12,13 @@ v1.12 — headless Agent Studio: the ``/public/v1/agent-studio`` routes that
 older than that has no such routes; the Studio client says so instead of
 returning a bare 404. A plane that does not know v1.12 serves its own latest
 minor (it clamps a newer client down), so the header is safe to send to it.
+
+v1.13 — a prompt by its deploy label: ``GET /public/v1/prompts/{slug}?label=`` serves
+the version deployed under the label and names it in the reply (1.115.0). An older
+plane ignores ``label``; ``PromptRegistry.get`` notices and raises.
 """
 
 from __future__ import annotations
 
-PLANE_WIRE_PROTOCOL = "v1.12"
+PLANE_WIRE_PROTOCOL = "v1.13"
 PROTOCOL_HEADER = "X-FAA-Protocol"

@@ -364,7 +364,7 @@ def test_each_route_sends_what_the_contract_says(capture_server, route) -> None:
     assert request["body"] == body
     headers = {k.lower(): v for k, v in request["headers"].items()}
     assert headers["x-api-key"] == "fa_k_test"
-    assert headers["x-faa-protocol"] == "v1.12"
+    assert headers["x-faa-protocol"] == "v1.13"
 
 
 def test_every_route_in_the_contract_has_a_method() -> None:

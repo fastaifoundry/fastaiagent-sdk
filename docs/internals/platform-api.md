@@ -294,9 +294,15 @@ PromptRegistry.publish("support-v1", "You are a {{role}}", ["role"])
 
 No return value on success. Raises on any HTTP error via `_handle_response()`.
 
-### `get(slug, version, source)` — Fetch from Platform or Local
+### `get(slug, version, source, label)` — Fetch from Platform or Local
 
-Three modes depending on `source` parameter:
+With `label` (1.115.0) a separate path, `_fetch_deployed`, asks for
+`GET /public/v1/prompts/{slug}?label=production` and returns the deployed version or raises. It never
+reaches `_fetch_from_local`. The reply must name the label in `environment`; a platform before wire
+v1.13 ignores the parameter, and its newest version is refused. See
+[Run the deployed version](../prompts/index.md#run-the-deployed-version) for each case.
+
+Without `label`, three modes depending on `source` parameter:
 
 **`source="platform"` (explicit platform):**
 ```
@@ -358,6 +364,11 @@ self._platform_cache: dict[tuple[str, int | None], tuple[Prompt, float]] = {}
 - On hit: returns the cached `Prompt` object directly (0ms, no HTTP)
 - On expiry: deletes the entry, makes a fresh HTTP call
 - On `refresh(slug)`: removes ALL entries where the slug matches (all versions)
+
+**A labelled prompt has its own cache**, `_deployed`, keyed by slug, label, platform and project. Its entry is
+kept after the 300 seconds: when the platform cannot be reached or has a server error, the last text stays in use
+and the platform is asked again every 60 seconds. `refresh(slug)` makes the next `get()` ask again without
+dropping the text. A refusal (a 404 or a 401, say) drops it.
 
 **Cache is per-instance**, not global. If you create two `PromptRegistry()` instances, they have independent caches. In practice most users create one.
 

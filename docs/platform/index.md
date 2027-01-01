@@ -128,21 +128,24 @@ for t in trace_store.list_traces(limit=100, exclude_sources=True):  # no replays
 
 ### Prompt Registry
 
-Pull versioned, tested, approved prompts from the platform. Non-engineers manage prompts in the UI. Your SDK agents always use the latest deployed version.
+Pull versioned, tested, approved prompts from the platform. Non-engineers manage prompts in the UI. Your app runs the newest saved version, a fixed version, or the one deployed under a label.
 
 ```python
 registry = PromptRegistry()
 
-# Pull prompt from platform (latest deployed version)
+# Pull prompt from platform (the newest saved version)
 prompt = registry.get("support-prompt")
 
 # Pull specific version
 prompt = registry.get("support-prompt", version=3)
 
-# Use in agent
+# Pull the version deployed in the console: Deploy and Roll back decide what runs (1.115.0)
+prompt = registry.get("support-prompt", label="production")
+
+# Use in agent (the Prompt itself, so each trace names the version that ran)
 agent = Agent(
     name="support",
-    system_prompt=prompt.template,
+    system_prompt=prompt,
     llm=llm,
 )
 
@@ -162,7 +165,7 @@ prompt = registry.get("support-prompt", source="local")      # local only
 prompt = registry.get("support-prompt", source="auto")       # platform if connected, else local (default)
 ```
 
-Platform prompts are cached locally (TTL: 5 minutes). Invalidate with `registry.refresh("support-prompt")`.
+Platform prompts are cached locally (TTL: 5 minutes). Invalidate with `registry.refresh("support-prompt")`. With a label you never get another text in place of the deployed one: see [Run the deployed version](../prompts/index.md#run-the-deployed-version).
 
 ### Evaluation
 

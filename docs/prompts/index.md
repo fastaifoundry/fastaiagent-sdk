@@ -259,8 +259,9 @@ agent.run("I was charged twice")
 
 That is what the Local UI's **Prompts** page reads: the list counts the traces that used each
 prompt, and the editor's lineage panel lists those traces and the eval runs scored with them.
-A prompt fetched from the control plane also stamps `fastaiagent.prompt.slug` and
-`fastaiagent.prompt.environment`, which the platform's Prompt Analytics reads.
+A prompt fetched from the control plane also stamps `fastaiagent.prompt.slug`, which the platform's
+Prompt Analytics reads. One fetched [by label](#run-the-deployed-version) adds
+`fastaiagent.prompt.environment` (the label) and `fastaiagent.prompt.version_id`.
 
 - **Every run path** stamps it: `run`/`arun`, `stream`/`astream`, `resume`/`aresume` and a
   fork — and the offline `TestModel`/`FunctionModel` too. (Before 1.87.0 only `arun` did, and
@@ -271,8 +272,14 @@ A prompt fetched from the control plane also stamps `fastaiagent.prompt.slug` an
   its pushed definition keeps the slug. Before 1.99.0 the team's copy of the agent dropped
   both, so its calls carried nothing and the plane showed it as "Inline".
 - **A formatted string is not linked.** `system_prompt=prompt.format(...)` is just text; the
-  run carries no prompt name. A prompt with `{{variables}}` has to be formatted, so its runs
-  are not linked today.
+  run carries no prompt name. For a prompt with `{{variables}}`, give the agent a copy of the
+  `Prompt` with the values filled in:
+
+  ```python
+  filled = prompt.model_copy(update={"template": prompt.format(product="Acme")})
+  agent = Agent(name="triage", system_prompt=filled, llm=LLMClient())
+  ```
+
 - **Your own root span can carry it.** When something other than `fa.Agent` runs the prompt
   (a [framework agent](../integrations/frameworks.md#6-prompts)), open the run's span with
   `fa.trace_context(..., **prompt.trace_attributes())`. It stamps the same keys, leaving out
@@ -407,11 +414,14 @@ fa.connect(api_key="fa_k_...", target="https://<label>-dev.api.fastaiagent.net",
 
 registry = PromptRegistry()
 
-# Pull prompt from platform (latest deployed version)
+# Pull prompt from platform (the newest saved version)
 prompt = registry.get("support-prompt")
 
 # Pull specific version
 prompt = registry.get("support-prompt", version=3)
+
+# Pull the version deployed in the console (1.115.0)
+prompt = registry.get("support-prompt", label="production")
 
 # Explicit source override
 prompt = registry.get("support-prompt", source="platform")  # platform only
@@ -432,7 +442,41 @@ registry.refresh("support-prompt")
 - If connected: checks platform first, falls back to local
 - If not connected: local only
 
-**Caching**: Platform prompts are cached locally after first fetch (TTL: 5 minutes by default). Use `registry.refresh(slug)` to invalidate manually.
+**Caching**: Platform prompts are cached locally after first fetch (TTL: 5 minutes by default). Use `registry.refresh(slug)` to invalidate manually. The cache belongs to the `PromptRegistry` object, so create one and keep it.
+
+### Run the deployed version
+
+Without `label`, `get()` returns the newest version saved on the prompt's main branch, as soon as someone saves it. With `label="production"` (or `"staging"`, `"development"`) it returns the version a person **deployed** under that label in the console, so **Deploy** and **Roll back** decide what your app runs.
+
+An agent keeps the text it was created with. When a new version arrives depends on where your app asks for the prompt:
+
+```python
+registry = PromptRegistry()
+
+# Asked for once, at startup: a new version arrives when the app restarts.
+agent = Agent(name="support", system_prompt=registry.get("support-prompt", label="production"), llm=llm)
+
+# Asked for on each request: a new version arrives within 5 minutes, without a restart.
+def handle(question: str) -> str:
+    prompt = registry.get("support-prompt", label="production")
+    return Agent(name="support", system_prompt=prompt, llm=llm).run(question).output
+```
+
+With a label you get the deployed text or an error, never another text:
+
+| Case | What happens |
+|---|---|
+| Nothing is deployed under the label, or no such prompt | `PromptNotFoundError` with the platform's own sentence, which names the labels in use. A local prompt of the same name is not used |
+| Not connected | `PlatformNotConnectedError` |
+| `label` together with `version` or `source="local"` | `ValueError` |
+| The platform is down and this text was fetched before | The last text stays in use and one warning is logged. The platform is asked again every minute |
+| The platform is down and nothing was fetched before | `PlatformConnectionError` |
+| The platform is older than wire protocol v1.13 | `PlatformError`: it would have sent the newest version |
+| A chat prompt | `PromptError`: the SDK reads text prompts only |
+
+Give the agent the `Prompt` itself, as above, and each run's trace names the exact version that ran. Text from `prompt.format(...)` is a plain string, so those runs are not linked to the prompt. For a prompt with `{{variables}}`, [fill a copy](#which-runs-used-this-prompt) instead.
+
+`label` is the platform's word. For a local prompt, `set_alias()` and `load(name, alias=...)` do the same job.
 
 ### Referencing a governed prompt from a pushed agent
 

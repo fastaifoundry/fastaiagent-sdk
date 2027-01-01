@@ -100,7 +100,9 @@ class PlatformAPI:
                 )
             raise PlatformAuthError(f"Forbidden: {detail}")
         elif response.status_code == 404:
-            raise PlatformNotFoundError(f"Resource not found: {response.url}")
+            raise PlatformNotFoundError(
+                f"Resource not found: {response.url}", detail=_plane_sentence(response)
+            )
         elif response.status_code == 429:
             retry_after = response.headers.get("Retry-After", "60")
             try:
@@ -291,6 +293,15 @@ class PlatformAPI:
                 return self._handle_response(response)
         except httpx.TransportError as err:
             raise self._transport_error(err) from err
+
+
+def _plane_sentence(response: httpx.Response) -> str | None:
+    """The sentence in the plane's ``{"detail": {"error": …, "detail": "…"}}``, if any."""
+    try:
+        sentence = response.json()["detail"]["detail"]
+    except Exception:  # another shape, or not the plane's answer at all
+        return None
+    return sentence if isinstance(sentence, str) else None
 
 
 def _multipart(field: str, files: Sequence[tuple[str, bytes]]) -> list[tuple[str, Any]]:

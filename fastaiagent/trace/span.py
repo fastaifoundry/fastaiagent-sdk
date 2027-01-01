@@ -105,6 +105,9 @@ FASTAIAGENT_ATTRIBUTES = {
     # (e.g. ``"production"``). Stamped on ``llm.*`` spans alongside slug/version
     # so the plane's Prompt Analytics can attribute the call.
     "fastaiagent.prompt.environment": str,
+    # The plane's id of the version, for a prompt fetched by its deploy label: a
+    # branch's version can be deployed, and its number alone names the one on main.
+    "fastaiagent.prompt.version_id": str,
     "fastaiagent.cost.total_usd": float,
     "fastaiagent.thread.id": str,
     # Source-framework attributes, so the Local UI can badge / filter / group
