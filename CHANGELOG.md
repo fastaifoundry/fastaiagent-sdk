@@ -7,11 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.116.0] - 2027-01-01 — Right prices for Claude on OpenRouter and LiteLLM, and approvals that wait their turn
+## [1.116.0] - 2027-01-01 — Right prices for Claude on OpenRouter and LiteLLM, and no trouble on a busy `local.db`
 
 Claude called directly already had the right price. Called as `anthropic/…`, it did not. Costs already
 saved in your traces stay as they are, and a trace saved without one now shows its cost in the Local UI.
-Approving a paused run could fail while the program was saving something else. No function changed.
+On a busy `local.db`, approving a paused run could fail, and traces could stop going to the platform. No
+function changed.
 
 ### Fixed
 
@@ -34,6 +35,13 @@ Approving a paused run could fail while the program was saving something else. N
   Local UI and from code.
 - **When two people approve the same run at the same moment, the second is told so** (`AlreadyResumed`), as
   the docs say. They got `database is locked`.
+- **Traces keep going to the platform after `local.db` was busy for more than 5 seconds**, for example on a
+  very slow disk or while another program held the file. The sender could get stuck: it sent the same old
+  traces again and again and no new ones, without a warning. They stayed in `local.db`, and since 1.115.0
+  `disconnect()` sent them. The platform skips what it gets twice.
+- **A write to `local.db` that fails no longer affects what comes after it.** That was the cause: the same
+  thread went on with an old view of the file, and its later writes failed too. When several rows are
+  saved at once and one is refused, none of them is saved.
 
 A rate you set yourself for an `anthropic/` name still wins. OpenRouter's `:batch` names cost half and have
 no price here. Neither do most `openai/…` names.
@@ -43,6 +51,8 @@ no price here. Neither do most `openai/…` names.
 - The Agent Studio spec schema in `tests/data` is the platform's current one (renderer 19, was 16).
 - The live search test asks its OpenAI model at temperature 0. It had failed when the model left a word
   untranslated, about 3 times in 100.
+- A test of `disconnect()` checks that every trace arrives, not that each arrives exactly once. It failed on
+  a test machine with a very slow disk.
 
 ## [1.115.0] - 2026-12-31 — Agent Replay and tracing do what they say
 

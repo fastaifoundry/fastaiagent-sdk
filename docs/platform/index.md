@@ -334,6 +334,11 @@ Re-sending is safe: `/traces/ingest` is **idempotent by `span_id`** (a span
 already stored returns `{"ingested": 0}`), so an outage that overlaps a partial
 send never double-counts.
 
+The same holds when `local.db` is busy for more than 5 seconds, on a very slow disk
+or while another program holds it: a batch that could not be marked as sent goes out
+once more. Before 1.116.0 the sender could get stuck there and send no new spans
+until `disconnect()` or a restart.
+
 All of this runs on a background thread — **agent execution is never blocked**
 by the network.
 

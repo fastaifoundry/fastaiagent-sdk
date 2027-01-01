@@ -315,25 +315,40 @@ class SQLiteHelper:
             finally:
                 self._tls.exclusive_depth = 0
 
+    @contextmanager
+    def _commit_or_undo(self, conn: sqlite3.Connection) -> Iterator[None]:
+        """Commit what runs inside, or roll it back when it fails (1.116.0).
+
+        Python opens a transaction before a write and leaves it open when the write
+        fails. From its next read on, this thread then saw ``local.db`` as it was at
+        that read, and each later write failed at once with "database is locked". The
+        trace sender went on sending the same old spans and never a new one.
+
+        Inside :meth:`exclusive` the whole block decides, not one statement.
+        """
+        if self._in_exclusive():
+            yield
+            return
+        try:
+            yield
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
     def execute(self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()) -> sqlite3.Cursor:
         """Execute a SQL statement."""
         conn = self._get_conn()
-        with self._statement(), self._write_lock:
-            cursor = _run(conn, sql, params)
-            if not self._in_exclusive():
-                conn.commit()
-            return cursor
+        with self._statement(), self._write_lock, self._commit_or_undo(conn):
+            return _run(conn, sql, params)
 
     def executemany(
         self, sql: str, params_list: list[tuple[Any, ...] | dict[str, Any]]
     ) -> sqlite3.Cursor:
-        """Execute a SQL statement with multiple parameter sets."""
+        """Execute a SQL statement with multiple parameter sets: all of them, or none."""
         conn = self._get_conn()
-        with self._statement(), self._write_lock:
-            cursor = conn.executemany(sql, params_list)
-            if not self._in_exclusive():
-                conn.commit()
-            return cursor
+        with self._statement(), self._write_lock, self._commit_or_undo(conn):
+            return conn.executemany(sql, params_list)
 
     def fetchone(
         self, sql: str, params: tuple[Any, ...] | dict[str, Any] = ()
