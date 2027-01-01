@@ -15,6 +15,10 @@ nothing removed by ``traces purge --older-than-days``.
 
 Each rule is here twice, for loaded spans and as SQL. ``tests/test_top_steps.py``
 holds the two to the same answers.
+
+The control plane has its own copy of :func:`run_status` (``_outcome_without_root``
+in its ``backend/app/api/public_sdk_connect.py``, since 0.21.0). If you change that
+rule, tell the plane team: no test holds the two together.
 """
 
 from __future__ import annotations

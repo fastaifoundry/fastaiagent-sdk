@@ -238,20 +238,11 @@ _PRICING: dict[str, _Rate] = {
     # Perplexity (sonar online)
     "llama-3.1-sonar-small-128k-online": _Rate(0.20, 0.20),
     "llama-3.1-sonar-large-128k-online": _Rate(1.00, 1.00),
-    # OpenRouter — let downstream model name match the underlying provider's
-    # entry; it carries the prefix ``openai/``, ``anthropic/``, etc.
+    # OpenRouter's names for OpenAI models. An ``anthropic/`` name has no row: it
+    # is priced by Claude's own (``_listed``).
     "openai/gpt-5": _Rate(1.25, 10.00),
     "openai/gpt-4o-mini": _Rate(0.15, 0.60),
     "openai/gpt-4o": _Rate(2.50, 10.00),
-    "anthropic/claude-sonnet-4": _Rate(3.00, 15.00),
-    "anthropic/claude-haiku-4": _Rate(1.00, 5.00),
-    "anthropic/claude-opus-4": _Rate(15.00, 75.00),
-    "anthropic/claude-opus-4-5": _Rate(5.00, 25.00),
-    "anthropic/claude-opus-4-8": _Rate(5.00, 25.00),
-    "anthropic/claude-opus-5": _Rate(5.00, 25.00),
-    "anthropic/claude-sonnet-5": _Rate(3.00, 15.00),
-    "anthropic/claude-3-5-sonnet": _Rate(3.00, 15.00),
-    "anthropic/claude-3-5-haiku": _Rate(0.80, 4.00),
 }
 
 #: Price changes a provider has already announced: prefix -> ``(effective_from,
@@ -502,17 +493,33 @@ def _covers(prefix: str, model: str) -> bool:
     return not rest or not (rest[0] == "." or rest[0].isdigit())
 
 
+def _listed(model: str) -> str:
+    """The name the built-in table has for ``model`` (1.116.0).
+
+    OpenRouter writes ``anthropic/claude-opus-5.6`` and LiteLLM
+    ``anthropic/claude-opus-5-6``. Both cost what Claude's own ``claude-opus-5-6``
+    does. OpenRouter's ``:batch`` is half price, so it stays unpriced.
+    """
+    if not model.startswith("anthropic/claude-") or model.endswith(":batch"):
+        return model
+    return model.removeprefix("anthropic/").replace(".", "-")
+
+
 def _match(model: str, *, on: date | None = None) -> _Rate | None:
     normalised = model.lower()
+    listed = _listed(normalised)
     day = on or datetime.now(timezone.utc).date()
     best: tuple[int, _Rate] | None = None
     # Overrides are checked with ">=" so an org rate beats a built-in of the
     # same prefix length; built-ins are checked first with ">".
     for prefix, rate in _PRICING.items():
-        if _covers(prefix, normalised):
+        if _covers(prefix, listed):
             length = len(prefix)
             if best is None or length > best[0]:
                 best = (length, _in_force(prefix, rate, day))
+    if best is not None and listed != normalised:
+        # An override is for the name as written, so any that matches it wins.
+        best = (0, best[1])
     for prefix, rate in _active_overrides().items():
         if normalised.startswith(prefix):
             length = len(prefix)

@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.116.0] - 2027-01-01 — Claude has the right price under OpenRouter's and LiteLLM's names
+
+Claude called directly already had the right price. Called as `anthropic/…`, it did not. No function
+changed. Costs already saved in your traces stay as they are, and a trace saved without one now shows its
+cost in the Local UI.
+
+### Fixed
+
+- **`anthropic/claude-…` names now cost what the same Claude model costs directly**, with a dot in the
+  version (OpenRouter) or a hyphen (LiteLLM).
+
+  | Name | Before, per million tokens in / out | Now |
+  |---|---|---|
+  | `anthropic/claude-sonnet-5` | $3 / $15 | $2 / $10 |
+  | `anthropic/claude-opus-5-6` | $5 / $25 | $4 / $20 |
+  | `anthropic/claude-opus-4-6` | $15 / $75 | $5 / $25 |
+  | `anthropic/claude-opus-5.6`, and every other Claude name with a dot | no price | Claude's own |
+
+  Cached tokens have their own price there too. Before, they cost the full input price.
+- **A run with `max_cost_usd` on one of the names without a price no longer stops** with `RunLimitError`
+  at its second model call. It is now held to the limit.
+
+A rate you set yourself for an `anthropic/` name still wins. OpenRouter's `:batch` names cost half and have
+no price here. Neither do most `openai/…` names.
+
+### Internal
+
+- The Agent Studio spec schema in `tests/data` is the platform's current one (renderer 19, was 16).
+- The live search test asks its OpenAI model at temperature 0. It had failed when the model left a word
+  untranslated, about 3 times in 100.
+
 ## [1.115.0] - 2026-12-31 — Agent Replay and tracing do what they say
 
 Two audits on real models, one of Agent Replay and one of tracing, found places where a rerun, a
