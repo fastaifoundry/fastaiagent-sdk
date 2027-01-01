@@ -66,11 +66,14 @@ runs, and other local artefacts. Schema migrations are gated on a
 ### Concurrency
 
 SQLite uses WAL mode (set automatically by `SQLiteHelper`), so reads
-don't block writes. The `BEGIN; SELECT; DELETE; COMMIT` pattern in
-`delete_pending_interrupt_atomic(...)` serializes writes via SQLite's
-single-writer lock. Two resumers in the same process or different
-processes contending on the same execution_id will see one winner; the
-loser raises `AlreadyResumed` cleanly.
+don't block writes. The `BEGIN IMMEDIATE; SELECT; DELETE; COMMIT` pattern
+in `delete_pending_interrupt_atomic(...)` takes SQLite's single-writer
+lock before it reads, and waits up to 5 seconds for it. Two resumers in
+the same process or different processes contending on the same
+execution_id will see one winner; the loser raises `AlreadyResumed`
+cleanly. Before 1.116.0 an approval could fail with `database is locked`
+when anything else was saving to the file at that moment. It was not
+lost: approving again worked.
 
 Don't share one `SQLiteCheckpointer` across processes if those processes
 are on different machines — SQLite is filesystem-bound. For that, use
@@ -259,8 +262,9 @@ in tests. The two non-obvious methods:
   half-suspended workflow.
 - **`delete_pending_interrupt_atomic(execution_id)`** must be atomic
   with respect to concurrent callers. Postgres uses `DELETE … RETURNING`;
-  SQLite uses `BEGIN; SELECT; DELETE; COMMIT`. Redis would use a Lua
-  script or a `WATCH/MULTI` transaction.
+  SQLite uses `BEGIN IMMEDIATE; SELECT; DELETE; COMMIT` (a plain `BEGIN`
+  fails when another connection writes after the `SELECT`). Redis would
+  use a Lua script or a `WATCH/MULTI` transaction.
 
 Run the
 [parameterized protocol suite](https://github.com/fastaifoundry/fastaiagent-sdk/blob/main/tests/integration/test_postgres_checkpointer.py)

@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.116.0] - 2027-01-01 — Claude has the right price under OpenRouter's and LiteLLM's names
+## [1.116.0] - 2027-01-01 — Right prices for Claude on OpenRouter and LiteLLM, and approvals that wait their turn
 
-Claude called directly already had the right price. Called as `anthropic/…`, it did not. No function
-changed. Costs already saved in your traces stay as they are, and a trace saved without one now shows its
-cost in the Local UI.
+Claude called directly already had the right price. Called as `anthropic/…`, it did not. Costs already
+saved in your traces stay as they are, and a trace saved without one now shows its cost in the Local UI.
+Approving a paused run could fail while the program was saving something else. No function changed.
 
 ### Fixed
 
@@ -28,6 +28,12 @@ cost in the Local UI.
   Cached tokens have their own price there too. Before, they cost the full input price.
 - **A run with `max_cost_usd` on one of the names without a price no longer stops** with `RunLimitError`
   at its second model call. It is now held to the limit.
+- **Approving a paused run no longer fails with `database is locked`** when a trace, a checkpoint or another
+  program is saved to the same `local.db` at that moment. It now waits its turn. The approval was not lost:
+  approving again worked. Agents and chains on `SQLiteCheckpointer`, the default, were affected, from the
+  Local UI and from code.
+- **When two people approve the same run at the same moment, the second is told so** (`AlreadyResumed`), as
+  the docs say. They got `database is locked`.
 
 A rate you set yourself for an `anthropic/` name still wins. OpenRouter's `:batch` names cost half and have
 no price here. Neither do most `openai/…` names.

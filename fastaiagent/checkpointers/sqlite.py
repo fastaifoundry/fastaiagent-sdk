@@ -283,12 +283,18 @@ class SQLiteCheckpointer:
         self._maybe_replicate()
 
     def delete_pending_interrupt_atomic(self, execution_id: str) -> PendingInterrupt | None:
-        """Claim a pending interrupt by SELECT-then-DELETE in one txn."""
+        """Claim a pending interrupt by SELECT-then-DELETE in one txn.
+
+        ``IMMEDIATE`` takes the write lock before the read (1.116.0). After a read,
+        SQLite refuses the DELETE at once, without the busy timeout, when anything
+        else is writing or has written since: the approval failed with "database is
+        locked".
+        """
         db = self._conn()
         with db._lock:
             conn = db._get_conn()
             try:
-                conn.execute("BEGIN")
+                conn.execute("BEGIN IMMEDIATE")
                 cursor = conn.execute(
                     """SELECT execution_id, chain_name, node_id, reason,
                               context, agent_path, created_at
