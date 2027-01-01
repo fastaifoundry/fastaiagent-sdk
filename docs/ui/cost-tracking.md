@@ -169,6 +169,12 @@ rate in force on the day it is made. `gemini-4-argon` doubles on 2026-12-01 and
 `gemini-3.6-flash` / `gemini-3.8-flash` on 2027-01-01, with no SDK release
 needed.
 
+A Claude model called by another service's name has Claude's own price (1.116.0):
+`anthropic/claude-opus-5.6` on OpenRouter and `anthropic/claude-opus-5-6` in LiteLLM
+cost what `claude-opus-5-6` does. Before, the first had no price and the second
+Opus 5's. OpenRouter's `:batch` names are half price there and stay unpriced. So do
+most `openai/…` names, because OpenRouter does not always charge OpenAI's price.
+
 **Your own rates** — negotiated prices, or a model the table does not list (for
 example `gemini-3.5-flash`, which Google serves but does not price on its page) —
 go in the `pricing` block of `models.json` in the Local UI's data directory:
@@ -192,8 +198,10 @@ or in code with `fastaiagent.ui.pricing.set_rate_overrides({"gemini-3.5-flash":
 `(input, output, cached, write)`. Without them, cached and written tokens are
 priced at the input rate. An override wins over a built-in rate of the same
 prefix. It is not dated: it is the rate. It is a plain prefix, so `"gpt-5"` also
-covers `gpt-5.5`. Every caller uses it: `AgentResult.cost`, the `cost_limit`
-guardrail, the trace export and these dashboards.
+covers `gpt-5.5`. It matches the name as your program writes it: a rate for
+`"claude-opus-5-6"` does not change `anthropic/claude-opus-5-6`, so set one for
+`"anthropic/claude-opus-5-6"` too. Every caller uses it: `AgentResult.cost`, the
+`cost_limit` guardrail, the trace export and these dashboards.
 
 A run's cost is written onto its `llm.*` spans when it runs (step 1 above), so a
 new rate prices calls made **after** the change; older spans keep the cost they

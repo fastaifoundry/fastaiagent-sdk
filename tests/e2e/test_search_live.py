@@ -61,7 +61,9 @@ def test_a_real_trace_is_found_by_any_word_in_it(
     ui_db._v27_scope_span_fts_update_trigger(old)
 
     def llm() -> Any:
-        extra = {"reasoning": "none"} if provider[0] == "openai" else {}
+        # At its usual temperature the OpenAI model left "butterfly" in English 9 times in 300,
+        # and at 0 never: the test is about the search, not the translation.
+        extra = {"reasoning": "none", "temperature": 0} if provider[0] == "openai" else {}
         return fa.LLMClient(provider=provider[0], model=provider[1], **extra)
 
     known: set[str] = set()

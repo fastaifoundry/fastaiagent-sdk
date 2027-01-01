@@ -22,7 +22,6 @@ import subprocess
 import sys
 import threading
 import time
-from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -193,12 +192,17 @@ def test_a_later_program_sends_it_without_running_an_agent(
 def test_many_spans_at_once_leave_none_behind(
     count: int, plane: _Plane, isolated_local_db: Path
 ) -> None:
-    """A full buffer of 512 went out as one request of 500."""
+    """A full buffer of 512 went out as one request of 500.
+
+    Each one arrives, not each one once: on a slow disk a batch can wait too long to be
+    marked as sent, and then goes out again. The plane skips what it has.
+    """
     _connect(plane)
     for i in range(count):
         _trace(f"s{i}")
     fa.disconnect()
-    assert Counter(n for post in _posts(plane, "traces") for n in post).total() == count
+    got = {n for post in _posts(plane, "traces") for n in post}
+    assert got == {f"s{i}" for i in range(count)}
     assert _waiting(isolated_local_db, "traces") == 0
 
 

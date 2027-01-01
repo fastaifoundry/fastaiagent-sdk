@@ -381,6 +381,66 @@ def test_a_later_version_is_unpriced_not_mispriced(model) -> None:
     assert usage_cost(model, {"prompt_tokens": 10, "completion_tokens": 5}) == (0.0, False)
 
 
+@pytest.mark.parametrize(
+    ("model", "inp", "out", "read", "write"),
+    [
+        # OpenRouter's names, with the prices of its own list (read 2027-01-01).
+        ("anthropic/claude-opus-5.6", 4.00, 20.00, 0.20, 5.00),
+        ("anthropic/claude-sonnet-5.6", 2.00, 10.00, 0.10, 2.50),
+        ("anthropic/claude-haiku-5.5", 0.10, 0.50, 0.01, 0.125),
+        ("anthropic/claude-fable-5.2", 8.00, 40.00, 0.20, 10.00),
+        ("anthropic/claude-sonnet-5", 2.00, 10.00, 0.20, 2.50),
+        ("anthropic/claude-opus-4.6", 5.00, 25.00, 0.50, 6.25),
+        ("anthropic/claude-haiku-4.5", 1.00, 5.00, 0.10, 1.25),
+        ("anthropic/claude-sonnet-4", 3.00, 15.00, 0.30, 3.75),
+        ("anthropic/claude-3.5-haiku", 0.80, 4.00, 0.08, 1.00),
+        # LiteLLM's.
+        ("anthropic/claude-opus-5-6", 4.00, 20.00, 0.20, 5.00),
+        ("anthropic/claude-opus-4-6", 5.00, 25.00, 0.50, 6.25),
+        ("anthropic/claude-haiku-4-5-20251001", 1.00, 5.00, 0.10, 1.25),
+        ("anthropic/claude-3-5-sonnet-20241022", 3.00, 15.00, 0.30, 3.75),
+    ],
+)
+def test_a_claude_name_with_anthropic_in_front_has_claudes_price(
+    model, inp, out, read, write
+) -> None:
+    """Sonnet 5 was priced 50% too high, Opus 5.6 25% in LiteLLM's spelling and not at all in
+    OpenRouter's, where a run with ``max_cost_usd`` then stopped (1.116.0)."""
+    n = STANDARD
+    usage = {"prompt_tokens": n, "completion_tokens": 0}
+    assert compute_cost_usd(model, n, 0) == pytest.approx(inp * n / M)
+    assert compute_cost_usd(model, 0, M) == pytest.approx(out)
+    assert usage_cost(model, usage | {"cached_tokens": n})[0] == pytest.approx(read * n / M)
+    assert usage_cost(model, usage | {"cache_write_tokens": n})[0] == pytest.approx(write * n / M)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "anthropic/claude-opus-5.7",
+        "anthropic/claude-opus-5-7",
+        "anthropic/claude-opus-5.6:batch",  # half price there
+        "anthropic/claude-sonnet-5:batch",
+        "openai/gpt-5.6-sol",  # 10% above OpenAI's own price there
+        "bedrock/anthropic.claude-opus-5-6-v1:0",
+    ],
+)
+def test_a_prefixed_name_without_a_sure_price_stays_unpriced(model) -> None:
+    assert compute_cost_usd(model, M, M) is None
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["anthropic/claude-opus-5.6", "anthropic/claude-opus-5", "anthropic/claude", "anthropic/"],
+)
+def test_your_own_rate_for_an_anthropic_name_wins(key) -> None:
+    """However short it is: before 1.116.0 such a name had no price but yours."""
+    set_rate_overrides({key: (1.0, 2.0)})
+    assert compute_cost_usd("anthropic/claude-opus-5.6", M, 0) == pytest.approx(1.0)
+    # A rate is for the name as written.
+    assert compute_cost_usd("claude-opus-5-6", M, 0) == pytest.approx(4.0)
+
+
 def test_scheduled_increases_carry_their_cached_rate() -> None:
     cached = {"prompt_tokens": M, "completion_tokens": 0, "cached_tokens": M}
     from fastaiagent._internal import pricing
