@@ -105,6 +105,20 @@ def _input_text(value: Any) -> str:
     return value if isinstance(value, str) else _input_summary_text(normalize_input(value))
 
 
+def _as_parts(value: Any) -> Any:
+    """``value`` with bytes and paths as ``File``, as ``Agent.run`` takes them (1.117.0).
+
+    The swarm saves its input and hands it to the next agent, and neither worked with a
+    raw path. The rest stays as given.
+    """
+    from fastaiagent.multimodal.types import normalize_input
+
+    if isinstance(value, str):
+        return value
+    parts = normalize_input(value)
+    return parts if isinstance(value, list) else parts[0]
+
+
 async def _bound_to(
     stream: AsyncGenerator[StreamEvent, None],
     shared: dict[int, dict[str, Any]],
@@ -310,7 +324,7 @@ def _build_handoff_input(
 
     Wraps the handoff context (who handed off, why, what's in shared state)
     around the *original* user request — so multimodal payloads (Image,
-    PDF) flow through to the target intact rather than being collapsed to
+    PDF, File) flow through to the target intact rather than being collapsed to
     a string. Pure text inputs keep the legacy single-string template.
 
     Since 1.99.0 it also lists what the team's tools found so far
@@ -318,8 +332,7 @@ def _build_handoff_input(
     only if its model copied them into ``reason`` or ``context``; live, tech
     solved its part, billing never saw it, handed back, and tech searched again.
     """
-    from fastaiagent.multimodal.image import Image as MMImage
-    from fastaiagent.multimodal.pdf import PDF as MMPDF
+    from fastaiagent.multimodal.types import ContentPart
 
     found = _findings_text(state.findings)
     handoff_text = (
@@ -333,7 +346,7 @@ def _build_handoff_input(
             f"Earlier request: {original_input!r}. Current shared state: "
             f"{state.shared!r}.{found} Please continue."
         )
-    if isinstance(original_input, (MMImage, MMPDF)):
+    if isinstance(original_input, ContentPart):  # any one document, whatever its type
         return [handoff_text, original_input]
     if isinstance(original_input, list):
         return [handoff_text, *original_input]
@@ -363,7 +376,7 @@ def _swarm_snapshot(
 ) -> dict[str, Any]:
     """Serialize the swarm loop's hot state into a JSON-safe dict.
 
-    Reuses the Chain-side multimodal walker so ``Image``/``PDF`` instances
+    Reuses the Chain-side multimodal walker so ``Image``/``PDF``/``File`` instances
     placed in ``state.shared`` (or in ``current_input`` / ``original_input``
     when the swarm was started with multimodal content) survive the JSON
     round-trip to SQLite and rehydrate on resume.
@@ -660,6 +673,7 @@ class Swarm:
         **kwargs: Any,
     ) -> AgentResult:
         exec_id = execution_id or str(uuid.uuid4())
+        input = _as_parts(input)
 
         # Bind execution-scoped ContextVars so child agents inherit and
         # extend ``_agent_path`` with their own segment.
@@ -1129,6 +1143,7 @@ class Swarm:
         context: RunContext[Any] | None,
         kwargs: dict[str, Any],
     ) -> AsyncGenerator[StreamEvent, None]:
+        input = _as_parts(input)
         state = SwarmState()
         state.path.append(self.entrypoint)
         current = self.entrypoint

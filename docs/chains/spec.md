@@ -63,8 +63,9 @@ guarantee — the router rebuilds its context dictionary post-node so
 condition expressions read the state the just-executed node wrote.
 
 For checkpoint snapshotting, use `ChainState.snapshot()` which returns a
-deep, JSON-safe copy (with `Image` / `PDF` instances serialized via their
-`to_dict` helpers).
+deep copy (with `Image` / `PDF` instances serialized via their `to_dict`
+helpers). A `File` in it is serialized when the `Checkpoint` is made (*1.117.0*).
+See [documents in a chain](../multimodal/concepts.md#what-survives-and-what-degrades).
 
 ## Parallel
 

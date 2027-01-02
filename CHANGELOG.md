@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.117.0] - 2027-01-02 — A `File` works in chains and swarms, as a `PDF` does
+
+An agent could read a `File`. Chains and swarms that save their progress could not hold one, and a swarm
+lost it on the way to the next agent. A path or bytes given to an agent or swarm is a `File` too. No
+function changed.
+
+### Fixed
+
+- **A chain with a `File` in its state no longer fails** with `Object of type File is not JSON
+  serializable`, and the file is still there after a pause. The same for a swarm that saves its progress,
+  and for a chain step that returns a document (also an `Image` or a `PDF`).
+- **In a swarm, the next agent gets the `File`.** It got only the hand-over note and answered without the
+  document, and nothing said so. This was so with and without saving, and when streaming.
+- **The input text names a `File`**, for example `[file:application/pdf:20481b]`, as it does for `Image` and
+  `PDF`. You see it on new traces, in what an input guardrail judges, and in memory. For a run with only a
+  file it was empty.
+
+A chain still gives its steps text, whatever the type of document. The
+[docs](docs/multimodal/concepts.md#what-survives-and-what-degrades) show what to do: pass the path.
+
+### Internal
+
+- One test puts every document type through every place that saves or hands on a document. It fails when a
+  new type has no sample in it.
+- Two tests no longer depend on the order of the suite: one left tracing off for the next file, the other
+  wrote its trace into the `local.db` of an earlier test.
+
 ## [1.116.0] - 2027-01-01 — Right prices for Claude on OpenRouter and LiteLLM, and no trouble on a busy `local.db`
 
 Claude called directly already had the right price. Called as `anthropic/…`, it did not. Costs already

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 #: ``step_type`` of the terminal row a run writes when it ends (durability
 #: audit D5). Everything else is a step *within* a run; this one says the run
@@ -44,6 +44,16 @@ class Checkpoint(BaseModel):
     interrupt_context: dict[str, Any] = Field(default_factory=dict)
     agent_path: str | None = None
     created_at: str = ""
+
+    @field_validator("state_snapshot", "node_input", "node_output")
+    @classmethod
+    def _documents_as_json(cls, value: dict[str, Any]) -> dict[str, Any]:
+        """Every store writes JSON, so a document of any type is a dict from here on
+        (1.117.0). A ``File`` was not, and the run that held one failed."""
+        from fastaiagent.chain.state import _serialize_for_checkpoint
+
+        saved: dict[str, Any] = _serialize_for_checkpoint(value)
+        return saved
 
 
 def write_run_end(

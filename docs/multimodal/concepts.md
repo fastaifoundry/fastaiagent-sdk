@@ -106,7 +106,7 @@ here, because not every consumer can hold bytes:
 |------|-------|----------|
 | **Full fidelity** | Chain state & checkpoints, tool→LLM returns, trace attachments | Bytes preserved exactly |
 | **Degrades to a text marker** | Memory, guardrails, span attributes | Becomes e.g. `[image:image/jpeg:20481b]` |
-| **Not handled** | `File` in chain checkpoints and in the input summary | See the warning below |
+| **Becomes plain text** | What a chain passes to its steps, and a `File` returned by a tool | See the warning below |
 
 Memory backends, guardrails, and span attributes are **text-only**, so a
 multimodal input is recorded as a compact marker rather than the payload. The
@@ -119,13 +119,28 @@ trace attachments so the UI can render them.
     the snapshot as typed dicts (`type: "image"` / `"pdf"`), rehydrated as real
     `Image` / `PDF` objects, and compared **byte-identical** to the originals.
 
-!!! warning "`File` has gaps in the round-trip"
-    The checkpoint walker and the input-summary helper handle `Image` and `PDF`
-    but not `File` — even though `File.to_dict()`/`from_dict()` exist. A `File`
-    placed in chain state will not serialize cleanly, and a `File` input
-    contributes nothing to the text summary used for memory/guardrails/spans.
-    Prefer `Image`/`PDF` for anything that must survive a checkpoint, and pass
-    `File` as direct agent input.
+`File` is saved and named in the same way as `Image` and `PDF` (*1.117.0*). Before, a
+chain or swarm that saved its progress failed with one, and the marker left it out.
+
+!!! warning "Give a chain step the path, not the document"
+    A chain fills in a step's input as text. A document in the state is saved with
+    the run, but the step, or its agent, gets it as text and cannot read it. Put the
+    path in the state and open the file in the step:
+
+    ```python
+    def read_contract(path: str) -> str:
+        """Have an agent read the contract."""
+        return reader.run(["Which company is this with?", File.from_path(path)]).output
+
+    chain.add_node(
+        "read",
+        tool=FunctionTool(name="read", fn=read_contract),
+        input_mapping={"path": "{{state.contract}}"},
+    )
+    chain.execute({"contract": "contract.pdf"})
+    ```
+
+    From a **tool**, return an `Image` or a `PDF`. A `File` reaches the model as text.
 
 ## Imports
 
