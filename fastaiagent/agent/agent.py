@@ -89,6 +89,7 @@ from fastaiagent.llm.stream import (
     Usage,
 )
 from fastaiagent.llm.structured import OutputSpec, partial_json
+from fastaiagent.multimodal.file import File as MultimodalFile
 from fastaiagent.multimodal.image import Image as MultimodalImage
 from fastaiagent.multimodal.pdf import PDF as MultimodalPDF  # noqa: N811
 from fastaiagent.multimodal.types import ContentPart, normalize_input
@@ -226,7 +227,7 @@ def _input_summary_text(parts: list[ContentPart]) -> str:
     """Concatenate the text portions of a multimodal input.
 
     Used wherever a string is required (memory, guardrails, span attributes)
-    but the user passed a multimodal list. Image/PDF parts are replaced
+    but the user passed a multimodal list. Image/PDF/File parts are replaced
     with a short marker so the trace stays readable.
     """
     pieces: list[str] = []
@@ -237,6 +238,10 @@ def _input_summary_text(parts: list[ContentPart]) -> str:
             pieces.append(f"[image:{part.media_type}:{part.size_bytes()}b]")
         elif isinstance(part, MultimodalPDF):
             pieces.append(f"[pdf:{part.size_bytes()}b]")
+        elif isinstance(part, MultimodalFile):
+            # A file already uploaded to the provider has an id and no bytes.
+            size = f"{part.size_bytes()}b" if part.data else f"id={part.file_id}"
+            pieces.append(f"[file:{part.mime_type}:{size}]")
     return " ".join(pieces)
 
 

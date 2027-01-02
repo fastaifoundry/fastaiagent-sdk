@@ -8,26 +8,35 @@ from typing import Any
 from fastaiagent._internal.errors import ChainStateValidationError
 from fastaiagent.tool.schema import validate_schema
 
+#: Marks a ``File`` saved here (1.117.0). A dict without it stays a dict, so a state
+#: that holds ``file.to_dict()`` reads as it always did.
+_SAVED_FILE = "__fastaiagent_file__"
 
-def _serialize_for_checkpoint(value: Any) -> Any:
-    """Walk ``value`` and convert :class:`Image`/:class:`PDF` to JSON-safe dicts.
 
-    Tuples become lists. Other non-collection values pass through unchanged.
+def _serialize_for_checkpoint(value: Any, *, files: bool = True) -> Any:
+    """Walk ``value`` and convert :class:`Image`/:class:`PDF`/:class:`File` to JSON-safe dicts.
+
+    Tuples become lists. Other non-collection values pass through unchanged, and so does
+    a ``File`` with ``files=False``.
     """
+    from fastaiagent.multimodal.file import File as MMFile
     from fastaiagent.multimodal.image import Image as MMImage
     from fastaiagent.multimodal.pdf import PDF as MMPDF
 
     if isinstance(value, MMImage) or isinstance(value, MMPDF):
         return value.to_dict()
+    if files and isinstance(value, MMFile):
+        return {**value.to_dict(), _SAVED_FILE: True}
     if isinstance(value, dict):
-        return {k: _serialize_for_checkpoint(v) for k, v in value.items()}
+        return {k: _serialize_for_checkpoint(v, files=files) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_serialize_for_checkpoint(v) for v in value]
+        return [_serialize_for_checkpoint(v, files=files) for v in value]
     return value
 
 
 def _hydrate_from_checkpoint(value: Any) -> Any:
-    """Inverse of :func:`_serialize_for_checkpoint`. Rehydrates Image/PDF dicts."""
+    """Inverse of :func:`_serialize_for_checkpoint`. Rehydrates Image/PDF/File dicts."""
+    from fastaiagent.multimodal.file import File as MMFile
     from fastaiagent.multimodal.image import Image as MMImage
     from fastaiagent.multimodal.pdf import PDF as MMPDF
 
@@ -37,6 +46,8 @@ def _hydrate_from_checkpoint(value: Any) -> Any:
             return MMImage.from_dict(value)
         if marker == "pdf" and "data_base64" in value:
             return MMPDF.from_dict(value)
+        if _SAVED_FILE in value:
+            return MMFile.from_dict(value)
         return {k: _hydrate_from_checkpoint(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_hydrate_from_checkpoint(v) for v in value]
@@ -47,8 +58,8 @@ class ChainState:
     """State that flows through chain execution.
 
     Supports optional JSON Schema validation at each node. Multimodal
-    values (``Image``, ``PDF``) survive checkpoint round-trips via the
-    ``to_dict``/``from_dict`` helpers on each type.
+    values (``Image``, ``PDF``, ``File``) survive checkpoint round-trips via
+    the ``to_dict``/``from_dict`` helpers on each type.
     """
 
     def __init__(self, initial: dict[str, Any] | None = None):
@@ -72,14 +83,17 @@ class ChainState:
         self._data.update(data)
 
     def snapshot(self) -> dict[str, Any]:
-        """Return a JSON-safe snapshot for checkpointing.
+        """Return a snapshot for checkpointing.
 
         ``Image`` and ``PDF`` instances anywhere inside the state are
         converted via their ``to_dict`` helpers; everything else is deep
         copied as before. Reverse with :py:meth:`from_snapshot`.
+
+        A ``File`` is still a ``File`` here, because this is also what a run hands
+        on as ``final_state``. ``Checkpoint`` converts it when it is saved.
         """
         deep = copy.deepcopy(self._data)
-        return {k: _serialize_for_checkpoint(v) for k, v in deep.items()}
+        return {k: _serialize_for_checkpoint(v, files=False) for k, v in deep.items()}
 
     @classmethod
     def from_snapshot(cls, data: dict[str, Any]) -> ChainState:

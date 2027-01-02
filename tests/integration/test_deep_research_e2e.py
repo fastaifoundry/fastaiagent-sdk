@@ -65,11 +65,12 @@ def force_mock_backend(monkeypatch):
     yield
 
 
-def test_deep_research_pipeline_e2e(force_mock_backend, tmp_path, monkeypatch):
-    """Run the full pipeline against a topic the mock corpus covers."""
-    # Isolate the local.db for this test.
-    monkeypatch.setenv("FASTAIAGENT_LOCAL_DB", str(tmp_path / "local.db"))
+def test_deep_research_pipeline_e2e(force_mock_backend, project_local_db):
+    """Run the full pipeline against a topic the mock corpus covers.
 
+    ``project_local_db`` gives the test its own ``local.db`` and fresh settings. Setting
+    the variable alone did not: after other tests the run was traced into theirs.
+    """
     # Re-import so the env vars take effect on module-level singletons.
     import importlib
 
@@ -93,7 +94,7 @@ def test_deep_research_pipeline_e2e(force_mock_backend, tmp_path, monkeypatch):
     # 2. Trace contains the four expected span kinds in the local db.
     from fastaiagent._internal.storage import SQLiteHelper
 
-    db = SQLiteHelper(str(tmp_path / "local.db"))
+    db = SQLiteHelper(str(project_local_db))
     rows = db.fetchall(
         "SELECT name, attributes FROM spans WHERE name LIKE 'deep_research.%'"
     )

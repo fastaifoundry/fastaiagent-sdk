@@ -386,7 +386,9 @@ class _Crash(BaseException):
 
 
 @pytest.fixture
-def gov_plane() -> Iterator[Any]:
+def gov_plane(tracing: dict[str, Any]) -> Iterator[Any]:
+    """Takes ``tracing`` so that it stops first. Stopping reads the SDK's settings, and
+    after ``tracing`` had reset them that left tracing off for the next test file."""
     import fastaiagent
     from tests._governance_plane import reset_connection, serve
 
